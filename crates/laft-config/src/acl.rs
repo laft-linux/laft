@@ -5,8 +5,8 @@ use std::io;
 use std::path::Path;
 
 const ATTRIBUTE: &str = "system.posix_acl_access";
-// Linux limits each extended attribute value to 64 KiB. A single bounded read
-// avoids a size query racing with an ACL replacement.
+// Linux limits each extended attribute value to 64 KiB. Reading directly into
+// bounded buffers avoids a size query racing with an ACL replacement.
 const MAX_SIZE: usize = 65_536;
 const OWNER: u16 = 0x01;
 const USER: u16 = 0x02;
@@ -36,7 +36,16 @@ pub(super) fn read_file(file: &File) -> io::Result<Option<Vec<u8>>> {
     read(|buffer| rustix::fs::fgetxattr(file, ATTRIBUTE, buffer))
 }
 
-fn read(get: impl FnOnce(&mut [u8]) -> rustix::io::Result<usize>) -> io::Result<Option<Vec<u8>>> {
+fn read(
+    mut get: impl FnMut(&mut [u8]) -> rustix::io::Result<usize>,
+) -> io::Result<Option<Vec<u8>>> {
+    let mut buffer = [0; 256];
+    match get(&mut buffer) {
+        Ok(length) => return Ok(Some(buffer[..length].to_vec())),
+        Err(rustix::io::Errno::RANGE) => {}
+        Err(rustix::io::Errno::NODATA | rustix::io::Errno::OPNOTSUPP) => return Ok(None),
+        Err(error) => return Err(error.into()),
+    }
     let mut bytes = vec![0; MAX_SIZE];
     match get(&mut bytes) {
         Ok(length) => {

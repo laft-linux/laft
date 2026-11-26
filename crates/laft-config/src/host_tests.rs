@@ -28,6 +28,7 @@ fn base_services() -> String {
         dir.path(),
         crate::LoadOptions {
             allow_unsafe_permissions: true,
+            ..crate::LoadOptions::default()
         },
     ));
     let evaluated = stav::check(&host, &root)

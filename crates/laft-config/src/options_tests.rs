@@ -224,6 +224,7 @@ fn values_collect_fixed_preferred_and_profile_contributions() {
         &options,
         crate::LoadOptions {
             allow_unsafe_permissions: true,
+            ..crate::LoadOptions::default()
         },
     )
     .expect("the file evaluates");
@@ -273,6 +274,7 @@ fn values_prefer_nothing_a_fixed_value_already_holds() {
         &options,
         crate::LoadOptions {
             allow_unsafe_permissions: true,
+            ..crate::LoadOptions::default()
         },
     )
     .expect("the file evaluates");

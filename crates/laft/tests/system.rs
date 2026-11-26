@@ -44,7 +44,50 @@ fn a_stale_option_cache_recovers_at_the_next_refresh() {
         "the stale failure names the recovery: {}",
         stale.stderr
     );
-    fx.laft(&["check", "--refresh"]).expect(0);
+    let available = std::process::Command::new("unshare")
+        .args(["--user", "--map-root-user", "true"])
+        .output()
+        .is_ok_and(|output| output.status.success());
+    if !available {
+        eprintln!("skipping warning-count check: a root user namespace is unavailable");
+        fx.laft(&["check", "--refresh"]).expect(0);
+        return;
+    }
+    for _ in 0..2 {
+        let refreshed = std::process::Command::new("unshare")
+            .args(["--user", "--map-root-user", "--"])
+            .arg(env!("CARGO_BIN_EXE_laft"))
+            .arg("--root")
+            .arg(fx.root())
+            .args([
+                "--message-format",
+                "json",
+                "check",
+                "--refresh",
+                "--allow-unsafe-permissions",
+            ])
+            .output()
+            .expect("refresh runs with root permission checks");
+        let stderr = String::from_utf8(refreshed.stderr).expect("UTF-8 diagnostics");
+        assert!(refreshed.status.success(), "{stderr}");
+        let mut warnings = std::collections::BTreeMap::new();
+        for item in stderr
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        {
+            if item["code"] == "C1304" {
+                assert_eq!(item["severity"], "warning");
+                *warnings
+                    .entry(item["message"].as_str().expect("a message").to_owned())
+                    .or_insert(0) += 1;
+            }
+        }
+        assert!(!warnings.is_empty(), "{stderr}");
+        assert!(
+            warnings.values().all(|&count| count == 1),
+            "{warnings:?}\n{stderr}"
+        );
+    }
 }
 
 #[test]

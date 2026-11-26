@@ -113,6 +113,9 @@ pub struct LoadOptions {
     /// Downgrade unsafe ownership or write permissions to `C1304` warnings.
     /// Import confinement and the ban on reading `secrets/` still apply.
     pub allow_unsafe_permissions: bool,
+    /// Use numeric user and group ids instead of the host account databases.
+    /// Callers targeting a different system root should enable this.
+    pub numeric_ids: bool,
 }
 
 /// Repositories discovered with the lenient package-options prelude.
@@ -394,7 +397,7 @@ pub struct Repo {
 ///     dir.path(),
 ///     &|_| Ok(()),
 ///     &laft_config::IndexOptions::default(),
-///     laft_config::LoadOptions { allow_unsafe_permissions: true },
+///     laft_config::LoadOptions { allow_unsafe_permissions: true, ..Default::default() },
 /// ).expect("the temporary configuration is valid with permission warnings allowed");
 /// assert_eq!(loaded.config.etc.hostname, "forge");
 /// assert!(loaded.config.services.services.contains_key("boot-complete"));
@@ -588,7 +591,7 @@ pub fn schema(options: &IndexOptions) -> Result<stav::SchemaIndex, Report> {
 ///     dir.path(),
 ///     &dir.path().join("part.stav"),
 ///     &options,
-///     laft_config::LoadOptions { allow_unsafe_permissions: true },
+///     laft_config::LoadOptions { allow_unsafe_permissions: true, ..Default::default() },
 /// ).expect("the temporary file evaluates with permission warnings allowed");
 /// let hostname: String = evaluation
 ///     .evaluated
@@ -712,11 +715,20 @@ fn path_literals(
                 .parent()
                 .unwrap_or(Path::new(""))
                 .join(token.text());
-            let path = stav::RelPath::new(&relative).map_or_else(
-                || root_dir.to_path_buf(),
-                |rel| root_dir.join(rel.to_path()),
-            );
+            let Some(relative) = stav::RelPath::new(&relative) else {
+                found.push(stav::FileDiagnostic {
+                    file: Some(file),
+                    diagnostic: stav::Diagnostic::error(
+                        "E0702",
+                        token.span(),
+                        format!("the path `{}` leaves its import root", token.text()),
+                    ),
+                });
+                continue;
+            };
+            let path = root_dir.join(relative.to_path());
             let error = match loader.confined(&path) {
+                Err(stav::LoadError::NotFound) => continue,
                 Err(error) => Some(error),
                 Ok(_) => loader
                     .trust
@@ -730,9 +742,21 @@ fn path_literals(
                         "E0702",
                         format!("the path `{}` leaves its import root", token.text()),
                     ),
-                    other => (
+                    stav::LoadError::NotFound => continue,
+                    stav::LoadError::NotAFile => (
                         "E0701",
-                        format!("cannot check {}: {other:?}", path.display()),
+                        format!(
+                            "cannot check {}: the path is not a regular file",
+                            path.display()
+                        ),
+                    ),
+                    stav::LoadError::TooLarge => (
+                        "E0701",
+                        format!("cannot check {}: the file is too large", path.display()),
+                    ),
+                    stav::LoadError::Other(reason) => (
+                        "E0701",
+                        format!("cannot check {}: {reason}", path.display()),
                     ),
                 };
                 found.push(stav::FileDiagnostic {
@@ -744,3 +768,7 @@ fn path_literals(
     }
     found
 }
+
+#[cfg(test)]
+#[path = "lib_tests.rs"]
+mod tests;

@@ -18,6 +18,7 @@ fn setup() -> (laft_test::TempDir, DiskLoader, ImportRoot) {
         &root,
         crate::LoadOptions {
             allow_unsafe_permissions: true,
+            ..crate::LoadOptions::default()
         },
     );
     (dir, loader, ImportRoot::new(root))

@@ -66,6 +66,7 @@ fn the_generated_configuration_loads_with_its_hardware() {
         &laft_config::IndexOptions::default(),
         laft_config::LoadOptions {
             allow_unsafe_permissions: true,
+            ..Default::default()
         },
     )
     .expect("the template is valid");

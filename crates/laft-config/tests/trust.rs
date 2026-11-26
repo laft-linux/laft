@@ -12,6 +12,7 @@ use stav::Severity;
 use support::{DISKS, any_package, config_dir};
 
 const CHILD_ROOT: &str = "LAFT_CONFIG_TRUST_CHILD_ROOT";
+const CHOWN_HELP: &str = "configuration files must be owned by root (chown root:root)";
 const CHMOD_HELP: &str = "configuration files must be writable only by root (chmod g-w, o-w)";
 
 fn privileged(name: &str, test: impl FnOnce()) {
@@ -94,7 +95,14 @@ fn permissions(report: &Report, severity: Severity) -> Vec<String> {
         .filter(|item| item.diagnostic.code == "C1304")
         .map(|item| {
             assert_eq!(item.diagnostic.severity, severity);
-            assert_eq!(item.diagnostic.help.as_deref(), Some(CHMOD_HELP));
+            assert_eq!(
+                item.diagnostic.help.as_deref(),
+                Some(if item.diagnostic.message.contains(" is owned by ") {
+                    CHOWN_HELP
+                } else {
+                    CHMOD_HELP
+                })
+            );
             item.diagnostic.message.clone()
         })
         .collect();
@@ -238,6 +246,7 @@ fn effective_named_acl_writers_are_rejected_and_override_warns() {
                             &IndexOptions::default(),
                             LoadOptions {
                                 allow_unsafe_permissions: true,
+                                ..LoadOptions::default()
                             },
                         )
                         .expect("the override permits evaluation with a named ACL writer");
@@ -335,6 +344,7 @@ fn permission_override_preserves_warnings_in_all_entry_points() {
             mode(&dir.path().join("system.stav"), 0o666);
             let options = LoadOptions {
                 allow_unsafe_permissions: true,
+                ..LoadOptions::default()
             };
             let loaded = laft_config::load_with_options(
                 dir.path(),
@@ -531,7 +541,7 @@ fn non_root_owners_and_non_root_writable_groups_are_rejected() {
                 (
                     Some(1),
                     None,
-                    format!("{} is writable by user \"other\"", entry.display()),
+                    format!("{} is owned by user \"other\"", entry.display()),
                 ),
             ] {
                 if let Err(error) = chown(&entry, uid, gid) {
@@ -681,6 +691,22 @@ fn assert_path_literal_confinement() {
                 }),
                 "{literal}: {report}"
             );
+            if matches!(literal, "./outside-alias" | "../outside") {
+                let errors: Vec<_> = report
+                    .iter()
+                    .filter(|item| item.diagnostic.severity == Severity::Error)
+                    .collect();
+                assert_eq!(errors.len(), 1, "{report}");
+                assert_eq!(errors[0].diagnostic.code, "E0702");
+                assert_eq!(
+                    errors[0].diagnostic.message,
+                    format!("the path `{literal}` leaves its import root")
+                );
+                let text = report
+                    .source(errors[0].file.expect("literal source"))
+                    .expect("source text");
+                assert_eq!(&text[errors[0].diagnostic.span.range()], literal);
+            }
             assert!(!report.to_string().contains("private content"), "{report}");
         }
     }
@@ -784,4 +810,100 @@ fn canonical_symlinked_secrets_are_denied_in_imports_and_unused_literals() {
         assert!(report.to_string().contains("never read"), "{report}");
         assert!(!report.to_string().contains("synthetic-secret"), "{report}");
     }
+}
+
+fn assert_missing_literals_load() {
+    for literal in ["./later-file", "./dangling"] {
+        let dir = config_dir(&[(
+            "system.stav",
+            &format!("let unused = {literal}\n{}", system("")),
+        )]);
+        symlink("later-file", dir.path().join("dangling")).expect("dangling fixture symlink");
+        let loaded =
+            strict_load(dir.path()).expect("unused missing path literals do not need to exist");
+        assert!(loaded.warnings.is_empty(), "{}", loaded.warnings);
+    }
+}
+
+#[test]
+fn non_root_unused_missing_and_dangling_literals_are_allowed() {
+    if rustix::process::geteuid().is_root() {
+        eprintln!("skipping: this test needs a non-root effective user");
+        return;
+    }
+    assert_missing_literals_load();
+}
+
+#[test]
+fn root_unused_missing_and_dangling_literals_are_allowed() {
+    privileged(
+        "root_unused_missing_and_dangling_literals_are_allowed",
+        assert_missing_literals_load,
+    );
+}
+
+#[test]
+fn literal_io_errors_use_human_readable_messages() {
+    let dir = config_dir(&[
+        (
+            "system.stav",
+            &format!("let unused = ./asset/child\n{}", system("")),
+        ),
+        ("asset", "not a directory"),
+    ]);
+    let target = dir.path().join("asset/child");
+    let reason = fs::canonicalize(&target).expect_err("cannot descend into a regular file");
+    let report = laft_config::load_with_options(
+        dir.path(),
+        &any_package,
+        &IndexOptions::default(),
+        support::fixture_options(),
+    )
+    .expect_err("an unresolvable non-missing path remains an error");
+    let errors: Vec<_> = report
+        .iter()
+        .filter(|item| item.diagnostic.severity == Severity::Error)
+        .collect();
+    assert_eq!(errors.len(), 1, "{report}");
+    assert_eq!(errors[0].diagnostic.code, "E0701");
+    assert_eq!(
+        errors[0].diagnostic.message,
+        format!("cannot check {}: {reason}", target.display())
+    );
+}
+
+#[test]
+fn numeric_permission_ids_do_not_use_host_account_names() {
+    privileged(
+        "numeric_permission_ids_do_not_use_host_account_names",
+        || {
+            for (uid, gid, mode_bits, kind) in [
+                (1, 0, 0o444, "owned by user"),
+                (0, 1, 0o664, "writable by group"),
+            ] {
+                let dir = config_dir(&[("system.stav", &system(""))]);
+                let entry = dir.path().join("system.stav");
+                if let Err(error) = chown(&entry, Some(uid), Some(gid)) {
+                    eprintln!("skipping ownership case: namespace id is not mapped: {error}");
+                    continue;
+                }
+                mode(&entry, mode_bits);
+                let report = laft_config::load_with_options(
+                    dir.path(),
+                    &any_package,
+                    &IndexOptions::default(),
+                    LoadOptions {
+                        numeric_ids: true,
+                        ..LoadOptions::default()
+                    },
+                )
+                .expect_err("the target root's numeric identity is untrusted");
+                assert!(
+                    permissions(&report, Severity::Error)
+                        .contains(&format!("{} is {kind} \"1\"", entry.display())),
+                    "{report}"
+                );
+            }
+        },
+    );
 }

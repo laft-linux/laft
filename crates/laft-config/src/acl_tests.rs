@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::io;
 
@@ -232,7 +233,17 @@ fn bounded_arbitrary_bytes_and_every_single_byte_mutation_never_panic() {
 #[test]
 fn only_absent_or_unsupported_acl_reads_fall_back_to_mode_bits() {
     for error in [rustix::io::Errno::NODATA, rustix::io::Errno::OPNOTSUPP] {
-        assert!(read(|_| Err(error)).expect("no ACL").is_none());
+        let calls = Cell::new(0);
+        assert!(
+            read(|buffer| {
+                calls.set(calls.get() + 1);
+                assert!(buffer.len() <= 256);
+                Err(error)
+            })
+            .expect("no ACL")
+            .is_none()
+        );
+        assert_eq!(calls.get(), 1);
     }
     for error in [
         rustix::io::Errno::ACCESS,
@@ -240,16 +251,28 @@ fn only_absent_or_unsupported_acl_reads_fall_back_to_mode_bits() {
         rustix::io::Errno::RANGE,
         rustix::io::Errno::BADF,
     ] {
+        let calls = Cell::new(0);
         assert_eq!(
-            read(|_| Err(error))
-                .expect_err("fail closed")
-                .raw_os_error(),
+            read(|_| {
+                calls.set(calls.get() + 1);
+                Err(error)
+            })
+            .expect_err("fail closed")
+            .raw_os_error(),
             Some(error.raw_os_error())
+        );
+        assert_eq!(
+            calls.get(),
+            if error == rustix::io::Errno::RANGE {
+                2
+            } else {
+                1
+            }
         );
     }
     assert_eq!(
         read(|buffer| {
-            assert_eq!(buffer.len(), super::MAX_SIZE);
+            assert!(buffer.len() <= 256);
             buffer[..3].copy_from_slice(&[1, 2, 3]);
             Ok(3)
         })
@@ -260,6 +283,65 @@ fn only_absent_or_unsupported_acl_reads_fall_back_to_mode_bits() {
         writer(&[], 0).expect_err("empty ACL").kind(),
         io::ErrorKind::InvalidData
     );
+}
+
+#[test]
+fn large_acl_reads_retry_with_a_bounded_buffer_and_preserve_bytes() {
+    for length in [257, super::MAX_SIZE] {
+        let expected: Vec<_> = (0..length).map(|index| index as u8).collect();
+        let calls = Cell::new(0);
+        let actual = read(|buffer| {
+            calls.set(calls.get() + 1);
+            if calls.get() == 1 {
+                assert!(buffer.len() <= 256);
+                return Err(rustix::io::Errno::RANGE);
+            }
+            assert_eq!(calls.get(), 2);
+            assert_eq!(buffer.len(), super::MAX_SIZE);
+            buffer[..length].copy_from_slice(&expected);
+            Ok(length)
+        })
+        .expect("large ACL read");
+        assert_eq!(actual, Some(expected));
+        assert_eq!(calls.get(), 2);
+    }
+}
+
+#[test]
+fn acl_retry_preserves_missing_attributes_and_errors_without_retrying_again() {
+    for error in [
+        rustix::io::Errno::NODATA,
+        rustix::io::Errno::OPNOTSUPP,
+        rustix::io::Errno::ACCESS,
+        rustix::io::Errno::IO,
+        rustix::io::Errno::RANGE,
+        rustix::io::Errno::BADF,
+    ] {
+        let calls = Cell::new(0);
+        let result = read(|buffer| {
+            calls.set(calls.get() + 1);
+            if calls.get() == 1 {
+                assert!(buffer.len() <= 256);
+                Err(rustix::io::Errno::RANGE)
+            } else {
+                assert_eq!(calls.get(), 2);
+                assert_eq!(buffer.len(), super::MAX_SIZE);
+                Err(error)
+            }
+        });
+        assert_eq!(calls.get(), 2);
+        if matches!(
+            error,
+            rustix::io::Errno::NODATA | rustix::io::Errno::OPNOTSUPP
+        ) {
+            assert!(result.expect("missing ACL").is_none());
+        } else {
+            assert_eq!(
+                result.expect_err("fail closed").raw_os_error(),
+                Some(error.raw_os_error())
+            );
+        }
+    }
 }
 
 #[test]

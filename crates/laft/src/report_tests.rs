@@ -68,6 +68,7 @@ fn unsafe_group_diagnostics_have_no_human_code_or_redundant_summary() {
             &options,
             laft_config::LoadOptions {
                 allow_unsafe_permissions: true,
+                ..Default::default()
             },
         )
         .expect("override evaluates with a warning");

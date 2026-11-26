@@ -442,3 +442,27 @@ fn symlinked_roots_record_paths_as_seen_inside_the_system() {
         request.origin
     );
 }
+
+#[test]
+fn account_names_are_only_resolved_for_the_host_root() {
+    use clap::Parser as _;
+
+    let dir = laft_test::tempdir();
+    let alias = dir.path().join("host-root");
+    symlink("/", &alias).expect("host-root alias");
+    for (root, numeric) in [
+        (None, false),
+        (Some(Path::new("/")), false),
+        (Some(alias.as_path()), false),
+        (Some(dir.path()), true),
+    ] {
+        let mut args = vec!["laft"];
+        if let Some(root) = root {
+            args.extend(["--root", root.to_str().expect("fixture path")]);
+        }
+        args.push("check");
+        let cli = crate::cli::Cli::try_parse_from(args).expect("valid arguments");
+        let env = Env::new(&cli.global);
+        assert_eq!(env.load_options.numeric_ids, numeric, "{root:?}");
+    }
+}

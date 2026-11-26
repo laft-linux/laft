@@ -32,6 +32,7 @@ fn config() -> SystemConfig {
         &laft_config::IndexOptions::default(),
         laft_config::LoadOptions {
             allow_unsafe_permissions: true,
+            ..Default::default()
         },
     )
     .expect("valid")
@@ -372,6 +373,7 @@ fn the_initrd_resolves_with_the_systems_option_values_and_buildables() {
         &laft_config::IndexOptions::default(),
         laft_config::LoadOptions {
             allow_unsafe_permissions: true,
+            ..Default::default()
         },
     )
     .expect("valid")

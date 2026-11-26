@@ -135,13 +135,17 @@ impl Env {
         let config = std::path::absolute(&config).unwrap_or(config);
         let lexical_root = std::path::absolute(&root_dir).unwrap_or_else(|_| root_dir.clone());
         let root_dir = fs::canonicalize(&root_dir).unwrap_or(root_dir);
+        let numeric_ids = root_dir != Path::new("/");
         Self {
             ui,
             root: Root::new(root_dir),
             lexical_root,
             offline_root: global.root.is_some(),
             config,
-            load_options: LoadOptions::default(),
+            load_options: LoadOptions {
+                numeric_ids,
+                ..LoadOptions::default()
+            },
             offline: global.offline,
             no_wait: global.no_wait,
         }
@@ -228,6 +232,15 @@ impl Env {
         &self,
         packages: &dyn Fn(&PkgRef) -> Result<(), PkgError>,
     ) -> Result<Loaded, Failure> {
+        let loaded = self.load_unreported(packages)?;
+        crate::report::emit(&self.ui, &loaded.warnings);
+        Ok(loaded)
+    }
+
+    fn load_unreported(
+        &self,
+        packages: &dyn Fn(&PkgRef) -> Result<(), PkgError>,
+    ) -> Result<Loaded, Failure> {
         let name = self.config.file_name().and_then(|n| n.to_str());
         if name != Some("system.stav") {
             return Err(Failure::new(
@@ -248,9 +261,8 @@ impl Env {
         self.load_with(&options, packages)
     }
 
-    /// As [`Self::load`], with the option declarations `options` given
-    /// instead of the cached ones.
-    pub(crate) fn load_with(
+    /// Loads with explicit option declarations without emitting warnings.
+    fn load_with(
         &self,
         options: &IndexOptions,
         packages: &dyn Fn(&PkgRef) -> Result<(), PkgError>,
@@ -262,9 +274,6 @@ impl Env {
             self.load_options,
         )
         .map_err(Failure::config)?;
-        if !loaded.warnings.is_empty() {
-            crate::report::emit(&self.ui, &loaded.warnings);
-        }
         let root = fs::canonicalize(self.root.path()).unwrap_or_else(|_| self.root.path().into());
         as_seen_from(&root, &self.lexical_root, &mut loaded);
         Ok(loaded)
@@ -287,7 +296,7 @@ impl Env {
         lock: Option<&Lock>,
     ) -> Result<(Loaded, Vec<RepoIndex>), Failure> {
         let started = std::time::Instant::now();
-        let (loaded, indexes) = match self.load(&|_| Ok(())) {
+        let (loaded, indexes) = match self.load_unreported(&|_| Ok(())) {
             Ok(first) => {
                 let indexes = self.indexes(&first.config.repos, mode, lock)?;
                 let options = options_of(&indexes);
@@ -324,7 +333,6 @@ impl Env {
                         }
                         Err(_) => return Err(first),
                     };
-                crate::report::emit(&self.ui, &repositories.warnings);
                 let indexes = self.indexes(&repositories.repos, mode, lock)?;
                 let options = options_of(&indexes);
                 let loaded = self
@@ -339,6 +347,7 @@ impl Env {
                 (loaded, indexes)
             }
         };
+        crate::report::emit(&self.ui, &loaded.warnings);
         let files = loaded.files.len();
         self.ui.phase(
             "evaluating",

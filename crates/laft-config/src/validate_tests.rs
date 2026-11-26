@@ -11,6 +11,7 @@ fn missing_immutable_root_points_at_the_mutable_assignment() {
         dir.path(),
         crate::LoadOptions {
             allow_unsafe_permissions: true,
+            ..crate::LoadOptions::default()
         },
     ));
     host.implicit_parts.clear();

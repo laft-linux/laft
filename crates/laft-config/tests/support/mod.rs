@@ -49,6 +49,7 @@ pub(crate) fn no_options() -> IndexOptions {
 pub(crate) fn fixture_options() -> LoadOptions {
     LoadOptions {
         allow_unsafe_permissions: true,
+        ..LoadOptions::default()
     }
 }
 

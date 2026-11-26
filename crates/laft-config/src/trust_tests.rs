@@ -21,7 +21,7 @@ fn non_root_ownership_is_unsafe_even_without_write_bits() {
         message.starts_with(&file.display().to_string()),
         "{message}"
     );
-    assert!(message.contains(" is writable by user \""), "{message}");
+    assert!(message.contains(" is owned by user \""), "{message}");
 }
 
 #[test]
@@ -146,6 +146,7 @@ fn descriptor_checks_use_open_inode_metadata_and_share_findings() {
     for allow in [false, true] {
         let mut trust = Trust::new(LoadOptions {
             allow_unsafe_permissions: allow,
+            ..LoadOptions::default()
         });
         trust.enabled = true;
         for _ in 0..2 {
@@ -198,4 +199,131 @@ fn disabled_descriptor_checks_do_not_record_findings() {
             .expect("disabled trust")
     );
     assert!(trust.findings().is_empty());
+}
+
+#[test]
+fn denied_reports_suppress_unrelated_errors_and_warnings() {
+    let dir = laft_test::tempdir();
+    let path = dir.path().join("source");
+    fs::write(&path, "fixture").expect("write");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o666)).expect("chmod");
+    let file = fs::File::open(&path).expect("open");
+    let unrelated = crate::Report::default().with_items([
+        stav::FileDiagnostic {
+            file: None,
+            diagnostic: stav::Diagnostic::error(
+                "E0301",
+                stav::Span { start: 0, end: 0 },
+                "unrelated type error",
+            ),
+        },
+        stav::FileDiagnostic {
+            file: None,
+            diagnostic: stav::Diagnostic::warning(
+                "W0001",
+                stav::Span { start: 0, end: 0 },
+                "unrelated warning",
+            ),
+        },
+    ]);
+    for allow in [false, true] {
+        let mut trust = Trust::new(LoadOptions {
+            allow_unsafe_permissions: allow,
+            ..LoadOptions::default()
+        });
+        trust.enabled = true;
+        assert_eq!(
+            trust.check_file(&path, &file, None).expect("metadata"),
+            allow
+        );
+        let report = trust.report(unrelated.clone());
+        let codes: Vec<_> = report.iter().map(|item| item.diagnostic.code).collect();
+        assert_eq!(
+            codes,
+            if allow {
+                vec!["E0301", "W0001", "C1304"]
+            } else {
+                vec!["C1304"]
+            }
+        );
+    }
+}
+
+#[test]
+fn verified_directories_are_rechecked_after_permission_acl_or_inode_changes() {
+    if !rustix::process::geteuid().is_root() {
+        eprintln!("skipping directory-cache test: root-owned fixtures need a root user namespace");
+        return;
+    }
+    let dir = laft_test::tempdir();
+    let path = dir.path().join("directory");
+    fs::create_dir(&path).expect("mkdir");
+    let trust = Trust::new(LoadOptions {
+        numeric_ids: true,
+        ..LoadOptions::default()
+    });
+    let inspect = |path: &std::path::Path| {
+        let mut safe = true;
+        trust
+            .inspect(path, None, &mut safe)
+            .expect("metadata and ACL are readable");
+        safe
+    };
+    assert!(inspect(&path));
+    assert!(inspect(&path));
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o777)).expect("chmod");
+    assert!(
+        !inspect(&path),
+        "mode changes invalidate a verified directory"
+    );
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("restore mode");
+    assert!(inspect(&path));
+    let moved = dir.path().join("moved");
+    fs::rename(&path, &moved).expect("move directory");
+    fs::create_dir(&path).expect("replacement directory");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o777)).expect("chmod replacement");
+    assert!(
+        !inspect(&path),
+        "a replacement inode is not already verified"
+    );
+    fs::remove_dir(&path).expect("remove replacement");
+    symlink(&moved, &path).expect("replacement symlink");
+    assert!(
+        inspect(&path),
+        "symlinks are checked without reading their ACL"
+    );
+    fs::remove_file(&path).expect("remove link");
+    fs::rename(&moved, &path).expect("restore directory");
+    assert!(inspect(&path));
+    let bytes = fixture_acl(2, 1, 4, 6);
+    match rustix::fs::setxattr(
+        &path,
+        "system.posix_acl_access",
+        &bytes,
+        rustix::fs::XattrFlags::empty(),
+    ) {
+        Ok(()) => {}
+        Err(rustix::io::Errno::OPNOTSUPP | rustix::io::Errno::INVAL) => {
+            eprintln!(
+                "skipping ACL cache invalidation: ACLs or the named namespace identity are unavailable"
+            );
+            return;
+        }
+        Err(error) => panic!("set ACL: {error}"),
+    }
+    assert!(inspect(&path), "a read-only named user is safe");
+    let before = fs::metadata(&path).expect("metadata").mode();
+    let bytes = fixture_acl(2, 1, 6, 6);
+    rustix::fs::setxattr(
+        &path,
+        "system.posix_acl_access",
+        &bytes,
+        rustix::fs::XattrFlags::empty(),
+    )
+    .expect("update ACL");
+    assert_eq!(before, fs::metadata(&path).expect("metadata").mode());
+    assert!(
+        !inspect(&path),
+        "an ACL change with unchanged mode invalidates a verified directory"
+    );
 }

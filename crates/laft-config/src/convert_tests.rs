@@ -26,6 +26,7 @@ fn a_profile_must_be_written_like_an_option_name() {
         dir.path(),
         crate::LoadOptions {
             allow_unsafe_permissions: true,
+            ..crate::LoadOptions::default()
         },
     )
     .expect_err("web-server is not an option name");
@@ -35,6 +36,7 @@ fn a_profile_must_be_written_like_an_option_name() {
         dir.path(),
         crate::LoadOptions {
             allow_unsafe_permissions: true,
+            ..crate::LoadOptions::default()
         },
     )
     .expect("web_server is an option name");
@@ -61,6 +63,7 @@ fn a_location_inside_a_character_names_that_character() {
         dir.path(),
         crate::LoadOptions {
             allow_unsafe_permissions: true,
+            ..crate::LoadOptions::default()
         },
     ));
     let checked = stav::check(&host, &root).expect("the file checks");
