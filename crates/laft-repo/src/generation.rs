@@ -97,15 +97,36 @@ pub(crate) fn write(
         }
         None => None,
     };
-    let snapshot = channel.snapshot(index.generation);
+    write_encoded(
+        repo,
+        channel,
+        index.generation,
+        &bytes,
+        signature.as_deref(),
+        options,
+    )
+}
+
+/// Publishes encoded bytes and their optional signature, snapshot first,
+/// then entry point, and prunes old snapshots last. Callers validate and
+/// sign the exact bytes before publishing them.
+pub(crate) fn write_encoded(
+    repo: &Repository,
+    channel: &Channel,
+    generation: u64,
+    bytes: &[u8],
+    signature: Option<&[u8]>,
+    options: &Options,
+) -> Result<()> {
+    let snapshot = channel.snapshot(generation);
     let entry = channel.index();
-    fsx::write_atomic(&repo.path(&snapshot), &bytes, FILE_MODE)?;
-    match &signature {
+    fsx::write_atomic(&repo.path(&snapshot), bytes, FILE_MODE)?;
+    match signature {
         Some(signature) => fsx::write_atomic(&repo.path(&sig(&snapshot)), signature, FILE_MODE)?,
         None => drop(fsx::remove(&repo.path(&sig(&entry)))?),
     }
-    fsx::write_atomic(&repo.path(&entry), &bytes, FILE_MODE)?;
-    if let Some(signature) = &signature {
+    fsx::write_atomic(&repo.path(&entry), bytes, FILE_MODE)?;
+    if let Some(signature) = signature {
         fsx::write_atomic(&repo.path(&sig(&entry)), signature, FILE_MODE)?;
     }
     prune(repo, channel, options.keep.max(1))

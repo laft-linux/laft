@@ -178,6 +178,37 @@ pub(crate) enum Command {
         #[command(flatten)]
         generation: GenerationArgs,
     },
+    /// Renew a channel and all its profile indexes without changing packages.
+    Resign {
+        /// The repository directory.
+        #[arg(long)]
+        repo: PathBuf,
+        /// The channel to renew.
+        #[arg(long)]
+        channel: Name,
+        /// Renew only this architecture, including its profiles.
+        #[arg(long)]
+        arch: Option<Arch>,
+        /// Renew only indexes expiring within this duration, including expired ones.
+        #[arg(long, value_name = "DURATION", value_parser = parse_duration)]
+        if_expires_within: Option<u64>,
+        /// The secret key that signs every renewed index.
+        #[arg(long)]
+        key: PathBuf,
+        /// The environment variable that holds the key's password.
+        #[arg(long, value_name = "VAR", default_value = PASSWORD_ENV)]
+        password_env: String,
+        /// The root public key. Required with keys.json. In direct mode,
+        /// defaults to the public half of the signing key.
+        #[arg(long, value_name = "FILE")]
+        root_key: Option<PathBuf>,
+        /// Generation options.
+        #[command(flatten)]
+        generation: GenerationArgs,
+        /// Print one JSON array describing every renewed or skipped index.
+        #[arg(long)]
+        json: bool,
+    },
     /// Create or change keys.json, the list of online signing keys.
     Keys {
         /// The change.

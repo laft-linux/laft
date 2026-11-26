@@ -54,6 +54,11 @@ impl Signer {
         self.public.id()
     }
 
+    /// The public half of the signing key, for direct-mode verification.
+    pub(crate) fn public(&self) -> &PublicKey {
+        &self.public
+    }
+
     /// Signs `data` with the trusted comment `comment` and returns the
     /// bytes of the signature file. The signature is verified before it is
     /// returned.

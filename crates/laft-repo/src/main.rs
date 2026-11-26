@@ -20,8 +20,10 @@
 //! laft-repo publish repo /srv/www/laft
 //! ```
 //!
-//! Commands that write a new index generation sign it when `--key` is
-//! given, and leave it unsigned for `laft-repo sign` otherwise. Once a
+//! `resign` requires a signing key and verifies every existing signature
+//! before renewing indexes. Other commands that write a generation sign it
+//! when `--key` is given, and leave it unsigned for `laft-repo sign`
+//! otherwise. Once a
 //! repository has a `keys.json`, a key it does not list signs an index
 //! only with `--allow-unlisted-key`, and a warning follows. Encrypted
 //! secret keys are decrypted with the password in the environment
@@ -44,6 +46,7 @@ mod layout;
 mod package;
 mod promote;
 mod publish;
+mod resign;
 mod sign;
 mod snapshot;
 mod yank;
@@ -320,6 +323,51 @@ fn run(command: Command, now: Timestamp) -> Result<bool> {
                 }
                 Outcome::Refused(report) => refused(&mut out, &report),
             }
+        }
+        Command::Resign {
+            repo,
+            channel,
+            arch,
+            if_expires_within,
+            key,
+            password_env,
+            root_key,
+            generation,
+            json,
+        } => {
+            let repo = Repository::new(repo);
+            let signer = Signer::load(&key, std::env::var(&password_env).ok())?;
+            let root = root_key.as_deref().map(sign::read_public).transpose()?;
+            let outcomes = resign::run(&resign::Request {
+                repo: &repo,
+                channel: &channel,
+                arch,
+                if_expires_within,
+                signer: &signer,
+                root: root.as_ref(),
+                options: options(&generation, now),
+            })?;
+            if json {
+                serde_json::to_writer(&mut out, &outcomes)
+                    .map_err(|e| Error::new(format!("stdout: {e}")))?;
+                say(&mut out, String::new())?;
+            } else {
+                for outcome in outcomes {
+                    let channel = Channel {
+                        name: outcome.channel,
+                        arch: outcome.arch,
+                        profile: outcome.profile,
+                    };
+                    say(
+                        &mut out,
+                        format!(
+                            "{} {channel} generation {}, expires {}",
+                            outcome.action, outcome.generation, outcome.expires
+                        ),
+                    )?;
+                }
+            }
+            Ok(true)
         }
         Command::Keys { change } => {
             let (common, name, change) = match change {

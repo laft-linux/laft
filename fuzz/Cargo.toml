@@ -31,6 +31,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "resign"
+path = "fuzz_targets/resign.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "unpack"
 path = "fuzz_targets/unpack.rs"
 test = false
@@ -44,5 +51,8 @@ laft-elf = { version = "0.1.0", path = "../crates/laft-elf" }
 laft-index = { version = "0.1.0", path = "../crates/laft-index" }
 laft-pkg = { version = "0.1.0", path = "../crates/laft-pkg" }
 libfuzzer-sys = "0.4.13"
+minisign = { version = "0.10.0", default-features = false }
+serde = { version = "1.0.229", default-features = false, features = ["std", "derive"] }
+serde_json = { version = "1.0.154", default-features = false, features = ["std"] }
 tempfile = "3.27.0"
 zstd = { version = "0.14.3", default-features = false }
