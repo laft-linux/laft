@@ -96,6 +96,7 @@ pub(crate) fn run(
         bases,
         recipes: None,
         allow_bootstrap: false,
+        allow_dirty: false,
     });
     if report.errors > 0 {
         return Ok((source.generation, Outcome::Refused(report)));

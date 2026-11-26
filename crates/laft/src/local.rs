@@ -226,7 +226,9 @@ impl Local {
     /// The package file and its buildinfo are opened without following a
     /// symlink and are size-capped, the buildinfo must name the package's
     /// outputs, and the pool gets the bytes that were checked, with mode
-    /// `0644`.
+    /// `0644`. Local builds may have dirty or unknown recipe provenance
+    /// and may use bootstrap tools. Release-repository publication checks
+    /// are intentionally not applied to this private repository.
     ///
     /// Returns what was added.
     ///

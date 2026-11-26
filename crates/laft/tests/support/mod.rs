@@ -131,10 +131,10 @@ impl Pkg {
         .expect("the package writes");
         fs::write(&file, &bytes).expect("writable");
         let buildinfo = serde_json::json!({
-            "format": 1,
+            "format": laft_build::BUILDINFO_FORMAT,
             "package": {"name": self.meta.name, "version": self.meta.version,
                 "rev": self.meta.rev, "variant": self.meta.variant},
-            "recipe_repos": [{"name": "core", "commit": "4be1", "dirty": false}],
+            "recipe_repos": [{"name": "core", "commit": "4be14be14be14be14be14be14be14be14be14be1", "dirty": false}],
             "outputs": [{"name": self.meta.name, "variant": self.meta.variant,
                 "id": manifest.store_id(), "file": identity.file_name()}],
         });

@@ -8,17 +8,16 @@ use serde::{Deserialize, Serialize};
 
 use crate::{FileRef, Recipe, VendorKind};
 
-/// The version of the buildinfo format that [`Buildinfo`] reads and
-/// writes.
-pub const BUILDINFO_FORMAT: u32 = 1;
+/// The buildinfo format emitted by [`Buildinfo::to_json`]. Format 1
+/// remains readable.
+pub const BUILDINFO_FORMAT: u32 = 2;
 
 /// What one build used and produced. One build writes one buildinfo,
 /// whatever number of packages it outputs.
 ///
-/// Everything outside [`Buildinfo::host`] is the same for two builds with
-/// the same build key and the same build view, so two buildinfo files can
-/// be compared with [`Buildinfo::same_build`]. A buildinfo never influences
-/// a store id.
+/// Repository provenance can differ even when the build key and build view
+/// are unchanged. [`Buildinfo::same_build`] compares everything except the
+/// host, including that provenance. A buildinfo never influences a store id.
 ///
 /// ```
 /// use laft_build::{Buildinfo, BuildinfoHost, BuiltPackage};
@@ -121,10 +120,13 @@ pub struct BuiltPackage {
 pub struct RepoState {
     /// The repository name.
     pub name: Name,
-    /// The commit the repository was at.
-    pub commit: String,
-    /// Whether the repository had uncommitted changes. Packages of such a
-    /// build are never published.
+    /// The base commit of the working tree, or `None` when it cannot be
+    /// determined unambiguously. For jj this is the working-copy parent.
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub commit: Option<String>,
+    /// Whether the repository had uncommitted changes, conflicts or an
+    /// ambiguous state. Unknown provenance is dirty too. Normal publication
+    /// rejects these builds unless dirty provenance is explicitly allowed.
     pub dirty: bool,
 }
 
@@ -209,7 +211,7 @@ impl fmt::Display for BuildinfoError {
             Self::Json(e) => write!(f, "invalid buildinfo: {e}"),
             Self::Format(n) => write!(
                 f,
-                "buildinfo format {n} is not supported, only format {BUILDINFO_FORMAT}"
+                "buildinfo format {n} is not supported, only formats 1 and {BUILDINFO_FORMAT}"
             ),
         }
     }
@@ -269,33 +271,46 @@ impl Buildinfo {
         }
     }
 
-    /// The buildinfo as canonical JSON.
+    /// The buildinfo as canonical JSON in [`BUILDINFO_FORMAT`], including
+    /// when the record was read from an older format.
     ///
     /// # Panics
     ///
     /// Never in practice: a buildinfo holds no number that canonical JSON
     /// refuses.
     pub fn to_json(&self) -> Vec<u8> {
-        laft_core::to_canonical_json(self).expect("a buildinfo serializes to canonical JSON")
+        let current = Self {
+            format: BUILDINFO_FORMAT,
+            ..self.clone()
+        };
+        laft_core::to_canonical_json(&current).expect("a buildinfo serializes to canonical JSON")
     }
 
     /// Reads a buildinfo.
     ///
+    /// Accepts format 1 with string repository commits and format 2 with
+    /// nullable commits. Writing either record emits format 2.
+    ///
     /// # Errors
     ///
-    /// Fails with [`BuildinfoError::Format`] for a format other than
-    /// [`BUILDINFO_FORMAT`], and with [`BuildinfoError::Json`] for anything
-    /// that is not a buildinfo.
+    /// Fails with [`BuildinfoError::Format`] for an unsupported format,
+    /// and with [`BuildinfoError::Json`] for anything that is not a buildinfo.
     pub fn from_json(bytes: &[u8]) -> Result<Self, BuildinfoError> {
         #[derive(Deserialize)]
         struct Format {
             format: u32,
         }
         let format: Format = serde_json::from_slice(bytes).map_err(BuildinfoError::Json)?;
-        if format.format != BUILDINFO_FORMAT {
+        if !matches!(format.format, 1 | BUILDINFO_FORMAT) {
             return Err(BuildinfoError::Format(format.format));
         }
-        serde_json::from_slice(bytes).map_err(BuildinfoError::Json)
+        let info: Self = serde_json::from_slice(bytes).map_err(BuildinfoError::Json)?;
+        if info.format == 1 && info.recipe_repos.iter().any(|repo| repo.commit.is_none()) {
+            return Err(BuildinfoError::Json(serde::de::Error::custom(
+                "format 1 repository commits must be strings",
+            )));
+        }
+        Ok(info)
     }
 
     /// The file name, `<name>-<version>-r<rev>.buildinfo.json`, with

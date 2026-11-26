@@ -141,6 +141,7 @@ fn run(command: Command, now: Timestamp) -> Result<bool> {
                 recipes: recipes.as_ref(),
                 recipes_dir: check.recipes.as_deref(),
                 allow_bootstrap: check.allow_bootstrap,
+                allow_dirty: check.allow_dirty,
                 signer: signer.as_ref(),
                 options: options(&generation, now),
             })?;
@@ -493,6 +494,7 @@ fn check_channel(repo: &Repository, channel: &Channel, args: &cli::CheckArgs) ->
         bases: &bases,
         recipes: recipes.as_ref(),
         allow_bootstrap: args.allow_bootstrap,
+        allow_dirty: args.allow_dirty,
     }))
 }
 

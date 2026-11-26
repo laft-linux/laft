@@ -143,6 +143,7 @@ mod lock;
 mod options;
 mod plan;
 pub mod post;
+mod provenance;
 mod recipe;
 #[cfg(test)]
 #[path = "recipe_tests.rs"]

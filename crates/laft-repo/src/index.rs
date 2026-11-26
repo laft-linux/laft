@@ -37,8 +37,10 @@ pub(crate) struct Request<'a> {
     pub(crate) recipes: Option<&'a laft_build::Repos>,
     /// The directory of the recipe repository, for the snapshot archive.
     pub(crate) recipes_dir: Option<&'a std::path::Path>,
-    /// Whether packages from dirty or bootstrap builds are allowed.
+    /// Whether packages from bootstrap builds are allowed.
     pub(crate) allow_bootstrap: bool,
+    /// Whether dirty or unknown recipe provenance is allowed.
+    pub(crate) allow_dirty: bool,
     /// The key to sign the new generation with, if any.
     pub(crate) signer: Option<&'a Signer>,
     /// Timing and snapshot options.
@@ -215,6 +217,7 @@ pub(crate) fn run(request: &Request<'_>) -> Result<Outcome> {
         bases: request.bases,
         recipes: request.recipes,
         allow_bootstrap: request.allow_bootstrap,
+        allow_dirty: request.allow_dirty,
     });
     if report.errors > 0 {
         return Ok(Outcome::Refused(report));
@@ -227,7 +230,10 @@ pub(crate) fn run(request: &Request<'_>) -> Result<Outcome> {
     }
     for entry in &index.packages {
         let target = repo.buildinfo(entry.id);
-        if let Some(source) = inputs.buildinfo.get(&entry.id)
+        if let Some(source) = inputs
+            .buildinfo
+            .get(&entry.id)
+            .and_then(|paths| paths.first())
             && fsx::size(&target)?.is_none()
         {
             fsx::copy_atomic(source, &target)?;

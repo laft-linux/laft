@@ -139,8 +139,8 @@ pub(crate) struct Input<'a> {
     pub(crate) index: &'a Index,
     /// Package files not in the pool yet, by store id.
     pub(crate) staged: &'a BTreeMap<StoreId, PathBuf>,
-    /// Buildinfo files not in the repository yet, by output store id.
-    pub(crate) staged_buildinfo: &'a BTreeMap<StoreId, PathBuf>,
+    /// Every incoming buildinfo file, by output store id.
+    pub(crate) staged_buildinfo: &'a BTreeMap<StoreId, Vec<PathBuf>>,
     /// The index of the same channel that was published before, if any.
     pub(crate) published: Option<&'a Index>,
     /// The indexes of the repository's other channels of the same
@@ -151,8 +151,10 @@ pub(crate) struct Input<'a> {
     /// The recipe repository the packages were built from, for the checks
     /// that read recipes.
     pub(crate) recipes: Option<&'a laft_build::Repos>,
-    /// Whether packages from dirty or bootstrap builds are allowed.
+    /// Whether packages from bootstrap builds are allowed.
     pub(crate) allow_bootstrap: bool,
+    /// Whether dirty or unknown recipe provenance is allowed.
+    pub(crate) allow_dirty: bool,
 }
 
 /// Runs every check over `input` and reports the findings.
@@ -1356,56 +1358,84 @@ fn recipe_snapshot(input: &Input<'_>, findings: &mut Vec<Finding>) {
 /// build.
 fn buildinfo(input: &Input<'_>, findings: &mut Vec<Finding>) {
     for entry in &input.index.packages {
-        let meta = &entry.meta;
-        let path = input
+        let retained = input.repo.buildinfo(entry.id);
+        let mut paths: BTreeSet<PathBuf> = input
             .staged_buildinfo
             .get(&entry.id)
+            .into_iter()
+            .flatten()
             .cloned()
-            .unwrap_or_else(|| input.repo.buildinfo(entry.id));
-        let ci003 = |message: String| {
-            finding("CI003", Level::Error, message)
-                .packages([meta])
-                .paths([format!("buildinfo/{}.json", entry.id)])
-        };
-        let info = match fsx::size(&path) {
-            Ok(Some(_)) => match Buildinfo::read(&path) {
-                Ok(info) => info,
-                Err(e) => {
-                    findings.push(
-                        ci003(format!("unreadable buildinfo for {}", label(meta)))
-                            .detail(e.to_string()),
-                    );
-                    continue;
-                }
-            },
-            Ok(None) => {
-                findings.push(ci003(format!("no buildinfo for {}", label(meta))));
-                continue;
+            .collect();
+        // The first writer's buildinfo is retained even when incoming
+        // buildinfo describes the same content-addressed output.
+        match fsx::size(&retained) {
+            Ok(None) if !paths.is_empty() => {}
+            _ => {
+                paths.insert(retained);
             }
-            Err(e) => {
-                findings.push(
-                    ci003(format!("unreadable buildinfo for {}", label(meta)))
-                        .detail(e.to_string()),
-                );
-                continue;
-            }
-        };
-        if input.allow_bootstrap {
-            continue;
         }
-        let reason = match (info.dirty(), info.bootstrap) {
-            (true, _) => "a recipe tree with uncommitted changes",
-            (false, true) => "a bootstrap build",
-            (false, false) => continue,
-        };
+        for path in paths {
+            check_buildinfo(input, entry, &path, findings);
+        }
+    }
+}
+
+/// Checks incoming evidence and retained evidence under the same policy.
+fn check_buildinfo(
+    input: &Input<'_>,
+    entry: &IndexEntry,
+    path: &std::path::Path,
+    findings: &mut Vec<Finding>,
+) {
+    let meta = &entry.meta;
+    let ci003 = |message: String| {
+        finding("CI003", Level::Error, message)
+            .packages([meta])
+            .paths([path.display().to_string()])
+    };
+    let info = match Buildinfo::read(path) {
+        Ok(info) => info,
+        Err(e) => {
+            findings.push(
+                ci003(format!("unreadable buildinfo for {}", label(meta))).detail(e.to_string()),
+            );
+            return;
+        }
+    };
+    if !info.outputs.iter().any(|output| output.id == entry.id) {
+        findings.push(ci003(format!(
+            "buildinfo does not name output {} for {}",
+            entry.id,
+            label(meta)
+        )));
+        return;
+    }
+    let mut reasons = Vec::new();
+    let mut fixes = Vec::new();
+    if info.dirty() && !input.allow_dirty {
+        reasons.push("dirty or unknown recipe provenance");
+        fixes.push("rebuild from clean recipe repositories, or pass --allow-dirty");
+    }
+    if info.bootstrap && !input.allow_bootstrap {
+        reasons.push("a bootstrap build");
+        fixes.push(
+            "rebuild without bootstrap, or pass --allow-bootstrap for a bootstrap repository",
+        );
+    }
+    if !reasons.is_empty() {
         findings.push(
             finding(
                 "CI001",
                 Level::Error,
-                format!("unpublishable build: {} comes from {reason}", label(meta)),
+                format!(
+                    "unpublishable build: {} comes from {}",
+                    label(meta),
+                    reasons.join(" and ")
+                ),
             )
-            .detail("fix: rebuild from a clean recipe tree, or pass --allow-bootstrap for a bootstrap repository")
-            .packages([meta]),
+            .detail(format!("fix: {}", fixes.join(". Also, ")))
+            .packages([meta])
+            .paths([path.display().to_string()]),
         );
     }
 }

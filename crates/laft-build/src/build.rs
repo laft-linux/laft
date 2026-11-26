@@ -138,6 +138,7 @@ pub struct Session {
     exec: Executor,
     env: BTreeMap<String, String>,
     view: Option<BuildView>,
+    recipe_repos: Vec<crate::RepoState>,
 }
 
 impl Session {
@@ -1010,6 +1011,7 @@ impl<'a> Builder<'a> {
         for (source, file) in recipe.sources.iter().zip(self.fetch(recipe)?) {
             unpack(source, &file, &build.join("src"), &scratch)?;
         }
+        let recipe_repos = crate::provenance::capture_recipe(self.repos, recipe);
         self.copy_recipe_files(recipe, &build)?;
         if recipe.variant == Variant::Static {
             write_cross_files(&build.join("cross"))?;
@@ -1059,6 +1061,7 @@ impl<'a> Builder<'a> {
             exec,
             env,
             view,
+            recipe_repos,
         })
     }
 
@@ -1266,6 +1269,7 @@ impl<'a> Builder<'a> {
             finished: Timestamp::now(),
         };
         let mut buildinfo = Buildinfo::for_recipe(recipe, key, host);
+        buildinfo.recipe_repos = session.recipe_repos.clone();
         buildinfo.build_view = session
             .view
             .as_ref()

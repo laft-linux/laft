@@ -132,6 +132,7 @@ pub(crate) fn build(paths: &Paths, system: &System) -> Result<String> {
                 "--channel",
                 "current",
                 "--allow-bootstrap",
+                "--allow-dirty",
                 "--key",
             ])
             .arg(key.with_extension("key"))
@@ -450,10 +451,10 @@ fn stub_package(
     let file = out.join(identity.file_name());
     fs::write(&file, &bytes).map_err(|e| fail(format!("{}: {e}", file.display())))?;
     let buildinfo = serde_json::json!({
-        "format": 1,
+        "format": laft_build::BUILDINFO_FORMAT,
         "package": {"name": meta.name, "version": meta.version, "rev": meta.rev,
             "variant": meta.variant},
-        "recipe_repos": [{"name": "vmtest", "commit": "0", "dirty": true}],
+        "recipe_repos": [{"name": "vmtest", "commit": null, "dirty": true}],
         "outputs": [{"name": meta.name, "variant": meta.variant,
             "id": manifest.store_id(), "file": identity.file_name()}],
     });
@@ -616,10 +617,10 @@ fn laft_package(bin: &Path, out: &Path) -> Result<()> {
     let file = out.join(identity.file_name());
     fs::write(&file, &bytes).map_err(|e| fail(format!("{}: {e}", file.display())))?;
     let buildinfo = serde_json::json!({
-        "format": 1,
+        "format": laft_build::BUILDINFO_FORMAT,
         "package": {"name": meta.name, "version": meta.version, "rev": meta.rev,
             "variant": meta.variant},
-        "recipe_repos": [{"name": "vmtest", "commit": "0", "dirty": true}],
+        "recipe_repos": [{"name": "vmtest", "commit": null, "dirty": true}],
         "outputs": [{"name": meta.name, "variant": meta.variant,
             "id": manifest.store_id(), "file": identity.file_name()}],
     });

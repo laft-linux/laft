@@ -405,8 +405,8 @@ const TEXTS: &[(&str, &str, &str)] = &[
     ),
     (
         "CI001",
-        "A package was built from a dirty recipe tree or by a bootstrap build.",
-        "Rebuild from a clean tree, or allow it explicitly.",
+        "A package has dirty or unknown recipe provenance, or came from a bootstrap build.",
+        "Rebuild from a clean tree without bootstrap. For intentional exceptions, use --allow-dirty and --allow-bootstrap independently.",
     ),
     (
         "CI003",

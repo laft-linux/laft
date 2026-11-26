@@ -45,6 +45,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "buildinfo"
+path = "fuzz_targets/buildinfo.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "unpack"
 path = "fuzz_targets/unpack.rs"
 test = false
@@ -52,6 +59,7 @@ doc = false
 bench = false
 
 [dependencies]
+blake3 = { version = "1.8.7", default-features = false, features = ["std"] }
 laft-build = { version = "0.1.0", path = "../crates/laft-build" }
 laft-core = { version = "0.1.0", path = "../crates/laft-core" }
 laft-elf = { version = "0.1.0", path = "../crates/laft-elf" }

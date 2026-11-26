@@ -69,7 +69,7 @@ impl Package {
 /// itself is copied into the repository byte for byte.
 #[derive(Debug, Deserialize)]
 pub(crate) struct Buildinfo {
-    /// The buildinfo format version, which must be [`Buildinfo::FORMAT`].
+    /// The buildinfo format version, either 1 or [`Buildinfo::FORMAT`].
     pub(crate) format: u32,
     /// The packages the build produced.
     pub(crate) outputs: Vec<Output>,
@@ -91,34 +91,51 @@ pub(crate) struct Output {
 /// A recipe repository a build used.
 #[derive(Debug, Deserialize)]
 pub(crate) struct RecipeRepo {
+    /// The full base commit, or no commit when provenance is unknown.
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub(crate) commit: Option<String>,
     /// Whether it had uncommitted changes.
     pub(crate) dirty: bool,
 }
 
 impl Buildinfo {
-    /// The buildinfo format version this tool reads.
-    pub(crate) const FORMAT: u32 = 1;
+    /// The newest buildinfo format version this tool reads.
+    pub(crate) const FORMAT: u32 = 2;
 
-    /// Parses the buildinfo file `path`, which must have format
-    /// [`Self::FORMAT`].
+    /// Parses format 1 or format 2 buildinfo from `path`.
     pub(crate) fn read(path: &Path) -> Result<Self> {
         let bytes = std::fs::read(path).map_err(io(path))?;
-        let info: Self = serde_json::from_slice(&bytes)
-            .map_err(|e| Error::new(format!("{}: not a buildinfo file: {e}", path.display())))?;
-        if info.format != Self::FORMAT {
+        Self::from_json(&bytes).map_err(|error| Error::new(format!("{}: {error}", path.display())))
+    }
+
+    /// Parses supported buildinfo JSON, ignoring fields publishing does not use.
+    pub(crate) fn from_json(bytes: &[u8]) -> Result<Self> {
+        let info: Self = serde_json::from_slice(bytes)
+            .map_err(|e| Error::new(format!("not a buildinfo file: {e}")))?;
+        if !matches!(info.format, 1 | Self::FORMAT) {
             return Err(Error::new(format!(
-                "{}: buildinfo format {} is not supported, only {}",
-                path.display(),
+                "buildinfo format {} is not supported, only formats 1 and {}",
                 info.format,
                 Self::FORMAT
             )));
         }
+        if info.format == 1 && info.recipe_repos.iter().any(|repo| repo.commit.is_none()) {
+            return Err(Error::new("format 1 repository commits must be strings"));
+        }
         Ok(info)
     }
 
-    /// Whether the build used a recipe repository with uncommitted changes.
+    /// Whether any contributing repository is dirty or lacks valid commit
+    /// evidence. An empty repository list also has unknown provenance.
     pub(crate) fn dirty(&self) -> bool {
-        self.recipe_repos.iter().any(|r| r.dirty)
+        self.recipe_repos.is_empty()
+            || self.recipe_repos.iter().any(|repo| {
+                repo.dirty
+                    || !repo.commit.as_ref().is_some_and(|commit| {
+                        matches!(commit.len(), 40 | 64)
+                            && commit.bytes().all(|byte| byte.is_ascii_hexdigit())
+                    })
+            })
     }
 }
 
@@ -127,8 +144,8 @@ impl Buildinfo {
 pub(crate) struct Inputs {
     /// The packages, by store id.
     pub(crate) packages: BTreeMap<StoreId, Package>,
-    /// The buildinfo file of each output id.
-    pub(crate) buildinfo: BTreeMap<StoreId, PathBuf>,
+    /// Every incoming buildinfo file for each output id, in input order.
+    pub(crate) buildinfo: BTreeMap<StoreId, Vec<PathBuf>>,
 }
 
 impl Inputs {
@@ -144,7 +161,11 @@ impl Inputs {
                         inputs.add_package(&file)?;
                     } else if name.ends_with(".buildinfo.json") {
                         for output in Buildinfo::read(&file)?.outputs {
-                            inputs.buildinfo.insert(output.id, file.clone());
+                            inputs
+                                .buildinfo
+                                .entry(output.id)
+                                .or_default()
+                                .push(file.clone());
                         }
                     }
                 }
@@ -161,3 +182,7 @@ impl Inputs {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "package_tests.rs"]
+mod tests;

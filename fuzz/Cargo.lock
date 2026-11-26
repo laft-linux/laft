@@ -488,6 +488,7 @@ dependencies = [
 name = "laft-fuzz"
 version = "0.0.0"
 dependencies = [
+ "blake3",
  "laft-build",
  "laft-core",
  "laft-elf",

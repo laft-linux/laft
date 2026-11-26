@@ -37,7 +37,7 @@ fn ripgrep() -> Buildinfo {
     let mut info = Buildinfo::for_recipe(&r, Blake3Hash::of(b"key"), host("2026-10-28T10:00:00Z"));
     info.recipe_repos = vec![RepoState {
         name: "core".parse().expect("a name"),
-        commit: "4be1".into(),
+        commit: Some("4be1".into()),
         dirty: false,
     }];
     info.build_view = vec![ViewPackage {
@@ -81,10 +81,10 @@ fn bootstrap_builds_say_so_and_others_do_not() {
 #[test]
 fn other_formats_and_unknown_fields_are_refused() {
     let json = String::from_utf8(ripgrep().to_json()).expect("UTF-8");
-    let newer = json.replacen("\"format\":1", "\"format\":2", 1);
+    let newer = json.replacen("\"format\":2", "\"format\":3", 1);
     assert!(matches!(
         Buildinfo::from_json(newer.as_bytes()),
-        Err(BuildinfoError::Format(2))
+        Err(BuildinfoError::Format(3))
     ));
     let extra = json.replacen("{", "{\"extra\":1,", 1);
     assert!(matches!(
@@ -101,4 +101,50 @@ fn rebuilds_differ_only_in_the_host() {
     assert!(first.same_build(&again));
     again.outputs[0].file = "other.lpkg".into();
     assert!(!first.same_build(&again));
+}
+
+#[test]
+fn legacy_buildinfos_keep_their_string_commits_and_write_the_current_format() {
+    let json = String::from_utf8(ripgrep().to_json()).unwrap();
+    let legacy = json.replacen("\"format\":2", "\"format\":1", 1);
+    let info = Buildinfo::from_json(legacy.as_bytes()).unwrap();
+    assert_eq!(info.format, 1);
+    assert_eq!(info.recipe_repos[0].commit.as_deref(), Some("4be1"));
+    let current = Buildinfo::from_json(&info.to_json()).unwrap();
+    assert_eq!(current.format, BUILDINFO_FORMAT);
+    assert_eq!(current.recipe_repos, info.recipe_repos);
+}
+
+#[test]
+fn unknown_commits_are_explicit_nulls_in_the_current_format() {
+    let mut info = ripgrep();
+    info.recipe_repos[0].commit = None;
+    info.recipe_repos[0].dirty = true;
+    let json = String::from_utf8(info.to_json()).unwrap();
+    assert!(json.contains("\"commit\":null"));
+    assert_eq!(Buildinfo::from_json(json.as_bytes()).unwrap(), info);
+    let legacy = json.replacen("\"format\":2", "\"format\":1", 1);
+    assert!(matches!(
+        Buildinfo::from_json(legacy.as_bytes()),
+        Err(BuildinfoError::Json(_))
+    ));
+    let missing = json.replace("\"commit\":null,", "");
+    assert!(matches!(
+        Buildinfo::from_json(missing.as_bytes()),
+        Err(BuildinfoError::Json(_))
+    ));
+}
+
+#[test]
+fn provenance_changes_are_not_the_same_build() {
+    let first = ripgrep();
+    let mut changed = first.clone();
+    changed.recipe_repos[0].commit = Some("different".into());
+    assert!(!first.same_build(&changed));
+    changed = first.clone();
+    changed.recipe_repos[0].dirty = true;
+    assert!(!first.same_build(&changed));
+    changed = first.clone();
+    changed.recipe_repos[0].commit = None;
+    assert!(!first.same_build(&changed));
 }

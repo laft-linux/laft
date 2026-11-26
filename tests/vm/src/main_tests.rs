@@ -95,8 +95,8 @@ fn command_labels_exclude_arguments_and_environment() {
 /// default.
 #[test]
 fn the_stubs_pass_the_repository_checks() -> Result<()> {
-    let dir = std::env::temp_dir().join(format!("vmtest-stubs-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
+    let temp = laft_test::tempdir();
+    let dir = temp.path();
     let stubs = dir.join("stubs");
     fs::create_dir_all(&stubs).map_err(|e| fail(format!("{}: {e}", stubs.display())))?;
     packages::build_view_stubs(&stubs)?;
@@ -111,23 +111,31 @@ fn the_stubs_pass_the_repository_checks() -> Result<()> {
     command.args(["keygen", "--unencrypted", "--out"]).arg(&key);
     run(&mut command)?;
     let recipes = Path::new(env!("CARGO_MANIFEST_DIR")).join("recipes");
-    let mut command = Command::new(&tool);
-    command
-        .args(["index", "--repo"])
-        .arg(&repo)
-        .args([
-            "--name",
-            "core",
-            "--channel",
-            "current",
-            "--allow-bootstrap",
-            "--key",
-        ])
-        .arg(key.with_extension("key"))
-        .arg("--recipes")
-        .arg(&recipes)
-        .arg(&stubs);
-    let result = run(&mut command);
-    let _ = fs::remove_dir_all(&dir);
-    result
+    let index = || {
+        let mut command = Command::new(&tool);
+        command
+            .args(["index", "--repo"])
+            .arg(&repo)
+            .args(["--name", "core", "--channel", "current", "--key"])
+            .arg(key.with_extension("key"))
+            .arg("--recipes")
+            .arg(&recipes)
+            .arg(&stubs);
+        command
+    };
+    let rejected = index()
+        .arg("--allow-bootstrap")
+        .output()
+        .map_err(|e| fail(format!("laft-repo: {e}")))?;
+    assert!(
+        !rejected.status.success(),
+        "bootstrap permission does not allow dirty stubs"
+    );
+    assert!(
+        String::from_utf8_lossy(&rejected.stdout).contains("CI001"),
+        "{}{}",
+        String::from_utf8_lossy(&rejected.stdout),
+        String::from_utf8_lossy(&rejected.stderr)
+    );
+    run(index().arg("--allow-dirty"))
 }

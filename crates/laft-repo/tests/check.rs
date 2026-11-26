@@ -687,6 +687,8 @@ fn ci001_a_dirty_build_unless_allowed() {
     let (codes, report, _) = check(&repo, &[]);
     assert_eq!(codes, ["CI001"], "{report}");
     let (codes, report, _) = check(&repo, &["--allow-bootstrap"]);
+    assert_eq!(codes, ["CI001"], "{report}");
+    let (codes, report, _) = check(&repo, &["--allow-dirty"]);
     assert!(codes.is_empty(), "{report}");
 }
 
@@ -717,7 +719,7 @@ fn ci003_buildinfo_of_another_format_or_without_recipe_state() {
     let output = serde_json::json!([{"id": id}]);
     let buildinfo = repo.join(format!("buildinfo/{id}.json"));
     for written in [
-        serde_json::json!({"format": 2, "recipe_repos": [{"dirty": false}], "outputs": output}),
+        serde_json::json!({"format": 3, "recipe_repos": [{"dirty": false, "commit": "a".repeat(40)}], "outputs": output}),
         serde_json::json!({"format": 1, "outputs": output}),
         serde_json::json!({"format": 1, "recipe_repos": [{"name": "core"}], "outputs": output}),
     ] {

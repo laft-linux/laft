@@ -323,6 +323,49 @@ fn an_added_package_is_listed_by_a_signed_index() {
 }
 
 #[test]
+fn local_publication_preserves_unknown_dirty_and_bootstrap_provenance() {
+    for (format, repos, bootstrap) in [
+        (1, serde_json::json!([]), false),
+        (2, serde_json::json!([]), false),
+        (
+            2,
+            serde_json::json!([{"name": "local", "commit": null, "dirty": true}]),
+            false,
+        ),
+        (
+            2,
+            serde_json::json!([{"name": "local", "commit": "4be14be14be14be14be14be14be14be14be14be1", "dirty": true}]),
+            true,
+        ),
+    ] {
+        let dir = laft_test::tempdir();
+        let out = dir.path().join("out");
+        fs::create_dir_all(&out).expect("writable");
+        let (file, buildinfo, id) = write_package_file(&meta("mesa"), &out);
+        let mut info: serde_json::Value =
+            serde_json::from_slice(&fs::read(&buildinfo).expect("readable")).expect("valid JSON");
+        info["format"] = format.into();
+        info["recipe_repos"] = repos;
+        info["bootstrap"] = bootstrap.into();
+        let bytes = serde_json::to_vec(&info).expect("serializable");
+        fs::write(&buildinfo, &bytes).expect("writable");
+        let local = Local::of(&dir.path().join("root"));
+        local
+            .add(&[package_of(&file, &buildinfo)])
+            .expect("private local builds do not require release provenance");
+        assert_eq!(
+            fs::read(
+                dir.path()
+                    .join(format!("root/laft/local/buildinfo/{id}.json"))
+            )
+            .expect("retained evidence"),
+            bytes
+        );
+        assert_eq!(local.index().unwrap().unwrap().packages[0].id, id);
+    }
+}
+
+#[test]
 fn adding_a_package_again_adds_nothing() {
     let dir = laft_test::tempdir();
     let out = dir.path().join("build/out");

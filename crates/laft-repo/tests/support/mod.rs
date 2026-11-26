@@ -190,7 +190,7 @@ impl Pkg {
             let buildinfo = serde_json::json!({
                 "format": 1,
                 "package": {"name": self.meta.name, "version": self.meta.version, "rev": self.meta.rev, "variant": self.meta.variant},
-                "recipe_repos": [{"name": "core", "commit": "4be1", "dirty": flag == "dirty"}],
+                "recipe_repos": [{"name": "core", "commit": "4444444444444444444444444444444444444444", "dirty": flag == "dirty"}],
                 "outputs": [{"name": self.meta.name, "variant": self.meta.variant, "id": manifest.store_id(), "file": identity.file_name()}],
             });
             let name = format!("{identity}.buildinfo.json");

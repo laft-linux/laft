@@ -309,9 +309,12 @@ pub(crate) struct CheckArgs {
     /// An index of a base repository that dependencies may resolve to.
     #[arg(long, value_name = "FILE")]
     pub(crate) with_index: Vec<PathBuf>,
-    /// Allow packages from dirty or bootstrap builds.
+    /// Allow packages from bootstrap builds.
     #[arg(long)]
     pub(crate) allow_bootstrap: bool,
+    /// Allow dirty or unknown recipe provenance.
+    #[arg(long)]
+    pub(crate) allow_dirty: bool,
     /// The recipe repository the packages were built from, for the recipe
     /// snapshot of the index and the checks that read recipes.
     #[arg(long, value_name = "DIR")]

@@ -29,3 +29,10 @@ fn the_command_line_is_consistent() {
     use clap::CommandFactory;
     Cli::command().debug_assert();
 }
+
+#[test]
+fn promotion_has_no_dirty_or_bootstrap_policy_override() {
+    for flag in ["--allow-dirty", "--allow-bootstrap"] {
+        assert!(Cli::try_parse_from(["laft-repo", "promote", "--repo", "repo", flag]).is_err());
+    }
+}

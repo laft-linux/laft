@@ -78,7 +78,7 @@ Rebuild the latest builds of packages elsewhere, with half the jobs, in the buil
 
 ### `laft-build bootstrap <PACKAGES>...`
 
-Build packages in the given order without sandbox or build-side store, with the tools of a bootstrap system. The result is not hermetic and must never be published.
+Build packages in the given order without sandbox or build-side store, with the tools of a bootstrap system. The result is not hermetic and is unsuitable for normal publication. An intentional bootstrap repository may accept it with `laft-repo index --allow-bootstrap`. Dirty or unknown recipe provenance additionally requires `--allow-dirty`.
 
 | Option | Meaning |
 |---|---|
@@ -110,6 +110,18 @@ List the packages whose store ids differ between two build roots, one line each,
 ### `laft-build gc`
 
 Remove working trees, staging files and old sources. `--sources-older-than <DAYS>` also removes cached sources not used for that many days.
+
+## Buildinfo and recipe provenance
+
+Every completed build writes a buildinfo file beside its packages. New files use buildinfo format 2. The build and repository tools also read format 1, whose repository commits must be strings. Format 2 allows `null` for an unknown commit. Package, index and generation formats are unchanged.
+
+`recipe_repos` records the contributing recipe repositories in repository order, with each repository's name, base commit and `dirty` flag. Repositories supplying only option declarations are included too. State is captured at the start of the build session, immediately before recipe inputs are copied. The supplied recipe is checked against a fresh evaluation with the same option values and variant, with repository state captured before and after that evaluation. A mismatch, evaluation failure or observed state change prevents a clean claim. This also covers retained recipes whose scripts, imports, descriptors or option declarations have since changed. State is not sampled again when the build finishes.
+
+Jujutsu metadata takes precedence over Git metadata, including in colocated repositories and when metadata belongs to an ancestor directory. An empty, conflict-free Jujutsu working-copy commit with exactly one parent records that parent's commit as clean. A nonempty working copy records the parent commit as dirty. Untracked files, merges, conflicts and command failures cannot count as clean. Git-only repositories record `HEAD` and their working-tree status. Index entries marked assume-unchanged or skip-worktree conservatively make provenance dirty, even when ordinary status output is empty. A repository without usable metadata records a `null` commit and `dirty: true`.
+
+Provenance is outside the evaluated recipe, build key and package manifest. The same recipe and payload can therefore produce identical plans, build keys and store ids while their buildinfos have different repository commits or dirty flags. `Buildinfo::same_build` compares all recorded fields except the host, including repository provenance. Equal keys do not imply equal buildinfos.
+
+The [repository publication checks](./laft-repo#build-provenance-policy) reject dirty or unknown provenance by default. Legacy files with an empty `recipe_repos` list do not provide evidence of cleanliness and require `--allow-dirty`. Local builds used by `laft` remain available through its private local repository without applying release-publication restrictions.
 
 ## Locking and disk space
 

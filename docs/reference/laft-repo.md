@@ -2,6 +2,23 @@
 
 `laft-repo` maintains signed package repositories. The commands below operate on a local repository directory. Use `laft-repo publish <REPO> <TARGET>` to copy the result to a static serving directory.
 
+## Build provenance policy
+
+`laft-repo index` validates incoming packages before publishing a new index generation. `laft-repo check` validates an existing channel. Both require readable buildinfo naming the package's store id, and both reject dirty, unknown or bootstrap provenance by default.
+
+| Option on `index` and `check` | Permission |
+|---|---|
+| `--allow-dirty` | Accept dirty or unknown recipe provenance. Does not permit bootstrap builds. |
+| `--allow-bootstrap` | Accept bootstrap builds. Does not permit dirty or unknown recipe provenance. |
+
+A package that is both dirty and bootstrap-built needs both options. These options do not bypass unreadable, malformed, missing or unsupported buildinfo. CI001 reports disallowed provenance, and CI003 reports missing or invalid buildinfo.
+
+Buildinfo formats 1 and 2 are readable. Format 1 requires string repository commits. Format 2 also permits `null`, which represents unknown provenance. Clean evidence requires a nonempty `recipe_repos` list, every repository marked `dirty: false`, and a full 40-character or 64-character hexadecimal commit for each repository. An empty legacy list, a null commit or a shortened commit is unknown, not clean. New builds write format 2. Package, index and generation formats are unchanged.
+
+Buildinfo is retained by store id with first-writer semantics. Two builds with identical package contents may have different provenance. Indexing checks every incoming buildinfo and any existing buildinfo that will actually remain in the repository. A clean new record cannot hide a retained dirty record, and a retained clean record cannot excuse a dirty incoming build. Neither record is silently rewritten to make a package publishable.
+
+`laft-repo promote` reruns strict checks on the source channel and accepts neither override. A report produced with permissive checks is not sufficient to promote dirty, unknown or bootstrap builds. The private local repository maintained by `laft` intentionally accepts local builds without these release-publication restrictions.
+
 ## `laft-repo resign`
 
 Renew a channel's signed indexes without rebuilding packages or changing their contents:
