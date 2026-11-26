@@ -1,5 +1,9 @@
 use super::*;
 
+fn state(path: &Path) -> Option<(Option<String>, bool)> {
+    super::state(path, &mut None)
+}
+
 fn jj(path: &Path, args: &[&str]) -> String {
     let output = Command::new("jj")
         .current_dir(path)
@@ -117,7 +121,7 @@ fn missing_version_control_is_unknown_and_dirty() {
     let dir = laft_test::tempdir();
     fs::write(dir.path().join("recipes.stav"), "recipe_repo core {}\n").unwrap();
     let repos = crate::Repos::open(&[dir.path()]).unwrap();
-    let captured = capture(&repos.repos()[0]);
+    let captured = capture(&repos.repos()[0], &mut false);
     assert_eq!(captured.commit, None);
     assert!(captured.dirty);
 }
@@ -526,4 +530,247 @@ fn git_submodules_are_dirty_without_running_their_filters() {
     let captured = state(&path);
     assert!(!marker.exists(), "submodule filters must not execute");
     assert_eq!(captured, Some((Some(parent), true)));
+}
+
+#[test]
+fn recipe_capture_warning_probe() {
+    let Some(path) = std::env::var_os("LAFT_PROVENANCE_WARNING_REPO") else {
+        return;
+    };
+    let repos = Repos::open(&[Path::new(&path)]).unwrap();
+    let recipe = repos
+        .evaluate(&"hello".parse().unwrap())
+        .unwrap()
+        .recipes
+        .remove(0);
+    let capture = capture_recipe(&repos, &recipe);
+    if let Ok(change) = std::env::var("LAFT_PROVENANCE_WARNING_CHANGE") {
+        let path = Path::new(&path);
+        match change.as_str() {
+            "filter" => {
+                use std::io::Write;
+                let mut config = fs::OpenOptions::new()
+                    .append(true)
+                    .open(path.join(".git/config"))
+                    .unwrap();
+                writeln!(
+                    config,
+                    "\n[filter \"unused\"]\nclean = secret-filter-command"
+                )
+                .unwrap();
+            }
+            "submodule" => make_gitlink(path),
+            "failure" => fs::write(path.join(".git/HEAD"), "invalid HEAD\n").unwrap(),
+            _ => panic!("unknown change"),
+        }
+    }
+    let captured = capture.finish();
+    let dirty = std::env::var("LAFT_PROVENANCE_WARNING_DIRTY").unwrap() == "true";
+    assert_eq!(captured.len(), 1);
+    assert_eq!(captured[0].dirty, dirty);
+}
+
+fn warning_repository(path: &Path) {
+    fs::create_dir_all(path.join("recipes/hello")).unwrap();
+    fs::write(path.join("recipes.stav"), "recipe_repo core {}\n").unwrap();
+    fs::write(
+        path.join("recipes/hello/package.stav"),
+        "package hello {\n version = \"1\"\n summary = \"Hello\"\n license = [MIT]\n empty = true\n build custom {}\n}\n",
+    )
+    .unwrap();
+    repository(path);
+    fs::remove_dir_all(path.join(".jj")).unwrap();
+}
+
+fn warning_probe(path: &Path, dirty: bool, env: &[(&str, &std::ffi::OsStr)]) -> String {
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "provenance::tests::recipe_capture_warning_probe",
+            "--nocapture",
+        ])
+        .env("LAFT_PROVENANCE_WARNING_REPO", path)
+        .env("LAFT_PROVENANCE_WARNING_DIRTY", dirty.to_string())
+        .envs(env.iter().copied())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stderr).unwrap()
+}
+
+#[test]
+fn git_filter_warnings_name_the_repository_and_cause_once_per_recipe_capture() {
+    use std::io::Write;
+
+    for kind in ["clean", "process"] {
+        let dir = laft_test::tempdir();
+        warning_repository(dir.path());
+        let mut config = fs::OpenOptions::new()
+            .append(true)
+            .open(dir.path().join(".git/config"))
+            .unwrap();
+        writeln!(
+            config,
+            "\n[filter \"unused\"]\n{kind} = secret-filter-command"
+        )
+        .unwrap();
+        let stderr = warning_probe(dir.path(), true, &[]);
+        assert_eq!(stderr.lines().count(), 1, "{stderr}");
+        assert!(stderr.contains("warning:"), "{stderr}");
+        assert!(stderr.contains("recipe repository core"), "{stderr}");
+        assert!(stderr.contains("filter"), "{stderr}");
+        assert!(!stderr.contains("secret-filter-command"), "{stderr}");
+        assert!(!stderr.contains(&*dir.path().to_string_lossy()), "{stderr}");
+    }
+}
+
+fn make_gitlink(path: &Path) {
+    let (commit, _) = state(path).unwrap();
+    let commit = commit.unwrap();
+    let mut index = fs::read(path.join(".git/index")).unwrap();
+    let name = index
+        .windows(b"tracked\0".len())
+        .position(|bytes| bytes == b"tracked\0")
+        .unwrap();
+    let start = name - 62;
+    index.truncate(index.len() - 20);
+    index[start + 24..start + 28].copy_from_slice(&0o160000_u32.to_be_bytes());
+    for (byte, pair) in index[start + 40..start + 60]
+        .iter_mut()
+        .zip(commit.as_bytes().as_chunks::<2>().0)
+    {
+        *byte = u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap();
+    }
+    write_index(path, index);
+    fs::remove_file(path.join("tracked")).unwrap();
+    fs::create_dir(path.join("tracked")).unwrap();
+}
+
+fn assert_one_capture_warning(stderr: &str, cause: &str) {
+    assert_eq!(stderr.lines().count(), 1, "{stderr}");
+    assert!(stderr.contains("warning:"), "{stderr}");
+    assert!(stderr.contains("recipe repository core"), "{stderr}");
+    assert!(stderr.contains(cause), "{stderr}");
+}
+
+#[test]
+fn git_submodule_warnings_name_the_repository_and_cause_once_per_recipe_capture() {
+    let dir = laft_test::tempdir();
+    warning_repository(dir.path());
+    make_gitlink(dir.path());
+    let stderr = warning_probe(dir.path(), true, &[]);
+    assert_one_capture_warning(&stderr, "submodule (gitlink)");
+}
+
+#[test]
+fn git_causes_first_seen_after_copying_still_warn_once() {
+    for (change, cause) in [
+        ("filter", "filter"),
+        ("submodule", "submodule (gitlink)"),
+        ("failure", "cannot verify Git provenance"),
+    ] {
+        let dir = laft_test::tempdir();
+        warning_repository(dir.path());
+        let stderr = warning_probe(
+            dir.path(),
+            true,
+            &[(
+                "LAFT_PROVENANCE_WARNING_CHANGE",
+                std::ffi::OsStr::new(change),
+            )],
+        );
+        assert_one_capture_warning(&stderr, cause);
+    }
+}
+
+#[test]
+fn ordinary_clean_and_tracked_dirty_git_repositories_do_not_warn() {
+    let dir = laft_test::tempdir();
+    warning_repository(dir.path());
+    assert_eq!(warning_probe(dir.path(), false, &[]), "");
+    fs::write(dir.path().join("tracked"), "changed\n").unwrap();
+    assert_eq!(warning_probe(dir.path(), true, &[]), "");
+}
+
+#[test]
+fn empty_clean_and_process_filters_and_smudge_only_filters_do_not_warn() {
+    use std::io::Write;
+
+    let dir = laft_test::tempdir();
+    warning_repository(dir.path());
+    let mut config = fs::OpenOptions::new()
+        .append(true)
+        .open(dir.path().join(".git/config"))
+        .unwrap();
+    writeln!(
+        config,
+        "\n[filter \"unused\"]\nclean =\nprocess =\nsmudge = unused-command"
+    )
+    .unwrap();
+    assert_eq!(warning_probe(dir.path(), false, &[]), "");
+}
+
+#[test]
+fn git_command_failures_warn_once_with_a_sanitized_verification_stage() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let executable = Command::new("sh")
+        .args(["-c", "command -v git"])
+        .output()
+        .unwrap();
+    assert!(executable.status.success());
+    let executable = std::str::from_utf8(&executable.stdout).unwrap().trim();
+    for (arguments, stage) in [
+        ("rev-parse --show-toplevel", "repository discovery"),
+        ("rev-parse --verify HEAD", "HEAD verification"),
+        ("config --null --list", "configuration inspection"),
+        ("ls-files --stage", "index inspection"),
+        ("status --porcelain", "working-tree status inspection"),
+        ("rev-parse --git-path MERGE_HEAD", "merge-state inspection"),
+    ] {
+        let dir = laft_test::tempdir();
+        let path = dir.path().join("repo");
+        warning_repository(&path);
+        let bin = dir.path().join("bin");
+        fs::create_dir(&bin).unwrap();
+        let wrapper = bin.join("git");
+        fs::write(
+            &wrapper,
+            format!(
+                "#!/bin/sh\ncase \"$*\" in\n*'{arguments}'*) printf '%s\\n' 'fatal: dubious ownership secret-stderr-value' >&2; exit 128 ;;\nesac\nexec '{executable}' \"$@\"\n"
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+        let search = std::env::join_paths(
+            std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+        )
+        .unwrap();
+        let stderr = warning_probe(&path, true, &[("PATH", &search)]);
+        assert_one_capture_warning(&stderr, stage);
+        assert!(stderr.contains("cannot verify Git provenance"), "{stderr}");
+        assert!(!stderr.contains("secret-stderr-value"), "{stderr}");
+        assert!(!stderr.contains(&*dir.path().to_string_lossy()), "{stderr}");
+    }
+}
+
+#[test]
+fn an_unavailable_git_executable_warns_once_without_environment_details() {
+    let dir = laft_test::tempdir();
+    let path = dir.path().join("repo");
+    warning_repository(&path);
+    let bin = dir.path().join("empty-bin");
+    fs::create_dir(&bin).unwrap();
+    let stderr = warning_probe(&path, true, &[("PATH", bin.as_os_str())]);
+    assert_one_capture_warning(
+        &stderr,
+        "cannot verify Git provenance during repository discovery",
+    );
+    assert!(!stderr.contains("empty-bin"), "{stderr}");
+    assert!(!stderr.contains(&*dir.path().to_string_lossy()), "{stderr}");
 }

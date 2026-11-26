@@ -125,9 +125,8 @@ impl Trust {
 
     /// Reuses verified directory ACLs while the inode and change time match.
     ///
-    /// In 10,000 repeated traversals, this reduced ACL reads from 120,000 to
-    /// 30,009 and elapsed time from 280 ms to 187 ms. Metadata is still checked
-    /// each time so ownership, mode, ACL and inode changes invalidate the cache.
+    /// Metadata is checked each time so ownership, mode, ACL and inode changes
+    /// invalidate the cache.
     fn inspect(
         &self,
         path: &Path,

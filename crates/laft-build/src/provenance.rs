@@ -10,13 +10,19 @@ use crate::{Recipe, RecipeRepo, RepoState, Repos};
 pub(crate) struct RecipeCapture<'a> {
     contributors: Vec<&'a RecipeRepo>,
     states: Vec<RepoState>,
+    warned: Vec<bool>,
 }
 
 impl RecipeCapture<'_> {
     /// Captures state after copying and conservatively marks observed changes.
     pub(crate) fn finish(mut self) -> Vec<RepoState> {
-        for (repo, state) in self.contributors.iter().zip(&mut self.states) {
-            if *state != capture(repo) {
+        for ((repo, state), warned) in self
+            .contributors
+            .iter()
+            .zip(&mut self.states)
+            .zip(&mut self.warned)
+        {
+            if *state != capture(repo, warned) {
                 state.dirty = true;
             }
         }
@@ -38,7 +44,12 @@ pub(crate) fn capture_recipe<'a>(repos: &'a Repos, recipe: &Recipe) -> RecipeCap
                     .any(|file| dir.join(file).try_exists().unwrap_or(true))
         })
         .collect();
-    let mut states: Vec<_> = contributors.iter().map(|repo| capture(repo)).collect();
+    let mut warned = vec![false; contributors.len()];
+    let mut states: Vec<_> = contributors
+        .iter()
+        .zip(&mut warned)
+        .map(|(repo, warned)| capture(repo, warned))
+        .collect();
     let paths: Vec<_> = repos.repos().iter().map(|repo| &repo.path).collect();
     let matches = Repos::open(&paths)
         .and_then(|current| current.evaluate_with(&recipe.name, &recipe.option_values))
@@ -57,11 +68,20 @@ pub(crate) fn capture_recipe<'a>(repos: &'a Repos, recipe: &Recipe) -> RecipeCap
     RecipeCapture {
         contributors,
         states,
+        warned,
     }
 }
 
-pub(crate) fn capture(repo: &RecipeRepo) -> RepoState {
-    let (commit, dirty) = state(&repo.path).unwrap_or((None, true));
+fn capture(repo: &RecipeRepo, warned: &mut bool) -> RepoState {
+    let mut warning = None;
+    let (commit, dirty) = state(&repo.path, &mut warning).unwrap_or((None, true));
+    if let Some(cause) = warning.filter(|_| !*warned) {
+        eprintln!(
+            "warning: recipe repository {} is marked dirty: {cause}",
+            repo.name
+        );
+        *warned = true;
+    }
     RepoState {
         name: repo.name.clone(),
         commit,
@@ -69,7 +89,7 @@ pub(crate) fn capture(repo: &RecipeRepo) -> RepoState {
     }
 }
 
-fn state(path: &Path) -> Option<(Option<String>, bool)> {
+fn state(path: &Path, warning: &mut Option<&'static str>) -> Option<(Option<String>, bool)> {
     if run("jj", path, &["--ignore-working-copy", "root"]).is_some() {
         return jj_state(path);
     }
@@ -84,7 +104,7 @@ fn state(path: &Path) -> Option<(Option<String>, bool)> {
     {
         return None;
     }
-    git_state(path)
+    git_state(path, warning)
 }
 
 fn jj_state(path: &Path) -> Option<(Option<String>, bool)> {
@@ -116,10 +136,13 @@ fn jj_state(path: &Path) -> Option<(Option<String>, bool)> {
     Some((Some(parent), !empty || conflict || untracked))
 }
 
-fn git_state(path: &Path) -> Option<(Option<String>, bool)> {
+fn git_state(path: &Path, warning: &mut Option<&'static str>) -> Option<(Option<String>, bool)> {
+    *warning = Some("cannot verify Git provenance during repository discovery");
     run("git", path, &["rev-parse", "--show-toplevel"])?;
+    *warning = Some("cannot verify Git provenance during HEAD verification");
     let head = run("git", path, &["rev-parse", "--verify", "HEAD"])?;
     let commit = commit_id(std::str::from_utf8(&head.stdout).ok()?.trim())?;
+    *warning = Some("cannot verify Git provenance during configuration inspection");
     let config = run("git", path, &["config", "--null", "--list"])?;
     let filters = config.stdout.split(|byte| *byte == 0).any(|entry| {
         let mut fields = entry.splitn(2, |byte| *byte == b'\n');
@@ -129,8 +152,10 @@ fn git_state(path: &Path) -> Option<(Option<String>, bool)> {
             && fields.next().is_none_or(|value| !value.is_empty())
     });
     if filters {
+        *warning = Some("a nonempty Git clean/process filter is configured");
         return Some((Some(commit), true));
     }
+    *warning = Some("cannot verify Git provenance during index inspection");
     let files = run(
         "git",
         path,
@@ -150,8 +175,10 @@ fn git_state(path: &Path) -> Option<(Option<String>, bool)> {
             .is_some_and(|mode| mode.starts_with(b"160000 "))
     });
     if hidden || submodules {
+        *warning = submodules.then_some("the Git index contains a submodule (gitlink)");
         return Some((Some(commit), true));
     }
+    *warning = Some("cannot verify Git provenance during working-tree status inspection");
     let status = run(
         "git",
         path,
@@ -162,6 +189,7 @@ fn git_state(path: &Path) -> Option<(Option<String>, bool)> {
             "--ignore-submodules=none",
         ],
     )?;
+    *warning = Some("cannot verify Git provenance during merge-state inspection");
     let merge = run("git", path, &["rev-parse", "--git-path", "MERGE_HEAD"])?;
     let merge_path = std::str::from_utf8(&merge.stdout).ok()?.trim();
     let merging = match fs::symlink_metadata(path.join(merge_path)) {
@@ -169,6 +197,7 @@ fn git_state(path: &Path) -> Option<(Option<String>, bool)> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
         Err(_) => return None,
     };
+    *warning = None;
     Some((Some(commit), merging || !status.stdout.is_empty()))
 }
 
