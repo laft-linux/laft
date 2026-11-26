@@ -489,6 +489,7 @@ fn first_boot(
         &mounts,
         " /run/laft/mounts/1 ro,nodev",
     )?;
+    secret_records(&mut machine)?;
     if let Some(fixture) = fixture {
         fixture.recheck(&mut machine)?;
         fixture.tools()?;
@@ -603,6 +604,29 @@ fn apply_live(machine: &mut Machine) -> Result<()> {
         "the new service runs",
         &status,
         "run: /run/runit/service/hello",
+    )?;
+    secret_records(machine)
+}
+
+/// Checks public configuration and private account records with distinct uids.
+fn secret_records(machine: &mut Machine) -> Result<()> {
+    let public = shell(
+        machine,
+        r#"su -s /usr/bin/sh nobody -c 'test "$(id -u)" = 65534 || exit 1; for config in /laft/gens/[0-9]*/config.json; do test -r "$config" || exit 1; grep -q "<secret>" "$config" || exit 1; if grep -Fq "\$6\$laftvmtest\$" "$config"; then exit 1; fi; done; for accounts in /laft/gens/[0-9]*/accounts.json /run/laft/system/accounts.json /run/laft/booted/accounts.json; do if test -r "$accounts"; then exit 1; fi; done'; echo "public-records-status=$?""#,
+    )?;
+    check(
+        "an unprivileged user reads redacted configurations but not account secrets",
+        &public,
+        "public-records-status=0",
+    )?;
+    let private = shell(
+        machine,
+        r#"(for accounts in /laft/gens/[0-9]*/accounts.json; do test "$(stat -c %a "$accounts")" = 600 && grep -Fq '$6$laftvmtest$' "$accounts" || exit 1; done); echo "private-records-status=$?""#,
+    )?;
+    check(
+        "private account records retain the password hash with mode 0600",
+        &private,
+        "private-records-status=0",
     )
 }
 

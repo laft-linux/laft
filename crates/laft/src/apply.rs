@@ -132,6 +132,12 @@ fn compute<'i>(
         services: &services,
         view_access: view_access(&loaded),
     })?;
+    if let Some(active) = &active
+        && !private_accounts_match(env, active.generation, &loaded.config.etc.users)?
+    {
+        plan.config_changed = true;
+        plan.nothing_to_do = false;
+    }
     for view in plan.views.iter_mut() {
         if rebuild.iter().any(|n| n.as_str() == view.name) {
             view.keep = None;
@@ -145,6 +151,38 @@ fn compute<'i>(
         resolved,
         snapshots,
     })
+}
+
+/// Compares password declarations against the private generation record.
+/// Public configuration hashes deliberately cannot distinguish secret values.
+fn private_accounts_match(
+    env: &Env,
+    generation: u64,
+    configured: &laft_activate::Users,
+) -> Result<bool, Failure> {
+    use laft_activate::{Declared, Password};
+
+    let declared = match Declared::read(&crate::gens::gen_dir(env, generation)) {
+        Ok(declared) => declared,
+        Err(laft_activate::Error::Io { source, .. })
+            if source.kind() == std::io::ErrorKind::PermissionDenied =>
+        {
+            return Ok(false);
+        }
+        Err(error) => return Err(error.into()),
+    };
+    Ok(configured.accounts.len() == declared.users.len()
+        && configured.accounts.iter().all(|(name, user)| {
+            let password = match (&user.password_hash, &user.password_file) {
+                (Some(hash), _) => Password::Hash { hash: hash.clone() },
+                (None, Some(path)) => Password::File { path: path.clone() },
+                (None, None) => Password::Unset,
+            };
+            declared
+                .users
+                .get(name)
+                .is_some_and(|user| user.password == password)
+        }))
 }
 
 /// `laft plan`: prints what `laft apply` would do and writes nothing but
@@ -231,6 +269,11 @@ pub(crate) fn apply(env: &Env, request: &Request) -> Result<u8, Failure> {
     env.require_write(request.command)?;
     env.ui.start(request.command);
     let lock = env.lock(request.command)?;
+    let schema =
+        laft_config::schema(&laft_config::IndexOptions::default()).map_err(Failure::config)?;
+    lock.redact_generation_configs(|value| {
+        laft_config::redact_secrets_checked(value, &schema).map_err(laft_store::Error::Invalid)
+    })?;
     let mode = if args.refresh {
         SyncMode::Always
     } else {

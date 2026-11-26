@@ -36,7 +36,7 @@ pub use boot_state::{
     MAX_BOOT_EVENTS,
 };
 pub use caps::FileCapabilities;
-pub use cjson::{CanonicalJsonError, to_canonical_json};
+pub use cjson::{CanonicalJsonError, to_canonical_json, to_config_json};
 pub use dep::{Constraint, Constraints, Dep, Op, PcName, Provide, Soname, VersionReq};
 pub use device::DeviceSpec;
 pub use error::ParseError;

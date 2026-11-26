@@ -58,6 +58,18 @@ Build a generation from the configuration and activate it. It prints the plan an
 | `--no-gc` | Skip the automatic garbage collection. |
 | `--allow-unsafe-permissions` | Warn instead of rejecting unsafe configuration permissions for this run. |
 
+#### Saved configuration and account secrets
+
+A generation's `config.json` is a canonical JSON record for inspection, not a backup of secret values. Fields marked secret by the configuration schema, including account `password_hash` fields, contain the marker `"<secret>"` when a value is present. An absent optional secret remains `null`. The hash in `gen.json` covers these redacted bytes. Saved configurations preserve the language's full-width integers, UTF-16 object-key ordering and existing finite-float rendering. This compatibility encoding does not change the canonical JSON rules for signed repository records.
+
+The private `accounts.json` record keeps the account data needed for activation, including password hashes, with mode `0600`. It is not removed or redacted along with the public configuration. Switching or rolling back to an older generation still restores that generation's declared accounts. Changing only a password hash builds a new generation even though its public `config.json` is unchanged. Applying the same account declarations again is a no-op. Detecting unchanged private account data requires read access to `accounts.json`. Without that access, an unprivileged plan conservatively reports changes rather than assuming the private declarations are unchanged.
+
+The first non-dry-run `apply` after upgrading also migrates the saved configuration of **every numbered generation**, including inactive and build-only generations. This happens before deciding that the system is already up to date. It replaces secret fields with the marker, updates each `gen.json` configuration hash and preserves the private account data. Generation directory inodes are preserved so existing mounted aliases see the repaired records.
+
+Already-redacted, consistent generations are checked without rewriting files or changing their permissions. During repair, the original `config.json` inode is restricted to mode `0600`, which also protects existing hardlinks to its contents. Generation directories remain traversable so a crash cannot deny running services access to the active `/usr` tree. A malformed record, inconsistent hash or write failure stops the apply and leaves the affected configuration private rather than publishing a partially repaired pair of records. Repair the reported damaged record from a trusted backup if necessary, then rerun `laft apply` to resume. Do not make a failed configuration world-readable by hand. Successfully migrated configurations regain mode `0444`, generation directories regain their original sealed permissions, and existing `accounts.json` files are restricted to `0600` without changing their contents.
+
+Redaction follows schema paths, not arbitrary strings. Copying a secret into an unannotated field, such as an account description or a generated file's contents, does not make that destination secret. Keep confidential data in fields intended for it. This redaction does not scrub configuration source files, external backups or other copies of a secret.
+
 ### `laft upgrade [NAMES]...`
 
 Apply with newer versions of the named packages, or of every package when none is named. Takes every option of `apply`.
@@ -92,6 +104,8 @@ Reconcile `/etc` and the accounts with the booted generation. The `laft-activate
 | `laft gens show <GENERATION> [--packages]` | Show a generation, and with `--packages` every package in it. |
 | `laft gens diff <A> [<B>] [--etc]` | Compare two generations. `B` defaults to the active one. `--etc` adds unified diffs of changed `/etc` files. |
 | `laft gens rm <GENERATIONS>... [--no-gc]` | Delete generations, then collect garbage unless `--no-gc`. The active, booted and default generations cannot be deleted. |
+
+`gens diff` redacts schema-marked secret fields on both sides before formatting output, including historical generations whose saved configuration still contains secret values. A changed secret is reported by its configuration path only, such as `users.accounts.root.password_hash`. Neither the text output nor the JSON configuration-change entry includes its old or new value. Password changes are detected by comparing the private `accounts.json` declarations, so they can be reported even when the public configurations are identical. This requires read permission on both private records, normally root on an installed system. Without that permission, the diff still shows public changes but cannot report secret-only password changes. It prints a warning, or includes a `warnings` array in JSON output, so an incomplete private comparison cannot be mistaken for unchanged secrets. Historical public secret values are not used as a substitute for private declarations. Querying a diff does not migrate the saved records.
 
 ### `laft boot`
 

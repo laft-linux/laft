@@ -19,9 +19,9 @@ laft-store.workspace = true
 laft-svc.workspace = true
 rustix = { workspace = true, features = ["fs", "process"] }
 serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
 stav.workspace = true
 
 [dev-dependencies]
 insta.workspace = true
 laft-test.workspace = true
-serde_json.workspace = true

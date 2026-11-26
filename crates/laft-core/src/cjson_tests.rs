@@ -85,7 +85,7 @@ fn doubles_use_ecmascript_number_formatting() {
     ];
     for &(bits, expected) in vectors {
         let mut out = String::new();
-        write_double(f64::from_bits(bits), &mut out);
+        write_double(f64::from_bits(bits), &mut out, NumberFormat::Rfc8785);
         assert_eq!(out, expected, "bits {bits:#018x}");
     }
 }
@@ -151,4 +151,22 @@ proptest! {
             prop_assert_eq!(&twice, &once);
         }
     }
+}
+
+#[test]
+fn configuration_json_preserves_integer_digits_and_producer_number_rendering() {
+    let input = json!({
+        "integers": [9_007_199_254_740_993_i64, i64::MIN, i64::MAX, u64::MAX],
+        "floats": [1e-7, 1e-6, 1e20, 1e21, f64::from_bits(0x43143ff3c1cb0959)],
+        "\u{e000}": "later",
+        "\u{10000}": "first",
+    });
+    let bytes = to_config_json(&input).unwrap();
+    let expected = concat!(
+        "{\"floats\":[1e-7,0.000001,100000000000000000000,1e+21,1424953923781206.3],",
+        "\"integers\":[9007199254740993,-9223372036854775808,9223372036854775807,18446744073709551615],",
+        "\"\u{10000}\":\"first\",\"\u{e000}\":\"later\"}",
+    );
+    assert_eq!(bytes, expected.as_bytes());
+    assert!(to_canonical_json(&input).is_err());
 }

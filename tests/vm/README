@@ -37,7 +37,12 @@ the host name changed. Before applying, it makes the imported
 /etc/laft/hardware.stav writable by wheel and checks that apply refuses it with
 status 11, names the file and group, and prints the chmod hint. The same apply
 with --allow-unsafe-permissions must succeed with a warning. The test restores
-the safe permissions afterwards. The machine has no HPET, because with
+the safe permissions afterwards. The first and live-apply boots also read every
+retained config.json as nobody and require redaction markers without the synthetic
+password hash. The same user must not be able to read accounts.json through the
+store or mounted generation aliases. Root checks that those account records are
+mode 0600 and retain the synthetic password hash. Run these checks with the same
+baseline tests/vm/run command. The machine has no HPET, because with
 UEFI firmware it would leave the CMOS clock without interrupts, which
 hwclock waits for.
 

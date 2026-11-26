@@ -65,17 +65,59 @@ impl std::error::Error for CanonicalJsonError {
 /// Fails when the value cannot be represented as JSON, or contains an integer
 /// whose digits are not the canonical form of a double.
 pub fn to_canonical_json<T: Serialize + ?Sized>(value: &T) -> Result<Vec<u8>, CanonicalJsonError> {
+    serialize(value, NumberFormat::Rfc8785)
+}
+
+/// Serializes configuration JSON without rounding integer values.
+///
+/// Object keys use UTF-16 ordering and strings use mandatory JSON escapes.
+/// Integers retain all their digits. Floats use the configuration producer's
+/// shortest-digit rendering and ECMAScript exponent thresholds. Unlike
+/// [`to_canonical_json`], this representation is not intended for signatures.
+/// It preserves the configuration producer's integer and floating-point
+/// rendering so that saved configurations retain their content hashes.
+///
+/// ```
+/// use laft_core::to_config_json;
+/// use serde_json::json;
+///
+/// let bytes = to_config_json(&json!({"value": 9_007_199_254_740_993_i64}))?;
+/// assert_eq!(bytes, br#"{"value":9007199254740993}"#);
+/// # Ok::<(), laft_core::CanonicalJsonError>(())
+/// ```
+///
+/// # Errors
+///
+/// Fails when the value cannot be represented as JSON.
+pub fn to_config_json<T: Serialize + ?Sized>(value: &T) -> Result<Vec<u8>, CanonicalJsonError> {
+    serialize(value, NumberFormat::Config)
+}
+
+#[derive(Clone, Copy)]
+enum NumberFormat {
+    Rfc8785,
+    Config,
+}
+
+fn serialize<T: Serialize + ?Sized>(
+    value: &T,
+    format: NumberFormat,
+) -> Result<Vec<u8>, CanonicalJsonError> {
     let value = serde_json::to_value(value).map_err(CanonicalJsonError::Serialize)?;
     let mut out = String::new();
-    write_value(&value, &mut out)?;
+    write_value(&value, &mut out, format)?;
     Ok(out.into_bytes())
 }
 
-fn write_value(value: &Value, out: &mut String) -> Result<(), CanonicalJsonError> {
+fn write_value(
+    value: &Value,
+    out: &mut String,
+    format: NumberFormat,
+) -> Result<(), CanonicalJsonError> {
     match value {
         Value::Null => out.push_str("null"),
         Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-        Value::Number(n) => write_number(n, out)?,
+        Value::Number(n) => write_number(n, out, format)?,
         Value::String(s) => write_string(s, out),
         Value::Array(items) => {
             out.push('[');
@@ -83,7 +125,7 @@ fn write_value(value: &Value, out: &mut String) -> Result<(), CanonicalJsonError
                 if i > 0 {
                     out.push(',');
                 }
-                write_value(item, out)?;
+                write_value(item, out, format)?;
             }
             out.push(']');
         }
@@ -97,7 +139,7 @@ fn write_value(value: &Value, out: &mut String) -> Result<(), CanonicalJsonError
                 }
                 write_string(name, out);
                 out.push(':');
-                write_value(item, out)?;
+                write_value(item, out, format)?;
             }
             out.push('}');
         }
@@ -105,23 +147,27 @@ fn write_value(value: &Value, out: &mut String) -> Result<(), CanonicalJsonError
     Ok(())
 }
 
-fn write_number(n: &Number, out: &mut String) -> Result<(), CanonicalJsonError> {
+fn write_number(
+    n: &Number,
+    out: &mut String,
+    format: NumberFormat,
+) -> Result<(), CanonicalJsonError> {
     let integer = n
         .as_i64()
         .map(i128::from)
         .or_else(|| n.as_u64().map(i128::from));
     if let Some(i) = integer {
         let text = i.to_string();
-        if i.unsigned_abs() > 1 << 53 {
+        if matches!(format, NumberFormat::Rfc8785) && i.unsigned_abs() > 1 << 53 {
             let mut as_double = String::new();
-            write_double(i as f64, &mut as_double);
+            write_double(i as f64, &mut as_double, format);
             if as_double != text {
                 return Err(CanonicalJsonError::UnsafeInteger(n.clone()));
             }
         }
         out.push_str(&text);
     } else if let Some(f) = n.as_f64() {
-        write_double(f, out);
+        write_double(f, out, format);
     }
     Ok(())
 }
@@ -130,7 +176,7 @@ fn write_number(n: &Number, out: &mut String) -> Result<(), CanonicalJsonError> 
 /// ECMAScript's `Number.prototype.toString`.
 ///
 /// `f` must be finite. JSON values never hold anything else.
-fn write_double(f: f64, out: &mut String) {
+fn write_double(f: f64, out: &mut String, format: NumberFormat) {
     if f == 0.0 {
         out.push('0');
         return;
@@ -148,7 +194,10 @@ fn write_double(f: f64, out: &mut String) {
     let exponent: i32 = exponent
         .parse()
         .expect("scientific notation exponent is an integer");
-    let digits = prefer_even_on_tie(f.abs(), digits, exponent);
+    let digits = match format {
+        NumberFormat::Rfc8785 => prefer_even_on_tie(f.abs(), digits, exponent),
+        NumberFormat::Config => digits,
+    };
     let k = digits.len() as i32;
     let n = exponent + 1;
     if k <= n && n <= 21 {

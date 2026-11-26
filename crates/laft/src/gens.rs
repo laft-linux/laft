@@ -427,18 +427,55 @@ pub(crate) fn diff(env: &Env, a: u64, b: Option<u64>, etc_diffs: bool) -> Result
     }
     doc.insert("services".into(), Value::Object(services));
 
-    let config = |g: &Generation| {
-        std::fs::read(gen_dir(env, g.generation).join("config.json"))
-            .ok()
-            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-            .unwrap_or(Value::Null)
+    let config = |g: &Generation| -> Result<Value, Failure> {
+        let bytes = std::fs::read(gen_dir(env, g.generation).join("config.json"))?;
+        serde_json::from_slice(&bytes).map_err(|_| {
+            Failure::general(format!(
+                "the configuration of generation {} is malformed",
+                g.generation
+            ))
+        })
     };
+    let schema =
+        laft_config::schema(&laft_config::IndexOptions::default()).map_err(Failure::config)?;
+    let (mut before, mut after) = (config(&old)?, config(&new)?);
+    let paths: BTreeSet<Vec<String>> = laft_config::secret_paths(&before, &schema)
+        .into_iter()
+        .chain(laft_config::secret_paths(&after, &schema))
+        .collect();
+    let secrets: BTreeSet<String> = paths.iter().map(|path| path.join(".")).collect();
+    laft_config::redact_secrets_checked(&mut before, &schema).map_err(Failure::general)?;
+    laft_config::redact_secrets_checked(&mut after, &schema).map_err(Failure::general)?;
     let (mut x, mut y) = (Default::default(), Default::default());
-    flatten(&config(&old), "", &mut x);
-    flatten(&config(&new), "", &mut y);
-    let keys: BTreeSet<&String> = x.keys().chain(y.keys()).collect();
+    flatten(&before, "", &mut x);
+    flatten(&after, "", &mut y);
+    let changed_accounts = changed_passwords(env, a, b)?;
+    if changed_accounts.is_none() {
+        let warning = "secret-only password changes cannot be compared: permission denied reading private account records";
+        env.ui.warn(warning);
+        doc.insert("warnings".into(), json!([warning]));
+    }
+    let changed_accounts = changed_accounts.unwrap_or_default();
+    let changed_secrets: BTreeSet<String> = paths
+        .iter()
+        .filter(|path| {
+            path.len() == 4
+                && path[0] == "users"
+                && path[1] == "accounts"
+                && changed_accounts.contains(&path[2])
+        })
+        .map(|path| path.join("."))
+        .collect();
+    let keys: BTreeSet<&String> = x.keys().chain(y.keys()).chain(&changed_secrets).collect();
     let mut config_changes = Vec::new();
     for key in keys {
+        if secrets.contains(key) {
+            if changed_secrets.contains(key) {
+                config_changes.push(json!({"path": key}));
+                out.push_str(&format!("  config {key}: changed\n"));
+            }
+            continue;
+        }
         let (from, to) = (x.get(key), y.get(key));
         if from != to {
             config_changes.push(json!({"path": key, "from": from, "to": to}));
@@ -478,6 +515,40 @@ pub(crate) fn diff(env: &Env, a: u64, b: Option<u64>, etc_diffs: bool) -> Result
         env.ui.page(&out);
     }
     Ok(0)
+}
+
+/// The accounts whose declared password differs, read only from private records.
+fn changed_passwords(env: &Env, a: u64, b: u64) -> Result<Option<BTreeSet<String>>, Failure> {
+    use laft_activate::{Declared, Password};
+
+    let read = |number| match Declared::read(&gen_dir(env, number)) {
+        Ok(accounts) => Ok(Some(accounts)),
+        Err(laft_activate::Error::Io { source, .. })
+            if source.kind() == std::io::ErrorKind::PermissionDenied =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(Failure::from(error)),
+    };
+    let (Some(old), Some(new)) = (read(a)?, read(b)?) else {
+        return Ok(None);
+    };
+    let names: BTreeSet<&String> = old.users.keys().chain(new.users.keys()).collect();
+    Ok(Some(
+        names
+            .into_iter()
+            .filter(|name| {
+                let password = |accounts: &Declared| {
+                    accounts.users.get(*name).map(|user| match &user.password {
+                        Password::Hash { hash } => Some(hash.clone()),
+                        Password::Unset | Password::File { .. } => None,
+                    })
+                };
+                password(&old) != password(&new)
+            })
+            .cloned()
+            .collect(),
+    ))
 }
 
 fn records(

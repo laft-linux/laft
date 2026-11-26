@@ -101,6 +101,7 @@ struct User {
   ## System accounts take their ids from the system range.
   system:        Bool = false
   ## A crypt(3) hash, or "!" to lock the account.
+  ## @secret
   password_hash: Option<Str where matches(r"!|\*|!?\$(y|gy|6|5|2b)\$.+")>
   ## The absolute path of a file holding the hash, read at activation.
   password_file: Option<Str where matches(r"/.*")>

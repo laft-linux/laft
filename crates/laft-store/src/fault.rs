@@ -36,6 +36,19 @@ pub(crate) const ACTIVATION_POINTS: &[&str] = &[
     "complete",
 ];
 
+/// The points at which saved configuration redaction can be interrupted.
+#[cfg(test)]
+pub(crate) const REDACTION_POINTS: &[&str] = &[
+    "redact.restricted",
+    "redact.private",
+    "redact.staged",
+    "redact.config",
+    "redact.generation",
+    "redact.restored",
+    "redact.sealed",
+    "redact.complete",
+];
+
 #[cfg(test)]
 thread_local! {
     static FAIL_AT: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
@@ -47,7 +60,9 @@ thread_local! {
 #[cfg(test)]
 pub(crate) fn point(name: &'static str) -> Result<()> {
     assert!(
-        POINTS.contains(&name) || ACTIVATION_POINTS.contains(&name),
+        POINTS.contains(&name)
+            || ACTIVATION_POINTS.contains(&name)
+            || REDACTION_POINTS.contains(&name),
         "fault point {name} is not listed"
     );
     if FAIL_AT.get() == Some(name) {

@@ -83,6 +83,7 @@ mod convert;
 mod host;
 mod loader;
 mod options;
+mod redact;
 mod trust;
 mod validate;
 
@@ -96,6 +97,8 @@ use laft_resolve::Request;
 use laft_store::{ConfigFile, GcPolicy};
 use laft_svc::ServiceConfig;
 use serde::Deserialize;
+
+pub use redact::{SECRET_MARKER, redact_secrets, redact_secrets_checked, secret_paths};
 
 /// Diagnostics about a configuration, with the names and texts of the
 /// files they point at, ready for a front end to render.
@@ -201,8 +204,10 @@ pub struct Loaded {
     pub config: SystemConfig,
     /// The warnings of the language and of validation. It holds no errors.
     pub warnings: Report,
-    /// The evaluated value of `system` as canonical JSON, which a
-    /// generation keeps as `config.json`.
+    /// The evaluated value of `system` as public canonical JSON, which a
+    /// generation keeps as `config.json`. Schema-annotated secrets become
+    /// [`SECRET_MARKER`], while absent secrets remain null. The configuration
+    /// in `config` retains the raw values for private account records.
     pub value: Vec<u8>,
     /// Every file of the configuration directory that was read, with the
     /// hash of its content, sorted by path.
@@ -445,7 +450,7 @@ pub fn load_with_options(
             Ok(Loaded {
                 config,
                 warnings: report,
-                value: system_json(&evaluated),
+                value: system_json(&checked, &evaluated),
                 files,
                 package_module,
                 options,
@@ -477,11 +482,13 @@ fn option_notes(notes: &[String]) -> Vec<stav::FileDiagnostic> {
 ///
 /// Panics when the evaluation has no `system` value, which the schema's
 /// default for it rules out.
-fn system_json(evaluated: &stav::Evaluated) -> Vec<u8> {
-    evaluated
+fn system_json(checked: &stav::Checked, evaluated: &stav::Evaluated) -> Vec<u8> {
+    let mut value = evaluated
         .value_at(&stav::AttrPath::new(["system"]))
-        .map(|v| v.to_canonical_json().into_bytes())
         .expect("a checked configuration has a system value, by its default")
+        .clone();
+    redact::redact_evaluated(&mut value, &checked.schema());
+    value.to_canonical_json().into_bytes()
 }
 
 /// The repositories the configuration in `root_dir` declares, read with a
