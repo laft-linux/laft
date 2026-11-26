@@ -56,10 +56,10 @@ const works = [
   'Apply, roll back, switch and garbage collect generations',
   'Boot counting with fallback to the last good generation',
   'A base system of 89 recipes, bootstrapped and rebuilt hermetically',
+  'Package options, prebuilt profiles and builds on the machine',
 ]
 
 const planned = [
-  'Package options and prebuilt profiles',
   'Static musl variants of packages',
   'Hosted, signed package repositories',
   'Installs on real hardware, and a desktop',

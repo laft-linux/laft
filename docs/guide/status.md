@@ -14,7 +14,13 @@
 
 <span class="works">works</span> **The configuration.** The whole schema described in the [reference](../reference/system) is checked, validated and turned into a generation: packages, alternatives, users and groups, files in `/etc`, kernel modules and sysctl settings, filesystems, swap, LUKS volumes, the boot loader and initramfs, services and gettys.
 
-<span class="works">works</span> **Packages and repositories.** Package files, signed indexes with generation numbers that never decrease, two-level keys, mirrors with failover, and dependency resolution with explanations for every choice and every failure.
+<span class="works">works</span> **Configuration trust and secrets.** Run as root, `laft` refuses a configuration that anyone but root could change, along the whole path to every source file, unless `--allow-unsafe-permissions` allows it for that one run. A generation's readable `config.json` no longer holds password hashes. They live in a private record that only root can read, and the first `apply` after an upgrade cleans the records of older generations. The [virtual machine test](./try-it) checks, as an unprivileged user, that no password hash is readable anywhere under `/laft`. See [configuration trust](../reference/laft#configuration-trust) in the reference.
+
+<span class="works">works</span> **Packages and repositories.** Package files, signed indexes with generation numbers that never decrease, two-level keys, mirrors with failover, and dependency resolution with explanations for every choice and every failure. `laft-repo resign` renews the signatures of a channel's indexes before they expire, without rebuilding or changing any package. Every build records the recipe repositories it came from, with their commits and whether their trees were clean, and `laft-repo index` refuses packages built from dirty or unknown recipes unless it is told to accept them. The [`laft-repo` reference](../reference/laft-repo) describes both.
+
+<span class="works">works</span> **Package options and profiles.** Recipes declare build-time options, and a configuration fixes their values per package. A repository can publish profiles, prebuilt sets of option values that a machine follows with the `profile` of its `repo` block. A package that no repository publishes with the chosen values is built on the machine, with `laft apply --build-missing` or `build { missing = build }`, into a private local repository with a key of its own, and `laft repo serve` shares that repository with other machines. The option scenario of the [virtual machine test](./try-it), `tests/vm/run --options`, fixes options, builds the packages, serves them to a second machine that follows a profile, and rolls back and forward through the optioned generations.
+
+<span class="works">works</span> **Parallel builds.** `laft-build build` and `laft-build stage` run independent builds side by side, share one job budget between them through a jobserver, and admit each build by the memory its last build needed. Their results do not depend on the number of workers. In the latest run on the development machine, a stage 3 run with three workers produced all 254 packages byte for byte identical to those of the serial run, and built GCC in less than half the time. [Building packages](./building#parallel-builds) explains how.
 
 <span class="works">works</span> **The bootstrap.** The 89 recipes of the base system bootstrap from a cross toolchain through all four stages, with their test suites in stage 3. The self-built system installs and boots in the virtual machine test. In the latest run on the development machine, `check-repro` found every package of stage 3 reproducible byte for byte.
 
@@ -28,8 +34,6 @@ These exist and have unit or namespace tests, but have not yet been tested on a 
 - **The service catalog.** `std/services` declares `sshd`, `dbus`, `seatd`, `elogind`, `dhcpcd`, `iwd`, `chronyd` and `nftables`, but most of the packages behind them have no recipes yet.
 
 ## Planned
-
-<span class="planned">planned</span> **Package options and profiles.** Build-time options per package, with a set of prebuilt profiles, so that a machine can choose features without building everything itself.
 
 <span class="planned">planned</span> **Static musl variants.** The `static` variant exists in the package format, the resolver and the builder, and the test system already runs static busybox and runit built against musl. The recipes of the base system build only the dynamic variant against glibc so far.
 

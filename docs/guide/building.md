@@ -44,6 +44,57 @@ Each build fetches its sources into a cache addressed by SHA-256 and verifies th
 
 When a build fails, `--shell-on-failure` opens a shell in its sandbox, and `--keep-work` keeps the working tree. `laft-build shell <package> --after configure` runs the phases up to one phase and opens a shell there, which is the quickest way to work on a recipe.
 
+## Parallel builds
+
+A run often holds builds that do not depend on each other. `--workers` sets how many of them may run at once, and `--jobs` sets the job budget that all of them share:
+
+```sh
+laft-build build --jobs 12 --workers 3 gcc glibc
+laft-build --root ~/.cache/laft-bootstrap/stage3 \
+  stage bootstrap/stage3.stav --jobs 12 --workers 3
+```
+
+`--jobs` defaults to the number of CPUs. `--workers 0`, the default, picks an eighth of the jobs and at least one, so twelve jobs give one worker and sixteen give two. There are never more workers than jobs. `build` and the steps of a stage that build into the store run builds side by side. Steps that build into a root, `bootstrap` and `shell` run one build at a time.
+
+### Which build starts
+
+A build is ready once every build of the run that it depends on has finished. Among the ready builds, the one with the longest chain of builds waiting behind it starts first, measured by how long each of them took last time. A build that never ran counts as one minute. With one worker the run keeps the order that `plan` prints, as a serial build would.
+
+The scheduling does not change the results. A run gives the same packages and records with one worker or with four. In a stage, each package's build key and build view come from the store as the step found it, plus the packages of the step that it waits for, and never from a package that happened to finish first.
+
+When a build fails, no new build starts, the builds already running finish, and the run reports the failure that comes first in the plan order. SIGINT and SIGTERM also stop new builds from starting, and the run ends with `B045`. A stage that stopped this way continues where it stopped on the next run.
+
+### The shared job budget
+
+Without coordination, three workers that each run `make -j12` would start thirty-six jobs. Laft runs a GNU make jobserver instead: a named pipe that every build sandbox sees at `/build/jobserver`. Each phase gets these two variables:
+
+| Variable | Value |
+|---|---|
+| `MAKEFLAGS` | `-j<jobs> --jobserver-auth=fifo:/build/jobserver`, the whole budget of the run. |
+| `JOBS` | The budget divided by the workers, at least 1. |
+
+Every worker holds one job of the budget, and the pipe holds a token for each of the others. Make and other tools that read `MAKEFLAGS` take a token from the pipe before they start a job beyond their first and give it back when the job ends. All builds together therefore stay within the budget, while a build that runs alone can use the tokens the others leave. The `meson` and `cmake` build styles pass `$JOBS` to their tools instead, which is each build's fair share. A build that is killed loses the tokens it held, so the pipe is refilled whenever no build runs.
+
+A recipe with `parallel = false` gets `JOBS=1` and `MAKEFLAGS=-j1`. Builds outside the sandbox, in a bootstrap root, join no jobserver and see the whole budget, because they run one at a time.
+
+### Memory
+
+Every build records the peak memory its processes used, sampled once a second, and how long it took. The next run uses that peak as the build's estimate. A build that never ran is estimated at 1 GiB, or at 6 GiB if its recipe sets `ci { runner = big }`, as GCC, glibc and the kernel do. For `stage`, `--min-free-gib` changes that 6 GiB.
+
+Before a build starts, the scheduler reads `MemAvailable` from `/proc/meminfo`:
+
+- On an idle host, an ordinary build starts at once, and a big build starts when the available memory reaches its estimate.
+- Next to running builds, a build starts only when the available memory covers its estimate plus 2 GiB kept back for the builds already running.
+- Two big builds never run at once. Ordinary builds still join a running big build whenever the memory allows.
+
+A build that does not fit waits until a running build finishes, while smaller ready builds may start before it. A big build that does not fit even on an idle host waits for the memory, checks again every minute, and says so:
+
+```text
+waiting for memory: 4120 MiB available, 6144 MiB needed
+```
+
+In the steps of a stage that build into a root, a big build always waits for `--min-free-gib` before it starts. Dry runs build nothing and wait for nothing.
+
 ## Checking reproducibility
 
 ```sh
@@ -115,7 +166,7 @@ laft-build --root ~/.cache/laft-bootstrap/stage3 --recipes . check-repro
 The packages of a finished bootstrap boot in the virtual machine test with `tests/vm/run --self-built <dir>`, as described in [Try it in QEMU](./try-it#the-self-built-system).
 
 ::: tip Resources
-The bootstrap takes hours. Choose a job budget that leaves room for other work. The examples use twelve jobs. `laft-build stage` waits for `--min-free-gib` of available memory, 6 GiB by default, before each build whose recipe sets `ci { runner = big }`, such as GCC and glibc.
+The bootstrap takes hours. Choose a job budget that leaves room for other work. The examples use twelve jobs, and stages 2 and 3 also take `--workers`, as [parallel builds](#parallel-builds) describes. A build whose recipe sets `ci { runner = big }`, such as GCC and glibc, waits for the memory it needed last time, or for `--min-free-gib` of available memory, 6 GiB by default, when it never ran or builds into a root.
 :::
 
 ## Publishing

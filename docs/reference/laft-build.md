@@ -31,6 +31,7 @@ Package arguments are package names, optionally with a variant, such as `zlib` o
 |---|---|
 | `--no-check` | Skip check phases. |
 | `--jobs <N>` | The number of parallel jobs inside a build. Defaults to the number of CPUs. |
+| `--workers <N>` | The number of builds of one run that may run at once, sharing the `--jobs` budget through a jobserver. `0`, the default, picks an eighth of the jobs, at least one. Only `build` and the store steps of `stage` run builds side by side. See [parallel builds](../guide/building#parallel-builds). |
 | `--timeout-hours <HOURS>` | The longest one phase may run, from 1 to 8760 hours. 6 by default. |
 | `--mirror <URL>` | Extra source mirrors, tried after the repositories' own. Repeatable. |
 
@@ -95,7 +96,7 @@ Run a bootstrap stage: build the packages of a [stage file](./recipe#stage-files
 | Option | Meaning |
 |---|---|
 | `--target <DIR>` | The root the stage builds. It gets Laft's top-level layout. A stage that installs into the store has none, and every other stage needs one. |
-| `--min-free-gib <GIB>` | The available memory, in GiB, that a build of a recipe whose CI runner is `big` waits for. 6 by default. |
+| `--min-free-gib <GIB>` | The available memory, in GiB, that a build of a recipe whose CI runner is `big` waits for when it has never run, or always in a step with a root. After its first build, a store step uses the peak memory of its latest build instead. 6 by default. |
 | `--dry-run` | Print what is up to date and what would run, without running. |
 | `--rebuild` | Run every step, even the finished ones. |
 
