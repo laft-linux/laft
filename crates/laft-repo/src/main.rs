@@ -347,16 +347,6 @@ fn run(command: Command, now: Timestamp) -> Result<bool> {
                 root: root.as_ref(),
                 options: options(&generation, now),
             })?;
-            for outcome in &outcomes {
-                let channel = Channel {
-                    name: outcome.channel.clone(),
-                    arch: outcome.arch,
-                    profile: outcome.profile.clone(),
-                };
-                for warning in &outcome.warnings {
-                    eprintln!("laft-repo: warning: {channel}: {warning}");
-                }
-            }
             if json {
                 serde_json::to_writer(&mut out, &outcomes)
                     .map_err(|e| Error::new(format!("stdout: {e}")))?;

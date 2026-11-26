@@ -1001,6 +1001,52 @@ fn pruning_failure_warns_in_json_and_text_and_continues_publication() {
 }
 
 #[test]
+fn pruning_warning_is_printed_when_a_later_index_fails_publication() {
+    for json in [false, true] {
+        let dir = laft_test::tempdir();
+        let repo = dir.path().join("repo");
+        let key = keygen(dir.path(), "online");
+        let base = index(Arch::X86_64V3, None, 0);
+        let profile = index(Arch::X86_64V3, Some("minimal"), 0);
+        install(&repo, &key, &base);
+        install(&repo, &key, &profile);
+        let old_signature = entry_path(&repo, &base)
+            .parent()
+            .unwrap()
+            .join(format!("snapshots/{T0}.json.zst.minisig"));
+        fs::remove_file(&old_signature).unwrap();
+        fs::create_dir(&old_signature).unwrap();
+        fs::write(old_signature.join("blocker"), b"cleanup must fail").unwrap();
+        let blocker = entry_path(&repo, &profile)
+            .parent()
+            .unwrap()
+            .join(".index.json.zst.tmp");
+        fs::create_dir(&blocker).unwrap();
+        let now = at(HOUR);
+        let mut command = args(&repo, &key, &now);
+        command.extend(["--keep-snapshots", "1"]);
+        if json {
+            command.push("--json");
+        }
+        let result = run(&command);
+        let stderr = String::from_utf8(result.stderr).unwrap();
+        assert!(!result.status.success(), "{stderr}");
+        assert!(stderr.contains(s(&blocker)), "{stderr}");
+        assert_eq!(
+            stderr.matches("snapshot pruning failed").count(),
+            1,
+            "{stderr}"
+        );
+        assert!(stderr.contains(s(&old_signature)), "{stderr}");
+        let renewed = Index::decode(&fs::read(entry_path(&repo, &base)).unwrap()).unwrap();
+        assert_eq!(renewed.generation, T0 + HOUR);
+        assert_signed_snapshot(&repo, &key, &renewed);
+        let unchanged = Index::decode(&fs::read(entry_path(&repo, &profile)).unwrap()).unwrap();
+        assert_eq!(unchanged.generation, T0);
+    }
+}
+
+#[test]
 fn partial_publication_can_be_retried_after_fixing_io_and_advancing_time() {
     for signature in [false, true] {
         let dir = laft_test::tempdir();

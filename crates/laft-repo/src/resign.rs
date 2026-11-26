@@ -145,7 +145,8 @@ impl<'a> Trust<'a> {
 /// Fails without writing on an invalid signature, trust document, envelope,
 /// signing time or validity. Publication I/O errors may leave earlier
 /// indexes renewed, but every entry point is published after its snapshot.
-/// Pruning failures after publication are returned as outcome warnings.
+/// Pruning failures after publication are printed immediately, even if a
+/// later publication fails, and are also returned as outcome warnings.
 pub(crate) fn run(request: &Request<'_>) -> Result<Vec<Outcome>> {
     let options = &request.options;
     if options.expires_in == 0 || options.expires_in > MAX_VALIDITY_SECS {
@@ -266,9 +267,9 @@ pub(crate) fn run(request: &Request<'_>) -> Result<Vec<Outcome>> {
     for (position, channel, generation, bytes, signature) in plans {
         generation::write_encoded(request.repo, &channel, generation, &bytes, Some(&signature))?;
         if let Err(error) = generation::prune(request.repo, &channel, options.keep.max(1)) {
-            outcomes[position]
-                .warnings
-                .push(format!("snapshot pruning failed: {error}"));
+            let warning = format!("snapshot pruning failed: {error}");
+            eprintln!("laft-repo: warning: {channel}: {warning}");
+            outcomes[position].warnings.push(warning);
         }
     }
     Ok(outcomes)
