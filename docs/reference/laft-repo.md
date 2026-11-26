@@ -15,9 +15,15 @@ A package that is both dirty and bootstrap-built needs both options. These optio
 
 Buildinfo formats 1 and 2 are readable. Format 1 requires string repository commits. Format 2 also permits `null`, which represents unknown provenance. Clean evidence requires a nonempty `recipe_repos` list, every repository marked `dirty: false`, and a full 40-character or 64-character hexadecimal commit for each repository. An empty legacy list, a null commit or a shortened commit is unknown, not clean. New builds write format 2. Package, index and generation formats are unchanged.
 
-Buildinfo is retained by store id with first-writer semantics. Two builds with identical package contents may have different provenance. Indexing checks every incoming buildinfo and any existing buildinfo that will actually remain in the repository. A clean new record cannot hide a retained dirty record, and a retained clean record cannot excuse a dirty incoming build. Neither record is silently rewritten to make a package publishable.
+Buildinfo is retained by store id. Two builds with identical package contents may have different provenance. Indexing validates every incoming record and any retained record, including its format, output id and bootstrap status. A valid clean incoming record for the same store id can replace dirty or legacy unknown retained evidence. A retained clean record never excuses a dirty incoming build, and it is not replaced by dirty incoming evidence even with `--allow-dirty`. Malformed or unreadable retained records must be repaired separately. Neither policy option bypasses those errors.
 
-`laft-repo promote` reruns strict checks on the source channel and accepts neither override. A report produced with permissive checks is not sufficient to promote dirty, unknown or bootstrap builds. The private local repository maintained by `laft` intentionally accepts local builds without these release-publication restrictions.
+Replacement is atomic: the incoming bytes are copied to a temporary file in the buildinfo directory, synced, renamed over the retained file, and the directory is synced. An interruption leaves a complete old or new record, not a partially written retained file. A failed copy removes its temporary file, and a later attempt removes any temporary file left by an interrupted copy. Package bytes and store ids do not change.
+
+`laft-repo promote` reruns strict checks on the source channel and accepts neither override. A report produced with permissive checks is not sufficient to promote dirty, unknown or bootstrap builds. To recover a channel with legacy unknown evidence, rebuild its packages from clean recipe repositories and re-index the clean output into that channel, including packages already listed under the same store ids. This replaces valid legacy records without deleting them by hand or permitting unrelated dirty builds. Run a strict `check` afterward and use that report for promotion. Merely re-indexing the legacy evidence with `--allow-dirty` does not make it clean or promotable.
+
+CI001 and CI003 findings identify retained evidence as `buildinfo/<id>.json` and incoming evidence by its basename. Text and JSON reports do not include local absolute buildinfo paths.
+
+The private local repository maintained by `laft` intentionally accepts local builds without these release-publication restrictions.
 
 ## `laft-repo resign`
 

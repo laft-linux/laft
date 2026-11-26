@@ -145,23 +145,29 @@ fn unknown_provenance_requires_allow_dirty_even_with_allow_bootstrap() {
 }
 
 #[test]
-fn neither_first_writer_direction_can_launder_dirty_buildinfo() {
-    for existing_dirty in [false, true] {
+fn clean_incoming_replaces_dirty_or_legacy_retained_evidence() {
+    for legacy in [false, true] {
         for listed in [false, true] {
             let dir = laft_test::tempdir();
             let out = dir.path().join("out");
             let file = pkg("hello", "1.0").write(&out);
             let info = buildinfo(&out);
-            evidence(&info, 2, repos(existing_dirty), false);
+            evidence(
+                &info,
+                1,
+                if legacy { json!([]) } else { repos(true) },
+                false,
+            );
             let repo = dir.path().join("repo");
             fixture(&repo, "testing", 0, &[file], |_| {});
             let id = read_index(&repo, "testing").packages[0].id;
             let retained = repo.join(format!("buildinfo/{id}.json"));
-            let before =
-                fs::read(&retained).expect("the temporary fixture is valid and accessible");
-            evidence(&info, 2, repos(!existing_dirty), false);
+            let pool = repo.join(format!("pool/{id}.lpkg"));
+            let package_bytes = fs::read(&pool).expect("the fixture is readable");
+            evidence(&info, 2, repos(false), false);
+            let expected = fs::read(&info).expect("the fixture is readable");
             let channel = if listed { "testing" } else { "current" };
-            let args = [
+            ok(&[
                 "index",
                 "--repo",
                 s(&repo),
@@ -172,25 +178,144 @@ fn neither_first_writer_direction_can_launder_dirty_buildinfo() {
                 "--now",
                 &at(1),
                 s(&out),
-            ];
-            let index_path = repo.join(format!("channels/{channel}/x86_64-v3/index.json.zst"));
-            let previous = fs::read(&index_path).ok();
-            let (stdout, _) = fails(&args);
-            assert!(stdout.contains("CI001"), "{stdout}");
+            ]);
             assert_eq!(
-                fs::read(&retained).expect("the temporary fixture is valid and accessible"),
-                before
+                fs::read(&retained).expect("the fixture is readable"),
+                expected
             );
-            assert_eq!(fs::read(&index_path).ok(), previous);
-            let mut permissive = args.to_vec();
-            permissive.push("--allow-bootstrap");
-            fails(&permissive);
-            permissive.push("--allow-dirty");
-            ok(&permissive);
+            ok(&["check", "--repo", s(&repo), "--channel", channel]);
+            assert_eq!(read_index(&repo, channel).packages[0].id, id);
             assert_eq!(
-                fs::read(&retained).expect("the temporary fixture is valid and accessible"),
-                before
+                fs::read(&pool).expect("the fixture is readable"),
+                package_bytes
             );
+            if listed {
+                let report = dir.path().join("report.json");
+                let output = ok(&["check", "--repo", s(&repo), "--channel", channel, "--json"]);
+                fs::write(&report, output).expect("the fixture is writable");
+                ok(&["promote", "--repo", s(&repo), "--check-report", s(&report)]);
+            }
+            assert_eq!(
+                fs::read_dir(repo.join("buildinfo"))
+                    .expect("the fixture is readable")
+                    .count(),
+                1
+            );
+        }
+    }
+}
+
+#[test]
+fn clean_retained_evidence_cannot_launder_dirty_incoming_evidence() {
+    for listed in [false, true] {
+        let dir = laft_test::tempdir();
+        let out = dir.path().join("out");
+        let file = pkg("hello", "1.0").write(&out);
+        let info = buildinfo(&out);
+        evidence(&info, 2, repos(false), false);
+        let repo = dir.path().join("repo");
+        fixture(&repo, "testing", 0, &[file], |_| {});
+        let id = read_index(&repo, "testing").packages[0].id;
+        let retained = repo.join(format!("buildinfo/{id}.json"));
+        let before = fs::read(&retained).expect("the fixture is readable");
+        evidence(&info, 2, repos(true), false);
+        let channel = if listed { "testing" } else { "current" };
+        let args = [
+            "index",
+            "--repo",
+            s(&repo),
+            "--name",
+            "core",
+            "--channel",
+            channel,
+            "--now",
+            &at(1),
+            s(&out),
+        ];
+        let index_path = repo.join(format!("channels/{channel}/x86_64-v3/index.json.zst"));
+        let previous = fs::read(&index_path).ok();
+        let (stdout, _) = fails(&args);
+        assert!(stdout.contains("CI001"), "{stdout}");
+        assert_eq!(
+            fs::read(&retained).expect("the fixture is readable"),
+            before
+        );
+        assert_eq!(fs::read(&index_path).ok(), previous);
+        let mut permissive = args.to_vec();
+        permissive.push("--allow-bootstrap");
+        fails(&permissive);
+        permissive.push("--allow-dirty");
+        ok(&permissive);
+        assert_eq!(
+            fs::read(&retained).expect("the fixture is readable"),
+            before
+        );
+    }
+}
+
+#[test]
+fn buildinfo_findings_use_portable_paths_in_text_and_json() {
+    for retained in [false, true] {
+        for invalid in [false, true] {
+            let dir = laft_test::tempdir();
+            let out = dir.path().join("out");
+            let file = pkg("hello", "1.0").write(&out);
+            let incoming = buildinfo(&out);
+            evidence(&incoming, 2, repos(true), false);
+            let repo = dir.path().join("repo");
+            let index = fixture(&repo, "current", 0, &[file], |_| {});
+            let relative = format!("buildinfo/{}.json", index.packages[0].id);
+            if invalid {
+                fs::write(repo.join(&relative), "not buildinfo").expect("the fixture is writable");
+            }
+            let expected = if retained || invalid {
+                relative
+            } else {
+                incoming
+                    .file_name()
+                    .expect("the fixture has a basename")
+                    .to_string_lossy()
+                    .into_owned()
+            };
+            for json in [false, true] {
+                if json && !retained && !invalid {
+                    continue;
+                }
+                let mut args = if retained || invalid {
+                    vec!["check", "--repo", s(&repo), "--channel", "current"]
+                } else {
+                    fs::remove_file(repo.join(format!("buildinfo/{}.json", index.packages[0].id)))
+                        .ok();
+                    vec![
+                        "index",
+                        "--repo",
+                        s(&repo),
+                        "--channel",
+                        "current",
+                        "--now",
+                        "2025-10-29T00:00:01Z",
+                        s(&out),
+                    ]
+                };
+                if json {
+                    args.push("--json");
+                }
+                let (stdout, stderr) = fails(&args);
+                assert!(!stderr.contains(s(dir.path())), "{stderr}");
+                assert!(!stdout.contains(s(dir.path())), "{stdout}");
+                assert!(stdout.contains(&expected), "{stdout}");
+                assert!(
+                    stdout.contains(if invalid { "CI003" } else { "CI001" }),
+                    "{stdout}"
+                );
+                if json {
+                    let report: Value = serde_json::from_str(&stdout).expect("the report is JSON");
+                    let paths = report["findings"][0]["paths"]
+                        .as_array()
+                        .expect("a finding lists paths");
+                    assert_eq!(paths, &vec![json!(expected)]);
+                }
+            }
         }
     }
 }
@@ -341,6 +466,55 @@ fn policy_switches_never_bypass_invalid_retained_or_incoming_evidence() {
                     .join("channels/current/x86_64-v3/index.json.zst")
                     .exists()
             );
+        }
+    }
+}
+
+#[test]
+fn replacement_does_not_bypass_retained_bootstrap_or_filesystem_errors() {
+    for filesystem_error in [false, true] {
+        let dir = laft_test::tempdir();
+        let out = dir.path().join("out");
+        let file = pkg("hello", "1.0").write(&out);
+        let incoming = buildinfo(&out);
+        evidence(&incoming, 1, json!([]), true);
+        let repo = dir.path().join("repo");
+        let index = fixture(&repo, "current", 0, &[file], |_| {});
+        let retained = repo.join(format!("buildinfo/{}.json", index.packages[0].id));
+        if filesystem_error {
+            fs::remove_file(&retained).expect("the fixture is writable");
+            fs::create_dir(&retained).expect("the fixture is writable");
+        }
+        evidence(&incoming, 2, repos(false), false);
+        let index_path = repo.join("channels/current/x86_64-v3/index.json.zst");
+        let previous = fs::read(&index_path).expect("the fixture is readable");
+        let (stdout, _) = fails(&[
+            "index",
+            "--repo",
+            s(&repo),
+            "--channel",
+            "current",
+            "--now",
+            &at(1),
+            s(&out),
+        ]);
+        assert!(
+            stdout.contains(if filesystem_error { "CI003" } else { "CI001" }),
+            "{stdout}"
+        );
+        assert!(!stdout.contains(s(dir.path())), "{stdout}");
+        assert_eq!(
+            fs::read(&index_path).expect("the fixture is readable"),
+            previous
+        );
+        if filesystem_error {
+            assert!(retained.is_dir());
+        } else {
+            let info: Value =
+                serde_json::from_slice(&fs::read(retained).expect("the fixture is readable"))
+                    .expect("the fixture is JSON");
+            assert_eq!(info["recipe_repos"], json!([]));
+            assert_eq!(info["bootstrap"], true);
         }
     }
 }

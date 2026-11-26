@@ -12,7 +12,7 @@ use crate::error::{Error, Result};
 use crate::fsx;
 use crate::generation::{self, Options};
 use crate::layout::{Channel, Repository};
-use crate::package::Inputs;
+use crate::package::{Buildinfo, Inputs};
 use crate::sign::Signer;
 use crate::snapshot;
 
@@ -67,9 +67,10 @@ pub(crate) enum Outcome {
 /// defaults, checks the result and writes it as a new generation.
 ///
 /// Package files are copied into the pool by store id, and the buildinfo
-/// of each output to `buildinfo/<id>.json`. Files that already exist there
-/// are kept, because published files never change. A package already in
-/// the channel is left as it is.
+/// of each output to `buildinfo/<id>.json`. Package files never change.
+/// Clean incoming buildinfo atomically replaces dirty or legacy retained
+/// evidence for the same output. Otherwise retained evidence is kept.
+/// A package already in the channel is left as it is.
 pub(crate) fn run(request: &Request<'_>) -> Result<Outcome> {
     let Request { repo, channel, .. } = *request;
     let previous = repo.read_index(channel)?;
@@ -230,12 +231,24 @@ pub(crate) fn run(request: &Request<'_>) -> Result<Outcome> {
     }
     for entry in &index.packages {
         let target = repo.buildinfo(entry.id);
-        if let Some(source) = inputs
-            .buildinfo
-            .get(&entry.id)
-            .and_then(|paths| paths.first())
-            && fsx::size(&target)?.is_none()
-        {
+        let Some(paths) = inputs.buildinfo.get(&entry.id) else {
+            continue;
+        };
+        let source = if fsx::size(&target)?.is_none() {
+            paths.first()
+        } else if Buildinfo::read(&target)?.dirty() {
+            let mut clean = None;
+            for path in paths {
+                if !Buildinfo::read(path)?.dirty() {
+                    clean = Some(path);
+                    break;
+                }
+            }
+            clean
+        } else {
+            None
+        };
+        if let Some(source) = source {
             fsx::copy_atomic(source, &target)?;
         }
     }

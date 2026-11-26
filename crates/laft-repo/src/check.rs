@@ -1355,51 +1355,58 @@ fn recipe_snapshot(input: &Input<'_>, findings: &mut Vec<Finding>) {
 }
 
 /// CI001 and CI003: every package has buildinfo from a clean, regular
-/// build.
+/// build, or clean incoming evidence that can replace dirty retained evidence.
 fn buildinfo(input: &Input<'_>, findings: &mut Vec<Finding>) {
     for entry in &input.index.packages {
-        let retained = input.repo.buildinfo(entry.id);
-        let mut paths: BTreeSet<PathBuf> = input
+        let incoming: BTreeSet<_> = input
             .staged_buildinfo
             .get(&entry.id)
             .into_iter()
             .flatten()
-            .cloned()
             .collect();
-        // The first writer's buildinfo is retained even when incoming
-        // buildinfo describes the same content-addressed output.
-        match fsx::size(&retained) {
-            Ok(None) if !paths.is_empty() => {}
-            _ => {
-                paths.insert(retained);
-            }
+        let mut clean_incoming = false;
+        for path in &incoming {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            clean_incoming |= check_buildinfo(input, entry, path, &name, false, findings);
         }
-        for path in paths {
-            check_buildinfo(input, entry, &path, findings);
+        let retained = input.repo.buildinfo(entry.id);
+        if !matches!(fsx::size(&retained), Ok(None)) || incoming.is_empty() {
+            check_buildinfo(
+                input,
+                entry,
+                &retained,
+                &format!("buildinfo/{}.json", entry.id),
+                clean_incoming,
+                findings,
+            );
         }
     }
 }
 
-/// Checks incoming evidence and retained evidence under the same policy.
+/// Checks evidence and returns whether it has clean recipe provenance.
 fn check_buildinfo(
     input: &Input<'_>,
     entry: &IndexEntry,
     path: &std::path::Path,
+    reported_path: &str,
+    replacing_dirty: bool,
     findings: &mut Vec<Finding>,
-) {
+) -> bool {
     let meta = &entry.meta;
     let ci003 = |message: String| {
         finding("CI003", Level::Error, message)
+            .detail(format!("buildinfo: {reported_path}"))
             .packages([meta])
-            .paths([path.display().to_string()])
+            .paths([reported_path])
     };
-    let info = match Buildinfo::read(path) {
+    let info = match std::fs::read(path)
+        .map_err(|error| error.to_string())
+        .and_then(|bytes| Buildinfo::from_json(&bytes).map_err(|error| error.to_string()))
+    {
         Ok(info) => info,
-        Err(e) => {
-            findings.push(
-                ci003(format!("unreadable buildinfo for {}", label(meta))).detail(e.to_string()),
-            );
-            return;
+        Err(error) => {
+            findings.push(ci003(format!("unreadable buildinfo for {}", label(meta))).detail(error));
+            return false;
         }
     };
     if !info.outputs.iter().any(|output| output.id == entry.id) {
@@ -1408,11 +1415,11 @@ fn check_buildinfo(
             entry.id,
             label(meta)
         )));
-        return;
+        return false;
     }
     let mut reasons = Vec::new();
     let mut fixes = Vec::new();
-    if info.dirty() && !input.allow_dirty {
+    if info.dirty() && !input.allow_dirty && !replacing_dirty {
         reasons.push("dirty or unknown recipe provenance");
         fixes.push("rebuild from clean recipe repositories, or pass --allow-dirty");
     }
@@ -1434,8 +1441,14 @@ fn check_buildinfo(
                 ),
             )
             .detail(format!("fix: {}", fixes.join(". Also, ")))
+            .detail(format!("buildinfo: {reported_path}"))
             .packages([meta])
-            .paths([path.display().to_string()]),
+            .paths([reported_path]),
         );
     }
+    !info.dirty()
 }
+
+#[cfg(test)]
+#[path = "check_tests.rs"]
+mod tests;
