@@ -233,3 +233,75 @@ fn a_recipe_file_that_changed_since_evaluation_is_refused() {
     assert_eq!(error.code(), Some("B044"), "{error}");
     assert!(error.to_string().contains("changed since"), "{error}");
 }
+
+#[test]
+fn an_edit_between_reevaluation_and_recipe_copy_is_included_but_dirty() {
+    let dir = laft_test::tempdir();
+    let path = dir.path().join("repo");
+    write_tree(
+        &path,
+        &[
+            ("recipes.stav", b"recipe_repo core {}\n"),
+            (
+                "recipes/hello/package.stav",
+                b"package hello {\n version = \"1.0\"\n summary = \"Hello\"\n license = [MIT]\n empty = true\n build custom {}\n}\n",
+            ),
+            ("recipes/hello/helper.sh", b"echo original\n"),
+        ],
+    );
+    for args in [
+        vec!["git", "init", "--colocate"],
+        vec!["config", "set", "--repo", "user.name", "Build Test"],
+        vec![
+            "config",
+            "set",
+            "--repo",
+            "user.email",
+            "build@example.test",
+        ],
+        vec!["config", "set", "--repo", "snapshot.auto-track", "all()"],
+        vec!["commit", "-m", "recipes"],
+    ] {
+        let output = std::process::Command::new("jj")
+            .current_dir(&path)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let repos = Repos::open(&[&path]).unwrap();
+    let recipe = repos
+        .evaluate(&"hello".parse().unwrap())
+        .unwrap()
+        .recipes
+        .remove(0);
+    let root = BuildRoot::new(dir.path().join("root"));
+    let config = laft_fetch::Config {
+        offline: true,
+        ..laft_fetch::Config::new(root.cache())
+    };
+    let cache = SourceCache::new(root.sources(), laft_fetch::Fetcher::new(config));
+    let builder = Builder::new(&repos, &cache, &root, Mode::Store);
+    let build = dir.path().join("build");
+    for sub in ["recipes", "common"] {
+        fs::create_dir_all(build.join(sub)).unwrap();
+    }
+    assert!(
+        !crate::provenance::capture_recipe(&repos, &recipe).finish()[0].dirty,
+        "unchanged inputs must start clean"
+    );
+    let capture = crate::provenance::capture_recipe(&repos, &recipe);
+    fs::write(path.join("recipes/hello/helper.sh"), "echo edited\n").unwrap();
+    builder.copy_recipe_files(&recipe, &build).unwrap();
+    let states = capture.finish();
+    assert_eq!(
+        fs::read(build.join("recipes/core/hello/helper.sh")).unwrap(),
+        b"echo edited\n"
+    );
+    assert!(states[0].dirty);
+    assert!(states[0].commit.is_some());
+}

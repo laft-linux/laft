@@ -6,10 +6,27 @@ use std::process::{Command, Output};
 
 use crate::{Recipe, RecipeRepo, RepoState, Repos};
 
-/// Captures contributing repositories and checks that their current inputs
-/// still render the supplied recipe. Repository changes during evaluation
-/// and inputs that no longer evaluate are conservatively dirty.
-pub(crate) fn capture_recipe(repos: &Repos, recipe: &Recipe) -> Vec<RepoState> {
+/// Repository state held across reevaluation and copying of recipe inputs.
+pub(crate) struct RecipeCapture<'a> {
+    contributors: Vec<&'a RecipeRepo>,
+    states: Vec<RepoState>,
+}
+
+impl RecipeCapture<'_> {
+    /// Captures state after copying and conservatively marks observed changes.
+    pub(crate) fn finish(mut self) -> Vec<RepoState> {
+        for (repo, state) in self.contributors.iter().zip(&mut self.states) {
+            if *state != capture(repo) {
+                state.dirty = true;
+            }
+        }
+        self.states
+    }
+}
+
+/// Captures contributing repositories before checking that their current
+/// inputs still render the supplied recipe. Finish only after copying inputs.
+pub(crate) fn capture_recipe<'a>(repos: &'a Repos, recipe: &Recipe) -> RecipeCapture<'a> {
     let contributors: Vec<_> = repos
         .repos()
         .iter()
@@ -32,12 +49,15 @@ pub(crate) fn capture_recipe(repos: &Repos, recipe: &Recipe) -> Vec<RepoState> {
                 .find(|current| current.variant == recipe.variant)
                 == Some(recipe)
         });
-    for (repo, state) in contributors.iter().zip(&mut states) {
-        if !matches || *state != capture(repo) {
+    if !matches {
+        for state in &mut states {
             state.dirty = true;
         }
     }
-    states
+    RecipeCapture {
+        contributors,
+        states,
+    }
 }
 
 pub(crate) fn capture(repo: &RecipeRepo) -> RepoState {
@@ -50,7 +70,7 @@ pub(crate) fn capture(repo: &RecipeRepo) -> RepoState {
 }
 
 fn state(path: &Path) -> Option<(Option<String>, bool)> {
-    if run("jj", path, &["root"]).is_some() {
+    if run("jj", path, &["--ignore-working-copy", "root"]).is_some() {
         return jj_state(path);
     }
     // Broken or inaccessible jj metadata must not expose a colocated Git
@@ -93,16 +113,45 @@ fn jj_state(path: &Path) -> Option<(Option<String>, bool)> {
         return Some((None, true));
     };
     let parent = commit_id(parent)?;
-    Some((
-        Some(parent),
-        !empty || conflict || untracked || !status.stderr.is_empty() || !log.stderr.is_empty(),
-    ))
+    Some((Some(parent), !empty || conflict || untracked))
 }
 
 fn git_state(path: &Path) -> Option<(Option<String>, bool)> {
     run("git", path, &["rev-parse", "--show-toplevel"])?;
     let head = run("git", path, &["rev-parse", "--verify", "HEAD"])?;
     let commit = commit_id(std::str::from_utf8(&head.stdout).ok()?.trim())?;
+    let config = run("git", path, &["config", "--null", "--list"])?;
+    let filters = config.stdout.split(|byte| *byte == 0).any(|entry| {
+        let mut fields = entry.splitn(2, |byte| *byte == b'\n');
+        let key = fields.next().unwrap_or_default();
+        key.starts_with(b"filter.")
+            && (key.ends_with(b".clean") || key.ends_with(b".process"))
+            && fields.next().is_none_or(|value| !value.is_empty())
+    });
+    if filters {
+        return Some((Some(commit), true));
+    }
+    let files = run(
+        "git",
+        path,
+        &["ls-files", "--stage", "-v", "-z", "--", ":/"],
+    )?;
+    // Assume-unchanged entries have lowercase tags, and skip-worktree
+    // entries have S tags. Neither lets status establish a clean tree.
+    let hidden = files
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter(|entry| !entry.is_empty())
+        .any(|entry| !entry.starts_with(b"H "));
+    // Status can recurse into submodules with their own executable filters.
+    let submodules = files.stdout.split(|byte| *byte == 0).any(|entry| {
+        entry
+            .get(2..)
+            .is_some_and(|mode| mode.starts_with(b"160000 "))
+    });
+    if hidden || submodules {
+        return Some((Some(commit), true));
+    }
     let status = run(
         "git",
         path,
@@ -113,14 +162,6 @@ fn git_state(path: &Path) -> Option<(Option<String>, bool)> {
             "--ignore-submodules=none",
         ],
     )?;
-    let files = run("git", path, &["ls-files", "-v", "-z", "--", ":/"])?;
-    // Assume-unchanged entries have lowercase tags, and skip-worktree
-    // entries have S tags. Neither lets status establish a clean tree.
-    let hidden = files
-        .stdout
-        .split(|byte| *byte == 0)
-        .filter(|entry| !entry.is_empty())
-        .any(|entry| !entry.starts_with(b"H "));
     let merge = run("git", path, &["rev-parse", "--git-path", "MERGE_HEAD"])?;
     let merge_path = std::str::from_utf8(&merge.stdout).ok()?.trim();
     let merging = match fs::symlink_metadata(path.join(merge_path)) {
@@ -128,15 +169,7 @@ fn git_state(path: &Path) -> Option<(Option<String>, bool)> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
         Err(_) => return None,
     };
-    Some((
-        Some(commit),
-        merging
-            || hidden
-            || !status.stdout.is_empty()
-            || !status.stderr.is_empty()
-            || !files.stderr.is_empty()
-            || !head.stderr.is_empty(),
-    ))
+    Some((Some(commit), merging || !status.stdout.is_empty()))
 }
 
 fn boolean(value: &str) -> Option<bool> {
@@ -155,10 +188,35 @@ fn commit_id(value: &str) -> Option<String> {
 fn run(program: &str, path: &Path, args: &[&str]) -> Option<Output> {
     let mut command = Command::new(program);
     command.current_dir(path);
+    for (name, _) in std::env::vars_os() {
+        if name == "JJ_CONFIG" || name.as_encoded_bytes().starts_with(b"GIT_") {
+            command.env_remove(name);
+        }
+    }
+    command
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null");
     if program == "jj" {
-        command.args(["--no-pager", "--color=never"]);
+        // Override both accepted keys. fsmonitor.backend controls current Jujutsu.
+        command.args([
+            "--no-pager",
+            "--color=never",
+            "--config",
+            "core.fsmonitor=none",
+            "--config",
+            "fsmonitor.backend=none",
+            "--config",
+            "signing.behavior=drop",
+        ]);
     } else {
-        command.env("GIT_OPTIONAL_LOCKS", "0");
+        command
+            .args([
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "core.untrackedCache=false",
+            ])
+            .env("GIT_OPTIONAL_LOCKS", "0");
     }
     let output = command.args(args).output().ok()?;
     output.status.success().then_some(output)

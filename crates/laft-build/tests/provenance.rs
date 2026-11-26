@@ -122,7 +122,7 @@ fn real_builds_keep_their_plan_key_and_store_id_when_only_provenance_changes() {
     assert_eq!(first.stored.record.key, second.stored.record.key);
     assert_eq!(first.buildinfo.outputs, second.buildinfo.outputs);
     assert_eq!(package, fs::read(&second.packages[0]).unwrap());
-    assert!(!first.buildinfo.same_build(&second.buildinfo));
+    assert!(first.buildinfo.same_build(&second.buildinfo));
 
     jj(&path, &["commit", "-m", "unrelated file"]);
     let third_recipe = support::evaluate(&repos, "hello").remove(0);
@@ -372,4 +372,34 @@ fn explicit_options_and_the_selected_variant_are_revalidated_without_defaults() 
         Some(&parent)
     );
     assert!(!outcome.buildinfo.recipe_repos[0].dirty);
+}
+
+#[test]
+fn parallel_builds_from_one_jj_repository_keep_clean_provenance() {
+    let dir = laft_test::tempdir();
+    let path = dir.path().join("core");
+    repo(&path);
+    let parent = commit_repository(&path);
+    let repos = Repos::open(&[&path]).unwrap();
+    let recipe = support::evaluate(&repos, "hello").remove(0);
+    let barrier = std::sync::Barrier::new(4);
+    std::thread::scope(|scope| {
+        for worker in 0..4 {
+            let (repos, recipe, parent, barrier) = (&repos, &recipe, &parent, &barrier);
+            let root = BuildRoot::new(dir.path().join(format!("build-{worker}")));
+            let usr = dir.path().join("usr");
+            scope.spawn(move || {
+                let sources = sources(&root);
+                let builder = Builder::new(repos, &sources, &root, Mode::View(usr));
+                let inputs = builder.key_inputs(recipe).unwrap();
+                barrier.wait();
+                for _ in 0..3 {
+                    let outcome = builder.build(recipe, &inputs, None).unwrap();
+                    let state = &outcome.buildinfo.recipe_repos[0];
+                    assert_eq!(state.commit.as_ref(), Some(parent));
+                    assert!(!state.dirty, "parallel build must not spuriously be dirty");
+                }
+            });
+        }
+    });
 }

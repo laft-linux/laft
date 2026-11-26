@@ -1013,6 +1013,7 @@ impl<'a> Builder<'a> {
         }
         let recipe_repos = crate::provenance::capture_recipe(self.repos, recipe);
         self.copy_recipe_files(recipe, &build)?;
+        let recipe_repos = recipe_repos.finish();
         if recipe.variant == Variant::Static {
             write_cross_files(&build.join("cross"))?;
         }

@@ -180,9 +180,6 @@ fn ignored_jj_files_do_not_make_an_empty_working_copy_dirty() {
 }
 
 fn hide_index_entry(path: &Path, skip_worktree: bool) {
-    use std::io::Write;
-    use std::process::Stdio;
-
     let index = path.join(".git/index");
     let original = fs::read(&index).unwrap();
     assert_eq!(&original[..4], b"DIRC");
@@ -200,6 +197,13 @@ fn hide_index_entry(path: &Path, skip_worktree: bool) {
     entry.extend_from_slice(b"tracked\0");
     entry.resize(entry.len().next_multiple_of(8), 0);
     bytes.extend_from_slice(&entry);
+    write_index(path, bytes);
+}
+
+fn write_index(path: &Path, mut bytes: Vec<u8>) {
+    use std::io::Write;
+    use std::process::Stdio;
+
     let mut checksum = Command::new("sha1sum")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -212,7 +216,7 @@ fn hide_index_entry(path: &Path, skip_worktree: bool) {
     for pair in hash.as_bytes()[..40].as_chunks::<2>().0 {
         bytes.push(u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap());
     }
-    fs::write(index, bytes).unwrap();
+    fs::write(path.join(".git/index"), bytes).unwrap();
 }
 
 #[test]
@@ -230,4 +234,296 @@ fn git_index_flags_that_can_hide_worktree_edits_are_always_dirty() {
         fs::write(dir.path().join("tracked"), "hidden edit\n").unwrap();
         assert_eq!(state(dir.path()), Some((Some(parent), true)));
     }
+}
+
+#[test]
+fn inherited_environment_probe() {
+    let Some(path) = std::env::var_os("LAFT_PROVENANCE_TEST_REPO") else {
+        return;
+    };
+    let expected = std::env::var("LAFT_PROVENANCE_TEST_PARENT").unwrap();
+    let dirty = std::env::var("LAFT_PROVENANCE_TEST_DIRTY").unwrap() == "true";
+    assert_eq!(state(Path::new(&path)), Some((Some(expected), dirty)));
+}
+
+fn probe(path: &Path, parent: &str, dirty: bool, env: &[(&str, &std::ffi::OsStr)]) {
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "provenance::tests::inherited_environment_probe",
+            "--nocapture",
+        ])
+        .env("LAFT_PROVENANCE_TEST_REPO", path)
+        .env("LAFT_PROVENANCE_TEST_PARENT", parent)
+        .env("LAFT_PROVENANCE_TEST_DIRTY", dirty.to_string())
+        .envs(env.iter().copied())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn inherited_repository_and_config_overrides_cannot_redirect_capture_or_run_fsmonitor() {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+
+    for git_only in [false, true] {
+        let dir = laft_test::tempdir();
+        let path = dir.path().join("recipe");
+        let other = dir.path().join("other");
+        fs::create_dir_all(&path).unwrap();
+        fs::create_dir_all(&other).unwrap();
+        let parent = repository(&path);
+        repository(&other);
+        let marker = dir.path().join("executed");
+        let monitor = dir.path().join("monitor");
+        fs::write(
+            &monitor,
+            format!("#!/bin/sh\ntouch '{}'\n", marker.display()),
+        )
+        .unwrap();
+        fs::set_permissions(&monitor, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut config = fs::OpenOptions::new()
+            .append(true)
+            .open(path.join(".git/config"))
+            .unwrap();
+        writeln!(
+            config,
+            "\n[core]\n\tfsmonitor = {}\n\tuntrackedCache = true",
+            monitor.display()
+        )
+        .unwrap();
+        let global = dir.path().join("global-config");
+        fs::write(
+            &global,
+            format!("[core]\nfsmonitor = {}\n", monitor.display()),
+        )
+        .unwrap();
+        if git_only {
+            fs::remove_dir_all(path.join(".jj")).unwrap();
+        } else {
+            let mut config = fs::OpenOptions::new()
+                .append(true)
+                .open(path.join(".jj/repo/config.toml"))
+                .unwrap();
+            writeln!(
+                config,
+                "\n[core]\nfsmonitor = \"invalid\"\n[fsmonitor]\nbackend = \"invalid\""
+            )
+            .unwrap();
+        }
+        let git_dir = other.join(".git");
+        let index = other.join(".git/index");
+        let invalid = dir.path().join("invalid-config");
+        fs::write(&invalid, "not valid config\n").unwrap();
+        let env = [
+            ("GIT_DIR", git_dir.as_os_str()),
+            ("GIT_COMMON_DIR", git_dir.as_os_str()),
+            ("GIT_WORK_TREE", other.as_os_str()),
+            ("GIT_INDEX_FILE", index.as_os_str()),
+            ("GIT_CONFIG", invalid.as_os_str()),
+            ("GIT_CONFIG_SYSTEM", invalid.as_os_str()),
+            ("GIT_CONFIG_GLOBAL", global.as_os_str()),
+            ("GIT_CONFIG_NOSYSTEM", std::ffi::OsStr::new("0")),
+            ("GIT_CONFIG_COUNT", std::ffi::OsStr::new("1")),
+            ("GIT_CONFIG_KEY_0", std::ffi::OsStr::new("core.fsmonitor")),
+            ("GIT_CONFIG_VALUE_0", monitor.as_os_str()),
+            ("GIT_CONFIG_PARAMETERS", std::ffi::OsStr::new("invalid")),
+            ("JJ_CONFIG", invalid.as_os_str()),
+        ];
+        probe(&path, &parent, false, &env);
+        fs::write(path.join("tracked"), "dirty\n").unwrap();
+        probe(&path, &parent, true, &env);
+        assert!(!marker.exists(), "repository fsmonitor must never run");
+    }
+}
+
+#[test]
+fn harmless_stderr_from_successful_vcs_commands_does_not_make_provenance_dirty() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = laft_test::tempdir();
+    let bin = dir.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    for program in ["jj", "git"] {
+        let output = Command::new("sh")
+            .args(["-c", &format!("command -v {program}")])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let executable = std::str::from_utf8(&output.stdout).unwrap().trim();
+        let wrapper = bin.join(program);
+        fs::write(
+            &wrapper,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' 'harmless warning' >&2\nexec '{executable}' \"$@\"\n"
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let search = std::env::join_paths(
+        std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let path = dir.path().join("repo");
+    fs::create_dir_all(&path).unwrap();
+    let parent = repository(&path);
+    probe(&path, &parent, false, &[("PATH", &search)]);
+    fs::remove_dir_all(path.join(".jj")).unwrap();
+    probe(&path, &parent, false, &[("PATH", &search)]);
+}
+
+#[test]
+fn inherited_literal_pathspecs_cannot_hide_assume_unchanged_index_entries() {
+    let dir = laft_test::tempdir();
+    let parent = repository(dir.path());
+    fs::remove_dir_all(dir.path().join(".jj")).unwrap();
+    hide_index_entry(dir.path(), false);
+    fs::write(dir.path().join("tracked"), "hidden edit\n").unwrap();
+    probe(
+        dir.path(),
+        &parent,
+        true,
+        &[("GIT_LITERAL_PATHSPECS", std::ffi::OsStr::new("1"))],
+    );
+}
+
+#[test]
+fn automatic_jj_signing_cannot_execute_repository_programs() {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = laft_test::tempdir();
+    let path = dir.path().join("repo");
+    fs::create_dir_all(&path).unwrap();
+    let parent = repository(&path);
+    let marker = dir.path().join("signed");
+    let signer = dir.path().join("signer");
+    fs::write(
+        &signer,
+        format!("#!/bin/sh\ntouch '{}'\nexit 1\n", marker.display()),
+    )
+    .unwrap();
+    fs::set_permissions(&signer, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut config = fs::OpenOptions::new()
+        .append(true)
+        .open(path.join(".jj/repo/config.toml"))
+        .unwrap();
+    writeln!(
+        config,
+        "\n[signing]\nbehavior = \"force\"\nbackend = \"ssh\"\nkey = \"unused-test-key\"\n[signing.backends.ssh]\nprogram = {:?}",
+        signer.to_str().unwrap()
+    )
+    .unwrap();
+    fs::write(path.join("tracked"), "snapshot must not sign\n").unwrap();
+    let captured = state(&path);
+    assert!(!marker.exists(), "snapshotting must not execute a signer");
+    assert_eq!(captured, Some((Some(parent), true)));
+}
+
+#[test]
+fn git_filters_are_conservatively_dirty_without_executing_commands() {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+
+    for kind in ["clean", "process"] {
+        let dir = laft_test::tempdir();
+        let path = dir.path().join("repo");
+        fs::create_dir_all(&path).unwrap();
+        repository(&path);
+        fs::write(path.join(".gitattributes"), "tracked filter=host-command\n").unwrap();
+        jj(&path, &["commit", "-m", "attributes"]);
+        let parent = jj(&path, &["log", "--no-graph", "-r", "@-", "-T", "commit_id"]);
+        fs::remove_dir_all(path.join(".jj")).unwrap();
+        let marker = dir.path().join("filtered");
+        let filter = dir.path().join("filter");
+        let action = if kind == "clean" { "cat" } else { "exit 1" };
+        fs::write(
+            &filter,
+            format!("#!/bin/sh\ntouch '{}'\n{action}\n", marker.display()),
+        )
+        .unwrap();
+        fs::set_permissions(&filter, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut config = fs::OpenOptions::new()
+            .append(true)
+            .open(path.join(".git/config"))
+            .unwrap();
+        writeln!(
+            config,
+            "\n[filter \"host-command\"]\n{kind} = {}",
+            filter.display()
+        )
+        .unwrap();
+        fs::write(path.join("tracked"), "changed input invokes a filter\n").unwrap();
+        let captured = state(&path);
+        assert!(!marker.exists(), "{kind} filter must not execute");
+        assert_eq!(captured, Some((Some(parent), true)));
+    }
+}
+
+#[test]
+fn git_submodules_are_dirty_without_running_their_filters() {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = laft_test::tempdir();
+    let path = dir.path().join("repo");
+    fs::create_dir_all(&path).unwrap();
+    let parent = repository(&path);
+    fs::remove_dir_all(path.join(".jj")).unwrap();
+    assert_eq!(state(&path), Some((Some(parent.clone()), false)));
+    fs::remove_file(path.join("tracked")).unwrap();
+    let submodule = path.join("tracked");
+    fs::create_dir_all(&submodule).unwrap();
+    repository(&submodule);
+    fs::write(
+        submodule.join(".gitattributes"),
+        "tracked filter=host-command\n",
+    )
+    .unwrap();
+    jj(&submodule, &["commit", "-m", "attributes"]);
+    let subcommit = jj(
+        &submodule,
+        &["log", "--no-graph", "-r", "@-", "-T", "commit_id"],
+    );
+    fs::remove_dir_all(submodule.join(".jj")).unwrap();
+    let marker = dir.path().join("filtered");
+    let filter = dir.path().join("filter");
+    fs::write(
+        &filter,
+        format!("#!/bin/sh\ntouch '{}'\ncat\n", marker.display()),
+    )
+    .unwrap();
+    fs::set_permissions(&filter, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut config = fs::OpenOptions::new()
+        .append(true)
+        .open(submodule.join(".git/config"))
+        .unwrap();
+    writeln!(
+        config,
+        "\n[filter \"host-command\"]\nclean = {}",
+        filter.display()
+    )
+    .unwrap();
+    fs::write(submodule.join("tracked"), "changed submodule input\n").unwrap();
+    let mut index = fs::read(path.join(".git/index")).unwrap();
+    assert_eq!(u32::from_be_bytes(index[8..12].try_into().unwrap()), 1);
+    index.truncate(index.len() - 20);
+    index[36..40].copy_from_slice(&0o160000_u32.to_be_bytes());
+    for (byte, pair) in index[52..72]
+        .iter_mut()
+        .zip(subcommit.as_bytes().as_chunks::<2>().0)
+    {
+        *byte = u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap();
+    }
+    write_index(&path, index);
+    let captured = state(&path);
+    assert!(!marker.exists(), "submodule filters must not execute");
+    assert_eq!(captured, Some((Some(parent), true)));
 }

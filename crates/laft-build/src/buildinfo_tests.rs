@@ -94,7 +94,7 @@ fn other_formats_and_unknown_fields_are_refused() {
 }
 
 #[test]
-fn rebuilds_differ_only_in_the_host() {
+fn build_comparison_ignores_the_host_but_rejects_changed_outputs() {
     let first = ripgrep();
     let mut again = ripgrep();
     again.host = host("2026-10-29T08:00:00Z");
@@ -136,15 +136,19 @@ fn unknown_commits_are_explicit_nulls_in_the_current_format() {
 }
 
 #[test]
-fn provenance_changes_are_not_the_same_build() {
+fn build_comparison_ignores_repository_provenance() {
     let first = ripgrep();
     let mut changed = first.clone();
     changed.recipe_repos[0].commit = Some("different".into());
-    assert!(!first.same_build(&changed));
+    assert!(first.same_build(&changed));
     changed = first.clone();
     changed.recipe_repos[0].dirty = true;
-    assert!(!first.same_build(&changed));
+    assert!(first.same_build(&changed));
     changed = first.clone();
     changed.recipe_repos[0].commit = None;
-    assert!(!first.same_build(&changed));
+    assert!(first.same_build(&changed));
+    changed.recipe_repos.clear();
+    assert!(first.same_build(&changed));
+    assert_ne!(first, changed);
+    assert_ne!(first.to_json(), changed.to_json());
 }

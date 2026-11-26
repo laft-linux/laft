@@ -17,7 +17,7 @@ pub const BUILDINFO_FORMAT: u32 = 2;
 ///
 /// Repository provenance can differ even when the build key and build view
 /// are unchanged. [`Buildinfo::same_build`] compares everything except the
-/// host, including that provenance. A buildinfo never influences a store id.
+/// host and repository provenance. A buildinfo never influences a store id.
 ///
 /// ```
 /// use laft_build::{Buildinfo, BuildinfoHost, BuiltPackage};
@@ -327,10 +327,11 @@ impl Buildinfo {
     }
 
     /// Whether two buildinfos record the same build: everything but
-    /// [`Buildinfo::host`] is equal.
+    /// [`Buildinfo::host`] and [`Buildinfo::recipe_repos`] is equal.
     pub fn same_build(&self, other: &Self) -> bool {
         Self {
             host: other.host.clone(),
+            recipe_repos: other.recipe_repos.clone(),
             ..self.clone()
         } == *other
     }
