@@ -23,10 +23,9 @@
 //! `resign` requires a signing key and verifies every existing signature
 //! before renewing indexes. Other commands that write a generation sign it
 //! when `--key` is given, and leave it unsigned for `laft-repo sign`
-//! otherwise. Once a
-//! repository has a `keys.json`, a key it does not list signs an index
-//! only with `--allow-unlisted-key`, and a warning follows. Encrypted
-//! secret keys are decrypted with the password in the environment
+//! otherwise. Once a repository has a `keys.json`, a key it does not list
+//! signs an index only with `--allow-unlisted-key`, and a warning follows.
+//! Encrypted secret keys are decrypted with the password in the environment
 //! variable `LAFT_SIGNING_KEY_PASSWORD`, or the one `--password-env`
 //! names, and with a password typed at the terminal when it is unset.
 //!
@@ -347,6 +346,16 @@ fn run(command: Command, now: Timestamp) -> Result<bool> {
                 root: root.as_ref(),
                 options: options(&generation, now),
             })?;
+            for outcome in &outcomes {
+                let channel = Channel {
+                    name: outcome.channel.clone(),
+                    arch: outcome.arch,
+                    profile: outcome.profile.clone(),
+                };
+                for warning in &outcome.warnings {
+                    eprintln!("laft-repo: warning: {channel}: {warning}");
+                }
+            }
             if json {
                 serde_json::to_writer(&mut out, &outcomes)
                     .map_err(|e| Error::new(format!("stdout: {e}")))?;
@@ -361,8 +370,15 @@ fn run(command: Command, now: Timestamp) -> Result<bool> {
                     say(
                         &mut out,
                         format!(
-                            "{} {channel} generation {}, expires {}",
-                            outcome.action, outcome.generation, outcome.expires
+                            "{} {channel} generation {}, expires {}{}",
+                            outcome.action,
+                            outcome.generation,
+                            outcome.expires,
+                            if outcome.action == "skipped" {
+                                " (expires later than the window)"
+                            } else {
+                                ""
+                            }
                         ),
                     )?;
                 }

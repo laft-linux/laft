@@ -103,20 +103,19 @@ pub(crate) fn write(
         index.generation,
         &bytes,
         signature.as_deref(),
-        options,
-    )
+    )?;
+    prune(repo, channel, options.keep.max(1))
 }
 
 /// Publishes encoded bytes and their optional signature, snapshot first,
-/// then entry point, and prunes old snapshots last. Callers validate and
-/// sign the exact bytes before publishing them.
+/// then entry point. Callers validate and sign the exact bytes before
+/// publishing them, and prune snapshots separately after publication.
 pub(crate) fn write_encoded(
     repo: &Repository,
     channel: &Channel,
     generation: u64,
     bytes: &[u8],
     signature: Option<&[u8]>,
-    options: &Options,
 ) -> Result<()> {
     let snapshot = channel.snapshot(generation);
     let entry = channel.index();
@@ -129,11 +128,11 @@ pub(crate) fn write_encoded(
     if let Some(signature) = signature {
         fsx::write_atomic(&repo.path(&sig(&entry)), signature, FILE_MODE)?;
     }
-    prune(repo, channel, options.keep.max(1))
+    Ok(())
 }
 
 /// Removes the oldest snapshots of `channel` until `keep` remain.
-fn prune(repo: &Repository, channel: &Channel, keep: usize) -> Result<()> {
+pub(crate) fn prune(repo: &Repository, channel: &Channel, keep: usize) -> Result<()> {
     let generations = repo.snapshots(channel)?;
     let excess = generations.len().saturating_sub(keep);
     for generation in &generations[..excess] {

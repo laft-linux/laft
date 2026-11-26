@@ -21,7 +21,6 @@ use crate::generation::{self, Options};
 use crate::layout::{KEYS, Repository, sig};
 use crate::sign::Signer;
 
-#[path = "resign_decode.rs"]
 mod decoder;
 
 use decoder::decode;
@@ -61,6 +60,9 @@ pub(crate) struct Outcome {
     pub(crate) generation: u64,
     /// The expiry left at the entry point.
     pub(crate) expires: Timestamp,
+    /// Cleanup failures after the signed entry point was published.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) warnings: Vec<String>,
 }
 
 /// An authenticated trust root and its optional online key list.
@@ -143,6 +145,7 @@ impl<'a> Trust<'a> {
 /// Fails without writing on an invalid signature, trust document, envelope,
 /// signing time or validity. Publication I/O errors may leave earlier
 /// indexes renewed, but every entry point is published after its snapshot.
+/// Pruning failures after publication are returned as outcome warnings.
 pub(crate) fn run(request: &Request<'_>) -> Result<Vec<Outcome>> {
     let options = &request.options;
     if options.expires_in == 0 || options.expires_in > MAX_VALIDITY_SECS {
@@ -226,6 +229,7 @@ pub(crate) fn run(request: &Request<'_>) -> Result<Vec<Outcome>> {
             previous_generation: envelope.generation,
             generation: envelope.generation,
             expires: envelope.expires,
+            warnings: Vec::new(),
         };
         if !skipped {
             let last = request
@@ -252,22 +256,20 @@ pub(crate) fn run(request: &Request<'_>) -> Result<Vec<Outcome>> {
                 ..expected
             };
             let signature = request.signer.sign(&bytes, &comment.to_string())?;
-            plans.push((channel, generation, bytes, signature));
+            plans.push((outcomes.len(), channel, generation, bytes, signature));
             outcome.action = "resigned";
             outcome.generation = generation;
             outcome.expires = expires;
         }
         outcomes.push(outcome);
     }
-    for (channel, generation, bytes, signature) in plans {
-        generation::write_encoded(
-            request.repo,
-            &channel,
-            generation,
-            &bytes,
-            Some(&signature),
-            options,
-        )?;
+    for (position, channel, generation, bytes, signature) in plans {
+        generation::write_encoded(request.repo, &channel, generation, &bytes, Some(&signature))?;
+        if let Err(error) = generation::prune(request.repo, &channel, options.keep.max(1)) {
+            outcomes[position]
+                .warnings
+                .push(format!("snapshot pruning failed: {error}"));
+        }
     }
     Ok(outcomes)
 }

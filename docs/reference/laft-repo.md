@@ -35,13 +35,19 @@ Durations are nonnegative integers followed by `s`, `m`, `h` or `d`, such as `90
 
 Every selected entry point must have a valid signature, even when its expiry would cause it to be skipped. An unsigned or tampered index is an error, not an opportunity to sign it again. The signed repository, channel, architecture, profile and generation must match the index and its location.
 
-When `keys.json` exists, its signature is verified with `--root-key`. Existing indexes may be signed by that root or a listed, nonrevoked online key whose validity window contains their original signing time. The replacement signing key must also be trusted and valid at the new signing time. This permits renewal with a new online key while the previous key remains listed. Direct-mode key replacement requires `--root-key` to name the previous trusted public key and cannot introduce an unrelated signing key without a trusted key list.
+When `keys.json` exists, its signature is verified with `--root-key`. Existing indexes may be signed by that root or a listed, nonrevoked online key whose validity window contains their original signing time. The replacement signing key must also be trusted and valid at the new signing time. This permits renewal with a new online key while the previous key remains listed and nonrevoked. An index signed by a revoked key cannot be renewed, even with a different trusted signing key. Recover from revocation by reviewing the package inputs and generating a fresh index with `laft-repo index` and a trusted, nonrevoked key, then publish it with `laft-repo publish`. Direct-mode key replacement requires `--root-key` to name the previous trusted public key and cannot introduce an unrelated signing key without a trusted key list.
+
+Renewal validates the signed envelope and the numeric preservation rules below, not package contents or the full index body schema. It does not check that package files exist or that their metadata, dependencies or defaults are valid. Use `laft-repo check` to validate the repository separately.
 
 Only `generation`, `timestamp` and `expires` change in a renewed index. Packages, defaults, withdrawn packages, options, recipe references, profile values and unknown JSON members are preserved, including nested members. Renewal does not sort package lists, prune old withdrawn packages or rewrite pool, buildinfo or recipe files. Preserving an unknown member does not make it readable by clients that reject that member.
 
+JSON numbers anywhere in the document, including unknown nested members, must be integers in the inclusive range `-2^53` through `2^53`. Fractional numbers, floating-point notation (including `1.0` and `1e0`) and larger integers are refused before any writes, even if the expiry window would skip that index. This restriction prevents rounding during canonical serialization. Values are never silently rounded, converted to strings or wrapped in another JSON representation. The document is reserialized as canonical JSON, so original whitespace and string escape spelling are not preserved.
+
 The new generation is the UTC signing time in seconds. It must exceed both the current entry point's generation and every retained snapshot generation for that particular index. A clock that has not advanced far enough causes an error. The new timestamp is the signing time and the new expiry is that time plus `--expires-in`.
 
-All selected indexes and replacement signatures are prepared before any repository file is written. Authentication and timing errors therefore leave the repository untouched. Each renewed index is written as a durable snapshot and signature first, followed by the entry point and its signature. Old snapshots are pruned last. A publication I/O failure stops the command. Earlier indexes may already have been renewed, and an entry point whose publication has not started remains unchanged. Entry points and signatures are separate atomic files, so readers can briefly see a mismatched pair and must retry or use the signed snapshot.
+All selected indexes and replacement signatures are prepared before any repository file is written. Authentication and timing errors therefore leave the repository untouched. Each renewed index is written as a durable snapshot and signature first, followed by the entry point and its signature. Old snapshots are pruned last. A pruning failure after the entry point and its signature have been durably published produces a warning, not an error. The command continues with the remaining indexes and exits successfully if there are no publication errors. Fix the cleanup problem and remove excess old snapshots or let a later renewal prune them. A publication I/O failure stops the command. Earlier indexes may already have been renewed, and an entry point whose publication has not started remains unchanged. Entry points and signatures are separate atomic files, so readers can briefly see a mismatched pair and must retry or use the signed snapshot.
+
+After a partial publication across architectures or profiles, fix the I/O problem and rerun `resign`. Use a signing time strictly later than every completed or partially written snapshot generation, including snapshots from the failed attempt. In particular, advance `--now` if it was supplied. An expiry window may skip indexes already renewed. Without a window they are renewed again. If publication stopped between replacing an entry point and its signature, restore a matching, authenticated index and signature pair from that index's completed snapshot before rerunning. `resign` deliberately refuses to bypass verification of a mismatched pair.
 
 ### Scheduled renewal
 
@@ -55,11 +61,11 @@ laft-repo resign --repo /srv/repo --channel current \
 
 For a direct-mode repository, use its existing signing key and omit `--root-key`. No separate root secret key is needed for either form of renewal.
 
-An index expiring more than seven days from now is skipped. An index expiring exactly seven days from now is renewed. Skipping every index exits successfully without writing, pruning or changing repository file timestamps.
+An index expiring more than seven days from now is skipped. An index expiring exactly seven days from now is renewed. Skipping every index exits successfully without writing, pruning or changing repository file timestamps. The signing key is still loaded and decrypted before checking the window, so scheduled runs need access to it and may prompt for its password even when every index will be skipped.
 
 ### Output and exit status
 
-Text output identifies each renewed or skipped index, its resulting generation and its expiry. `--json` emits an array in deterministic channel, architecture and profile order. Each item has this shape:
+Text output identifies each renewed or skipped index, its resulting generation and its expiry. Skipped lines end with `(expires later than the window)`. `--json` emits an array in deterministic channel, architecture and profile order. Each item has this shape:
 
 ```json
 {
@@ -73,6 +79,6 @@ Text output identifies each renewed or skipped index, its resulting generation a
 }
 ```
 
-`profile` is the profile name or `null` for the base index. `action` is `resigned` or `skipped`. For a skipped index, `generation` and `expires` describe the unchanged entry point.
+`profile` is the profile name or `null` for the base index. `action` is `resigned` or `skipped`. For a skipped index, `generation` and `expires` describe the unchanged entry point. When snapshot cleanup fails after successful publication, the affected item also has a `warnings` array of strings describing the failure. This field is omitted when empty. Warnings are also printed on standard error, including in JSON mode.
 
-Exit status is 0 on success, including a run that skips every index, 1 on an operational error, and 2 on an invalid command line. Errors are printed on standard error.
+Exit status is 0 on success, including a run that skips every index or reports only cleanup warnings, 1 on an operational error, and 2 on an invalid command line. Errors are printed on standard error.

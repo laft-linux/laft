@@ -890,3 +890,174 @@ fn signed_identity_must_match_the_entry_point_location_and_repository() {
         assert_eq!(tree(&repo), before, "{field}");
     }
 }
+
+#[test]
+fn unknown_nested_fractions_and_large_integers_are_refused_without_writes() {
+    for number in [
+        "0.1",
+        "0.12345678901234567890123456789",
+        "1.0",
+        "1e0",
+        "-0",
+        "9007199254740993",
+        "9007199254740994",
+        "-9007199254740993",
+        "18446744073709551616",
+    ] {
+        let dir = laft_test::tempdir();
+        let repo = dir.path().join("repo");
+        let key = keygen(dir.path(), "online");
+        install(&repo, &key, &index(Arch::X86_64V3, None, 0));
+        let bad = index(Arch::X86_64V3, Some("zz_last"), 0);
+        let mut value = serde_json::to_value(&bad).unwrap();
+        value["future"] = json!({"nested": [{"number": "RAW_NUMBER"}]});
+        let json = serde_json::to_string(&value)
+            .unwrap()
+            .replace("\"RAW_NUMBER\"", number);
+        let bytes = zstd::stream::encode_all(json.as_bytes(), 1).unwrap();
+        install_bytes(&repo, &key, &bad, &bytes);
+        let before = tree(&repo);
+        let now = at(HOUR);
+        let command = args(&repo, &key, &now);
+        for skip in [false, true] {
+            let mut command = command.clone();
+            if skip {
+                command.extend(["--if-expires-within", "1d"]);
+            }
+            let (_, error) = fails(&command);
+            assert!(
+                error.contains("integer JSON numbers between -2^53 and 2^53"),
+                "{number}: {error}"
+            );
+            assert_eq!(tree(&repo), before, "number: {number}, skip: {skip}");
+        }
+    }
+}
+
+#[test]
+fn unknown_nested_safe_integers_keep_their_exact_canonical_bytes() {
+    let dir = laft_test::tempdir();
+    let repo = dir.path().join("repo");
+    let key = keygen(dir.path(), "online");
+    let original = index(Arch::X86_64V3, None, 0);
+    let mut value = serde_json::to_value(&original).unwrap();
+    value["future"] = json!({"nested": [
+        -(1_i64 << 53), -(1_i64 << 53) + 1, -1, 0, 1,
+        (1_i64 << 53) - 1, 1_i64 << 53,
+    ]});
+    install_json(&repo, &key, &original, &value);
+    ok(&args(&repo, &key, &at(HOUR)));
+    value["generation"] = json!(T0 + HOUR);
+    value["timestamp"] = json!(Timestamp::from_secs(T0 + HOUR));
+    value["expires"] = json!(Timestamp::from_secs(T0 + HOUR + 14 * DAY));
+    let bytes = fs::read(entry_path(&repo, &original)).unwrap();
+    let json = zstd::stream::decode_all(bytes.as_slice()).unwrap();
+    assert_eq!(json, to_canonical_json(&value).unwrap());
+}
+
+#[test]
+fn pruning_failure_warns_in_json_and_text_and_continues_publication() {
+    for json in [false, true] {
+        let dir = laft_test::tempdir();
+        let repo = dir.path().join("repo");
+        let key = keygen(dir.path(), "online");
+        let base = index(Arch::X86_64V3, None, 0);
+        let profile = index(Arch::X86_64V3, Some("minimal"), 0);
+        install(&repo, &key, &base);
+        install(&repo, &key, &profile);
+        let old_signature = entry_path(&repo, &base)
+            .parent()
+            .unwrap()
+            .join(format!("snapshots/{T0}.json.zst.minisig"));
+        fs::remove_file(&old_signature).unwrap();
+        fs::create_dir(&old_signature).unwrap();
+        fs::write(old_signature.join("blocker"), b"cleanup must fail").unwrap();
+        let now = at(HOUR);
+        let mut command = args(&repo, &key, &now);
+        command.extend(["--keep-snapshots", "1"]);
+        if json {
+            command.push("--json");
+        }
+        let result = run(&command);
+        let stderr = String::from_utf8(result.stderr).unwrap();
+        assert!(result.status.success(), "{stderr}");
+        assert!(stderr.contains("warning: current/x86_64-v3"), "{stderr}");
+        assert!(stderr.contains("snapshot pruning failed"), "{stderr}");
+        assert!(stderr.contains(s(&old_signature)), "{stderr}");
+        if json {
+            let outcomes: Vec<Value> = serde_json::from_slice(&result.stdout).unwrap();
+            assert_eq!(outcomes.len(), 2);
+            let warning = outcomes[0]["warnings"][0].as_str().unwrap();
+            assert!(warning.contains("snapshot pruning failed"), "{warning}");
+            assert!(warning.contains(s(&old_signature)), "{warning}");
+            assert!(outcomes[1].get("warnings").is_none());
+        }
+        for original in [&base, &profile] {
+            let renewed = Index::decode(&fs::read(entry_path(&repo, original)).unwrap()).unwrap();
+            assert_eq!(renewed.generation, T0 + HOUR);
+            assert_signed_snapshot(&repo, &key, &renewed);
+        }
+    }
+}
+
+#[test]
+fn partial_publication_can_be_retried_after_fixing_io_and_advancing_time() {
+    for signature in [false, true] {
+        let dir = laft_test::tempdir();
+        let repo = dir.path().join("repo");
+        let key = keygen(dir.path(), "online");
+        let base = index(Arch::X86_64V3, None, 0);
+        let profile = index(Arch::X86_64V3, Some("minimal"), 0);
+        install(&repo, &key, &base);
+        install(&repo, &key, &profile);
+        let entry = entry_path(&repo, &profile);
+        let name = if signature {
+            ".index.json.zst.minisig.tmp"
+        } else {
+            ".index.json.zst.tmp"
+        };
+        let blocker = entry.parent().unwrap().join(name);
+        fs::create_dir(&blocker).unwrap();
+        let (_, error) = fails(&args(&repo, &key, &at(HOUR)));
+        assert!(error.contains(s(&blocker)), "{error}");
+        let renewed = Index::decode(&fs::read(entry_path(&repo, &base)).unwrap()).unwrap();
+        assert_eq!(renewed.generation, T0 + HOUR);
+        assert_signed_snapshot(&repo, &key, &renewed);
+        assert_eq!(
+            read_json(&entry)["generation"],
+            if signature { T0 + HOUR } else { T0 }
+        );
+        fs::remove_dir(&blocker).unwrap();
+        if signature {
+            let before = tree(&repo);
+            fails(&args(&repo, &key, &at(2 * HOUR)));
+            assert_eq!(tree(&repo), before);
+            let snapshot_signature = entry
+                .parent()
+                .unwrap()
+                .join(format!("snapshots/{}.json.zst.minisig", T0 + HOUR));
+            fs::copy(snapshot_signature, signature_path(&entry)).unwrap();
+        }
+        let before = tree(&repo);
+        fails(&args(&repo, &key, &at(HOUR)));
+        assert_eq!(tree(&repo), before);
+        ok(&args(&repo, &key, &at(2 * HOUR)));
+        for original in [&base, &profile] {
+            let renewed = Index::decode(&fs::read(entry_path(&repo, original)).unwrap()).unwrap();
+            assert_eq!(renewed.generation, T0 + 2 * HOUR);
+            assert_signed_snapshot(&repo, &key, &renewed);
+        }
+    }
+}
+
+#[test]
+fn skipped_text_explains_the_expiry_window() {
+    let dir = laft_test::tempdir();
+    let repo = dir.path().join("repo");
+    let key = keygen(dir.path(), "online");
+    install(&repo, &key, &index(Arch::X86_64V3, None, 0));
+    let now = at(HOUR);
+    let mut command = args(&repo, &key, &now);
+    command.extend(["--if-expires-within", "1d"]);
+    assert!(ok(&command).ends_with(" (expires later than the window)\n"));
+}

@@ -3,7 +3,7 @@
 
 #![no_main]
 
-#[path = "../../crates/laft-repo/src/resign_decode.rs"]
+#[path = "../../crates/laft-repo/src/resign/decoder.rs"]
 mod decoder;
 #[path = "../../crates/laft-repo/src/error.rs"]
 mod error;
@@ -40,7 +40,8 @@ fuzz_target!(|data: &[u8]| {
             serde_json::from_slice(rest).expect("decoded JSON parses");
         assert_eq!(value, original);
     }
-    let json = serde_json::to_vec(&value).expect("retained JSON serializes");
+    let json =
+        laft_core::to_canonical_json(&value).expect("retained JSON canonicalizes losslessly");
     let compressed =
         zstd::stream::encode_all(json.as_slice(), 1).expect("in-memory compression succeeds");
     let (roundtrip, _) = decoder::decode(&compressed).expect("serialized envelope decodes");

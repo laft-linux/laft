@@ -42,7 +42,8 @@ pub(super) struct Profile {
 
 /// Decompresses with the same size and window bounds as client indexes,
 /// then validates the fields that renewal relies on without discarding
-/// any other member of the authenticated document.
+/// any other member of the authenticated document. All numbers must be
+/// integers between -2^53 and 2^53 to prevent rounding on reserialization.
 pub(super) fn decode(bytes: &[u8]) -> Result<(Value, Envelope)> {
     let invalid = |e| Error::new(format!("index: {e}"));
     let mut decoder = zstd::stream::read::Decoder::with_buffer(bytes).map_err(invalid)?;
@@ -59,6 +60,7 @@ pub(super) fn decode(bytes: &[u8]) -> Result<(Value, Envelope)> {
     }
     let value: Value =
         serde_json::from_slice(&json).map_err(|e| Error::new(format!("index: {e}")))?;
+    validate_numbers(&value)?;
     let envelope: Envelope =
         Envelope::deserialize(&value).map_err(|e| Error::new(format!("index: {e}")))?;
     if envelope.format != Index::FORMAT || envelope.generation > (1 << 53) {
@@ -74,4 +76,34 @@ pub(super) fn decode(bytes: &[u8]) -> Result<(Value, Envelope)> {
         ));
     }
     Ok((value, envelope))
+}
+
+/// Conservatively limits numbers to exact integers, refusing fractions and
+/// exponent notation parsed as floats even when their value is exact.
+fn validate_numbers(value: &Value) -> Result<()> {
+    match value {
+        Value::Number(number) => {
+            if !number
+                .as_i64()
+                .is_some_and(|integer| integer.unsigned_abs() <= 1 << 53)
+            {
+                return Err(Error::new(
+                    "index renewal supports only integer JSON numbers between -2^53 and 2^53; \
+                     floating-point numbers and larger integers are refused to prevent rounding",
+                ));
+            }
+        }
+        Value::Array(values) => {
+            for value in values {
+                validate_numbers(value)?;
+            }
+        }
+        Value::Object(members) => {
+            for value in members.values() {
+                validate_numbers(value)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
