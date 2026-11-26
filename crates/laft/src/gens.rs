@@ -315,7 +315,9 @@ fn etc_changes(
     (added, removed, changed)
 }
 
-/// `laft gens diff`.
+/// `laft gens diff`: redacts all schema-marked secrets and compares account
+/// password hashes using private account records. No other secret fields are
+/// compared privately.
 pub(crate) fn diff(env: &Env, a: u64, b: Option<u64>, etc_diffs: bool) -> Result<u8, Failure> {
     let b = match b {
         Some(b) => b,

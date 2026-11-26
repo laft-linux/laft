@@ -176,6 +176,13 @@ fn interrupted_redaction_restarts_at_every_durable_step() {
             assert_mode(&dir.join("config.json"), 0o600);
         }
         assert_mode(&original_config, 0o600);
+        let remaining = env.root.gen_dir(fixtures[1].0);
+        assert_mode(&remaining, 0o555);
+        assert_mode(&remaining.join("config.json"), 0o600);
+        assert_eq!(
+            fs::read(remaining.join("usr/redaction-access")).unwrap(),
+            b"available"
+        );
         assert_eq!(
             fs::read(dir.join("usr/redaction-access")).unwrap(),
             b"available"
@@ -439,7 +446,19 @@ fn canonical_legacy_configuration_is_redacted_again_after_restriction() {
         });
         assert_eq!(calls, 2);
         if reject {
-            assert!(result.is_err());
+            let message = result.unwrap_err().to_string();
+            assert!(
+                message.contains(&format!("generation {number}")),
+                "{message}"
+            );
+            assert!(
+                message.contains(&config_path.display().to_string()),
+                "{message}"
+            );
+            assert!(
+                message.contains("schema rejected configuration"),
+                "{message}"
+            );
             assert_mode(&dir, 0o755);
             assert_mode(&dir.join("config.json"), 0o600);
         } else {
@@ -534,4 +553,155 @@ fn unsupported_private_state_fails_with_config_private_and_usr_accessible() {
         fs::read(dir.join("usr/redaction-access")).unwrap(),
         b"available"
     );
+}
+
+#[test]
+fn failed_migration_restricts_every_unmigrated_private_record_without_changing_usr() {
+    for failed_index in [0, 1] {
+        for failure in ["generation-json", "config-json", "callback"] {
+            let env = Env::new();
+            let lock = env.lock();
+            let fixtures: Vec<_> = (0..4).map(|_| legacy(&lock, 1)).collect();
+            let failed_number = fixtures[failed_index].0;
+            let failed_dir = env.root.gen_dir(failed_number);
+            let original_config = fs::read(failed_dir.join("config.json")).unwrap();
+            fsx::set_mode(&failed_dir, 0o755).unwrap();
+            match failure {
+                "generation-json" => {
+                    fsx::write_atomic(&failed_dir.join("gen.json"), b"{", 0o444).unwrap();
+                }
+                "config-json" => {
+                    fsx::write_atomic(&failed_dir.join("config.json"), b"{", 0o444).unwrap();
+                }
+                "callback" => (),
+                _ => unreachable!(),
+            }
+            fsx::set_mode(&failed_dir, 0o555).unwrap();
+            let links: Vec<_> = fixtures
+                .iter()
+                .map(|(number, _)| {
+                    let link = env.root.path().join(format!("old-config-{number}"));
+                    fs::hard_link(env.root.gen_dir(*number).join("config.json"), &link).unwrap();
+                    link
+                })
+                .collect();
+            let account_links: Vec<_> = fixtures
+                .iter()
+                .map(|(number, _)| {
+                    let accounts = env.root.gen_dir(*number).join("accounts.json");
+                    fsx::set_mode(&accounts, 0o644).unwrap();
+                    let link = env.root.path().join(format!("old-accounts-{number}"));
+                    fs::hard_link(accounts, &link).unwrap();
+                    link
+                })
+                .collect();
+            let usr_before: Vec<_> = fixtures
+                .iter()
+                .map(|(number, _)| metadata_snapshot(&env.root.gen_dir(*number).join("usr")))
+                .collect();
+            let active_usr = env.root.path().join("active-usr");
+            std::os::unix::fs::symlink(
+                env.root.gen_dir(fixtures.last().unwrap().0).join("usr"),
+                &active_usr,
+            )
+            .unwrap();
+            let mut callbacks = 0;
+            let error = lock
+                .redact_generation_configs(|config| {
+                    callbacks += 1;
+                    if failure == "callback" && callbacks == failed_index + 1 {
+                        Err(Error::Invalid("schema rejected configuration".into()))
+                    } else {
+                        redact(config)
+                    }
+                })
+                .unwrap_err();
+            for (index, (number, generation)) in fixtures.iter().enumerate() {
+                let dir = env.root.gen_dir(*number);
+                assert_eq!(metadata_snapshot(&dir.join("usr")), usr_before[index]);
+                assert_ne!(fs::metadata(&dir).unwrap().mode() & 0o005, 0);
+                assert_mode(&links[index], 0o600);
+                assert_mode(&account_links[index], 0o600);
+                assert_mode(&dir.join("accounts.json"), 0o600);
+                assert_eq!(fs::read(dir.join("accounts.json")).unwrap(), ACCOUNTS);
+                if index < failed_index {
+                    assert_redacted(&env, *number, generation.clone());
+                } else {
+                    assert_mode(&dir.join("config.json"), 0o600);
+                }
+            }
+            assert_eq!(
+                fs::read(active_usr.join("redaction-access")).unwrap(),
+                b"available"
+            );
+            let message = error.to_string();
+            assert!(
+                message.contains(&format!("generation {failed_number}")),
+                "{message}"
+            );
+            if failure == "callback" {
+                assert!(message.contains(&failed_dir.join("config.json").display().to_string()));
+                assert!(message.contains("schema rejected configuration"));
+            }
+            fsx::write_atomic(&failed_dir.join("config.json"), &original_config, 0o600).unwrap();
+            fsx::write_atomic(
+                &failed_dir.join("gen.json"),
+                &to_json(&failed_dir, &fixtures[failed_index].1).unwrap(),
+                0o444,
+            )
+            .unwrap();
+            lock.redact_generation_configs(redact).unwrap();
+            for (number, generation) in fixtures {
+                assert_redacted(&env, number, generation);
+            }
+        }
+    }
+}
+
+#[test]
+fn failure_cleanup_does_not_follow_later_private_record_symlinks_or_skip_hardlinks() {
+    for record in ["config.json", "accounts.json"] {
+        let env = Env::new();
+        let lock = env.lock();
+        let fixtures: Vec<_> = (0..4).map(|_| legacy(&lock, 1)).collect();
+        let failed_dir = env.root.gen_dir(fixtures[0].0);
+        fsx::set_mode(&failed_dir, 0o755).unwrap();
+        fsx::write_atomic(&failed_dir.join("gen.json"), b"{", 0o444).unwrap();
+        fsx::set_mode(&failed_dir, 0o555).unwrap();
+        let outside = env.root.path().join("outside-record.json");
+        fsx::write_new(&outside, b"outside configuration", 0o644).unwrap();
+        let before = metadata_snapshot(&outside);
+        let symlink_dir = env.root.gen_dir(fixtures[1].0);
+        let symlink_path = symlink_dir.join(record);
+        fsx::set_mode(&symlink_dir, 0o755).unwrap();
+        fs::remove_file(&symlink_path).unwrap();
+        std::os::unix::fs::symlink(&outside, &symlink_path).unwrap();
+        fsx::set_mode(&symlink_dir, 0o555).unwrap();
+        let hardlink = env.root.path().join("linked-record.json");
+        fs::hard_link(env.root.gen_dir(fixtures[2].0).join(record), &hardlink).unwrap();
+
+        for (number, _) in &fixtures {
+            let accounts = env.root.gen_dir(*number).join("accounts.json");
+            if fs::symlink_metadata(&accounts).unwrap().is_file() {
+                fsx::set_mode(&accounts, 0o644).unwrap();
+            }
+        }
+        assert!(lock.redact_generation_configs(redact).is_err());
+
+        assert_eq!(metadata_snapshot(&outside), before);
+        assert_eq!(fs::read(&outside).unwrap(), b"outside configuration");
+        assert!(fs::symlink_metadata(&symlink_path).is_err());
+        assert_mode(&symlink_dir, 0o555);
+        assert_mode(&hardlink, 0o600);
+        for (number, _) in &fixtures[2..] {
+            let dir = env.root.gen_dir(*number);
+            assert_mode(&dir.join("config.json"), 0o600);
+            assert_mode(&dir.join("accounts.json"), 0o600);
+            assert_mode(&dir, 0o555);
+            assert_eq!(
+                fs::read(dir.join("usr/redaction-access")).unwrap(),
+                b"available"
+            );
+        }
+    }
 }

@@ -155,6 +155,7 @@ fn compute<'i>(
 
 /// Compares password declarations against the private generation record.
 /// Public configuration hashes deliberately cannot distinguish secret values.
+/// An unreadable private record warns and preserves the public plan.
 fn private_accounts_match(
     env: &Env,
     generation: u64,
@@ -167,7 +168,13 @@ fn private_accounts_match(
         Err(laft_activate::Error::Io { source, .. })
             if source.kind() == std::io::ErrorKind::PermissionDenied =>
         {
-            return Ok(false);
+            let warning = "password-only changes cannot be detected without root: permission denied reading private account records";
+            if env.ui.json {
+                eprintln!("warning: {warning}");
+            } else {
+                env.ui.warn(warning);
+            }
+            return Ok(true);
         }
         Err(error) => return Err(error.into()),
     };

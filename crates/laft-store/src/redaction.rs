@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use crate::error::{Result, corrupt, io};
 use crate::root::to_json;
-use crate::{Generation, Lock, fault, fsx};
+use crate::{Error, Generation, Lock, fault, fsx};
 
 const MAX_RECORD: u64 = 64 * 1024 * 1024;
 
@@ -55,8 +55,17 @@ impl Lock {
     /// # Errors
     ///
     /// Fails on unreadable or malformed records, inconsistent configuration
-    /// hashes, callback errors, or filesystem errors. Malformed records and
-    /// callback failures leave the affected configuration private.
+    /// hashes, callback errors, or filesystem errors. Generation failures name
+    /// the generation, and callback failures also name its `config.json` path.
+    /// Before returning a generation failure, every configuration not yet
+    /// migrated and its account record are durably restricted to `0600`,
+    /// including hardlinked aliases. Unsafe configuration and account symlinks
+    /// are removed without following them.
+    /// Cleanup continues after individual filesystem failures and reports them
+    /// along with the original error. Previously migrated generations and
+    /// access to every generation's `usr` tree are preserved.
+    /// Repair the named record and retry, or remove an unwanted generation
+    /// with `laft gens rm` before retrying.
     ///
     /// ```no_run
     /// let root = laft_store::Root::default();
@@ -85,8 +94,36 @@ impl Lock {
         }
         fsx::sync_dir(&state_dir)?;
         fsx::sync_dir(&self.root().state_dir())?;
-        for number in self.root().generations()? {
-            self.redact_generation(number, &state_dir, &mut redact)?;
+        let mut numbers = self.root().generations()?.into_iter();
+        while let Some(number) = numbers.next() {
+            if let Err(error) = self.redact_generation(number, &state_dir, &mut redact) {
+                let mut cleanup_errors = Vec::new();
+                let failed = Some(number);
+                #[cfg(test)]
+                let failed = if matches!(error, Error::Injected(_)) {
+                    None
+                } else {
+                    failed
+                };
+                for pending in failed.into_iter().chain(numbers) {
+                    let dir = self.root().gen_dir(pending);
+                    for record in ["config.json", "accounts.json"] {
+                        if let Err(error) = restrict_pending_record(&dir, record) {
+                            cleanup_errors.push(format!("generation {pending}: {error}"));
+                        }
+                    }
+                }
+                #[cfg(test)]
+                if matches!(error, Error::Injected(_)) {
+                    return Err(error);
+                }
+                let mut message = format!("generation {number}: {error}");
+                if !cleanup_errors.is_empty() {
+                    message.push_str("\nCould not restrict remaining private records:\n");
+                    message.push_str(&cleanup_errors.join("\n"));
+                }
+                return Err(Error::Invalid(message));
+            }
         }
         Ok(())
     }
@@ -151,7 +188,7 @@ impl Lock {
                     "configuration hash does not match gen.json",
                 ));
             }
-            redact(&mut config)?;
+            redact(&mut config).map_err(|error| callback_error(&config_path, error))?;
             let hash = Blake3Hash::of(&config_json(&config_path, &config)?);
             let config_record = generation
                 .get_mut("config")
@@ -243,8 +280,50 @@ fn already_redacted(
         return Ok(false);
     }
     let mut redacted = config.clone();
-    redact(&mut redacted)?;
+    redact(&mut redacted).map_err(|error| callback_error(&config_path, error))?;
     Ok(config_json(&config_path, &redacted)? == bytes)
+}
+
+fn callback_error(path: &Path, error: Error) -> Error {
+    #[cfg(test)]
+    if matches!(error, Error::Injected(_)) {
+        return error;
+    }
+    corrupt(path, error)
+}
+
+fn restrict_pending_record(dir: &Path, record: &str) -> Result<()> {
+    use rustix::fs::{Mode, OFlags};
+
+    let path = dir.join(record);
+    let result = secure_record(&path, true);
+    if result.is_ok() {
+        return result;
+    }
+    let metadata = fs::symlink_metadata(&path).map_err(io(&path))?;
+    if metadata.is_file() {
+        return result;
+    }
+    if metadata.is_dir() {
+        return restrict_unsafe_record(&path);
+    }
+    let fd = rustix::fs::open(
+        dir,
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::DIRECTORY,
+        Mode::empty(),
+    )
+    .map_err(io(dir))?;
+    let directory = File::from(fd);
+    let mode = directory.metadata().map_err(io(dir))?.mode() & 0o7777;
+    directory
+        .set_permissions(fs::Permissions::from_mode(mode | 0o200))
+        .map_err(io(dir))?;
+    let restricted = restrict_unsafe_record(&path);
+    let restored = directory
+        .set_permissions(fs::Permissions::from_mode(mode))
+        .and_then(|()| directory.sync_all())
+        .map_err(io(dir));
+    restricted.and(restored)
 }
 
 fn path_exists(path: &Path) -> Result<bool> {

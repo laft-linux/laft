@@ -39,8 +39,12 @@ status 11, names the file and group, and prints the chmod hint. The same apply
 with --allow-unsafe-permissions must succeed with a warning. The test restores
 the safe permissions afterwards. The first and live-apply boots also read every
 retained config.json as nobody and require redaction markers without the synthetic
-password hash. The same user must not be able to read accounts.json through the
-store or mounted generation aliases. Root checks that those account records are
+password hash. As nobody, they also search all readable files under /laft for the
+synthetic hash, ignoring permission errors and requiring no matching paths. Before
+the live apply, the test seeds a public hash in generation 1 and updates its
+configuration hash from a private mount namespace. The post-apply checks require
+that retained record to be migrated too. The same user must not be able to read
+accounts.json through the store or mounted generation aliases. Root checks that those account records are
 mode 0600 and retain the synthetic password hash. Run these checks with the same
 baseline tests/vm/run command. The machine has no HPET, because with
 UEFI firmware it would leave the CMOS clock without interrupts, which

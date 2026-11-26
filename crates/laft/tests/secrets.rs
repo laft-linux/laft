@@ -177,6 +177,72 @@ fn large_integer_configurations_migrate_losslessly_and_remain_no_ops() {
     }
 }
 
+fn unprivileged_plan(fx: &support::Fixture, json: bool) -> support::Run {
+    let mut command = std::process::Command::new("unshare");
+    command.args(["--user", "--map-user=1000", "--map-group=1000", "--"]);
+    command.arg(env!("CARGO_BIN_EXE_laft"));
+    command.args(["--root", support::s(&fx.root()), "plan", "--exit-code"]);
+    command.arg("--allow-unsafe-permissions");
+    if json {
+        command.arg("--json");
+    }
+    let output = command
+        .env("NO_COLOR", "1")
+        .env_remove("LAFT_CONFIG")
+        .output()
+        .expect("unprivileged plan runs");
+    support::Run {
+        code: output.status.code().unwrap_or(-1),
+        stdout: String::from_utf8(output.stdout).expect("UTF-8"),
+        stderr: String::from_utf8(output.stderr).expect("UTF-8"),
+    }
+}
+
+#[test]
+fn unprivileged_plan_keeps_public_changes_when_private_accounts_are_unreadable() {
+    let fx = fixture!();
+    configure(&fx, FIRST);
+    fx.laft(&["apply", "-y", "--no-gc"]).expect(0);
+    let accounts = fx.root().join("laft/gens/1/accounts.json");
+    fs::set_permissions(&accounts, fs::Permissions::from_mode(0o000)).expect("restrict fixture");
+    for hash in [FIRST, SECOND] {
+        configure(&fx, hash);
+        for json in [false, true] {
+            let run = unprivileged_plan(&fx, json).expect(0);
+            assert_no_secret_output(&run);
+            assert!(
+                run.stderr
+                    .contains("password-only changes cannot be detected without root"),
+                "{}",
+                run.stderr
+            );
+            if json {
+                assert_eq!(run.json()["nothing_to_do"], true);
+                assert_eq!(run.json()["config_changed"], false);
+            }
+        }
+    }
+    fx.configure(
+        "",
+        &format!(
+            "  users {{ user root {{ password_hash = \"{SECOND}\" }} }}\n  file \"/etc/public-change\" {{ text = \"changed\" }}"
+        ),
+    );
+    for json in [false, true] {
+        let changed = unprivileged_plan(&fx, json).expect(12);
+        assert_no_secret_output(&changed);
+        assert!(
+            changed
+                .stderr
+                .contains("password-only changes cannot be detected without root")
+        );
+        if json {
+            assert_eq!(changed.json()["config_changed"], true);
+        }
+    }
+    fs::set_permissions(accounts, fs::Permissions::from_mode(0o600)).expect("restore fixture");
+}
+
 #[test]
 fn generation_diff_warns_when_private_accounts_cannot_be_read() {
     let fx = fixture!();
@@ -400,6 +466,19 @@ fn failed_legacy_migration_stays_private_until_a_repaired_apply() {
     let fx = fixture!();
     configure(&fx, FIRST);
     fx.laft(&["apply", "-y", "--no-gc"]).expect(0);
+    configure(&fx, SECOND);
+    fx.laft(&["apply", "-y", "--build-only", "--force", "--no-gc"])
+        .expect(0);
+    configure(&fx, FIRST);
+    let later = fx.root().join("laft/gens/2");
+    make_legacy(&later, SECOND, 2);
+    fs::set_permissions(
+        later.join("accounts.json"),
+        fs::Permissions::from_mode(0o644),
+    )
+    .expect("legacy account mode");
+    let account_alias = fx.dir().join("legacy-account-alias");
+    fs::hard_link(later.join("accounts.json"), &account_alias).expect("fixture hardlink");
     let dir = fx.root().join("laft/gens/1");
     make_legacy(&dir, FIRST, 2);
     let original = fs::read(dir.join("config.json")).expect("trusted fixture backup");
@@ -414,7 +493,19 @@ fn failed_legacy_migration_stays_private_until_a_repaired_apply() {
     assert_eq!(fs::metadata(&dir).expect("directory").mode() & 0o055, 0o055);
     assert_mode(&dir.join("config.json"), 0o600);
     assert_mode(&dir.join("accounts.json"), 0o600);
-    assert!(!fx.root().join("laft/gens/2").exists());
+    assert_mode(&later.join("config.json"), 0o600);
+    assert_mode(&later.join("accounts.json"), 0o600);
+    assert_mode(&account_alias, 0o600);
+    assert!(
+        fs::read_to_string(&account_alias)
+            .expect("account alias")
+            .contains(SECOND)
+    );
+    assert_eq!(
+        fs::metadata(&later).expect("directory").mode() & 0o055,
+        0o055
+    );
+    assert!(!fx.root().join("laft/gens/3").exists());
 
     replace_record(&dir.join("config.json"), &original);
     let repaired = fx.laft(&["apply", "-y", "--no-gc"]).expect(0);
@@ -425,10 +516,11 @@ fn failed_legacy_migration_stays_private_until_a_repaired_apply() {
         repaired.stdout
     );
     assert_public_config(&dir);
+    assert_public_config(&later);
     assert_mode(&dir, 0o555);
     assert_eq!(
         fs::read(dir.join("accounts.json")).expect("private accounts"),
         accounts
     );
-    assert!(!fx.root().join("laft/gens/2").exists());
+    assert!(!fx.root().join("laft/gens/3").exists());
 }

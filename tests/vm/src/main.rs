@@ -551,6 +551,7 @@ fn third_boot(paths: &Paths, accel: Accel, disk: &Path, vars: &Path) -> Result<(
 /// it on the running system and checks, without a reboot, that the
 /// service runs and the hostname changed.
 fn apply_live(machine: &mut Machine) -> Result<()> {
+    seed_legacy_config(machine)?;
     shell(
         machine,
         "sed -i -e 's/\"laft-vm\"/\"laft-vm2\"/' -e '$d' /etc/laft/system.stav && \
@@ -608,6 +609,43 @@ fn apply_live(machine: &mut Machine) -> Result<()> {
     secret_records(machine)
 }
 
+/// Seeds a retained public password hash to exercise migration on live apply.
+fn seed_legacy_config(machine: &mut Machine) -> Result<()> {
+    let public = shell(machine, "cat /laft/gens/1/config.json")?;
+    let public = public.trim();
+    let legacy = public.replace("<secret>", "$6$laftvmtest$legacy-retained");
+    if legacy == public {
+        return Err(fail("the retained configuration has no secret marker"));
+    }
+    let old_hash = laft_core::Blake3Hash::of(public.as_bytes());
+    let new_hash = laft_core::Blake3Hash::of(legacy.as_bytes());
+    let script = format!(
+        "set -e; mount --make-rprivate /; mount -o remount,bind,rw,nosuid,nodev /laft; \
+         cd /laft/gens/1; chmod u+w .; \
+         printf '%s' \"$(sed 's/<secret>/$6$laftvmtest$legacy-retained/g' config.json)\" > .legacy-config; \
+         sed 's/{old_hash}/{new_hash}/g' gen.json > .legacy-gen; \
+         chmod 444 .legacy-config .legacy-gen; \
+         mv .legacy-config config.json; mv .legacy-gen gen.json; chmod 555 ."
+    );
+    let seeded = shell(
+        machine,
+        &format!(
+            "unshare -m /usr/bin/sh -c '{}'; echo legacy-seed-status=$?",
+            script.replace('\'', "'\\''")
+        ),
+    )?;
+    check("a legacy record is seeded", &seeded, "legacy-seed-status=0")?;
+    let readable = shell(
+        machine,
+        r#"su -s /usr/bin/sh nobody -c 'grep -Fq "\$6\$laftvmtest\$legacy-retained" /laft/gens/1/config.json'; echo legacy-readable-status=$?"#,
+    )?;
+    check(
+        "the retained hash is public before migration",
+        &readable,
+        "legacy-readable-status=0",
+    )
+}
+
 /// Checks public configuration and private account records with distinct uids.
 fn secret_records(machine: &mut Machine) -> Result<()> {
     let public = shell(
@@ -618,6 +656,15 @@ fn secret_records(machine: &mut Machine) -> Result<()> {
         "an unprivileged user reads redacted configurations but not account secrets",
         &public,
         "public-records-status=0",
+    )?;
+    let scan = shell(
+        machine,
+        r#"su -s /usr/bin/sh nobody -c 'test "$(id -u)" = 65534 || exit 1; matches=$(grep -rFl "\$6\$laftvmtest\$" /laft 2>/dev/null || :); test -z "$matches"'; echo "readable-secret-scan-status=$?""#,
+    )?;
+    check(
+        "no readable file anywhere under /laft contains the synthetic hash",
+        &scan,
+        "readable-secret-scan-status=0",
     )?;
     let private = shell(
         machine,
