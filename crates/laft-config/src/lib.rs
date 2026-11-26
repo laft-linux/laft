@@ -75,6 +75,7 @@
 //! | `C1301` | privileged file outside `/usr/bin` and `/usr/lib` |
 //! | `C1302` | privileged file that grants nothing |
 //! | `C1303` | invalid capability text |
+//! | `C1304` | configuration path not owned or writable only by root |
 
 #![forbid(unsafe_code)]
 
@@ -82,6 +83,7 @@ mod convert;
 mod host;
 mod loader;
 mod options;
+mod trust;
 mod validate;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -98,6 +100,26 @@ use serde::Deserialize;
 /// Diagnostics about a configuration, with the names and texts of the
 /// files they point at, ready for a front end to render.
 pub type Report = stav::Diagnostics;
+
+/// Per-run controls for loading a configuration.
+///
+/// Root processes enforce root ownership and safe write permissions by default.
+/// Non-root processes neither enforce nor warn about these permissions.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct LoadOptions {
+    /// Downgrade unsafe ownership or write permissions to `C1304` warnings.
+    /// Import confinement and the ban on reading `secrets/` still apply.
+    pub allow_unsafe_permissions: bool,
+}
+
+/// Repositories discovered with the lenient package-options prelude.
+#[derive(Debug)]
+pub struct Repositories {
+    /// The configured repositories, by name.
+    pub repos: BTreeMap<Name, Repo>,
+    /// Language, validation and permission warnings from discovery.
+    pub warnings: Report,
+}
 
 /// The evaluated, validated system configuration as plain values.
 #[derive(Debug, Clone)]
@@ -356,14 +378,19 @@ pub struct Repo {
 /// # Examples
 ///
 /// ```
+/// // Temporary directories need a permission override when this runs as root.
 /// let dir = laft_test::tempdir();
 /// std::fs::write(
 ///     dir.path().join("system.stav"),
 ///     "system {\n  hostname = \"forge\"\n  fs \"/\" { device = \"UUID=3f1c\", fstype = ext4 }\n  \
 ///      fs \"/boot\" { device = \"UUID=1A2B\", fstype = vfat }\n}\n",
 /// )?;
-/// let loaded = laft_config::load(dir.path(), &|_| Ok(()), &laft_config::IndexOptions::default())
-///     .expect("the configuration is valid");
+/// let loaded = laft_config::load_with_options(
+///     dir.path(),
+///     &|_| Ok(()),
+///     &laft_config::IndexOptions::default(),
+///     laft_config::LoadOptions { allow_unsafe_permissions: true },
+/// ).expect("the temporary configuration is valid with permission warnings allowed");
 /// assert_eq!(loaded.config.etc.hostname, "forge");
 /// assert!(loaded.config.services.services.contains_key("boot-complete"));
 /// # Ok::<(), std::io::Error>(())
@@ -373,12 +400,34 @@ pub fn load(
     packages: &dyn Fn(&PkgRef) -> Result<(), PkgError>,
     options: &IndexOptions,
 ) -> Result<Loaded, Report> {
+    load_with_options(root_dir, packages, options, LoadOptions::default())
+}
+
+/// Loads and validates a configuration with explicit per-run permission controls.
+///
+/// # Errors
+///
+/// Returns diagnostics for loading, language, permission or validation failures,
+/// together with any warnings. The override never disables import confinement.
+pub fn load_with_options(
+    root_dir: &Path,
+    packages: &dyn Fn(&PkgRef) -> Result<(), PkgError>,
+    options: &IndexOptions,
+    load_options: LoadOptions,
+) -> Result<Loaded, Report> {
     let (package_module, notes) = options::render(options);
     let Evaluation {
-        checked, evaluated, ..
-    } = evaluate_with(root_dir, &root_dir.join("system.stav"), &package_module)?;
+        checked,
+        evaluated,
+        warnings,
+    } = evaluate_with(
+        root_dir,
+        &root_dir.join("system.stav"),
+        &package_module,
+        load_options,
+    )?;
     let cx = convert::Cx::new(&checked, &evaluated);
-    let mut found = checked.warnings().iter().cloned().collect::<Vec<_>>();
+    let mut found = warnings.iter().cloned().collect::<Vec<_>>();
     found.extend(option_notes(&notes));
     let config = validate::validate(&cx, packages, &mut found);
     let report = evaluated.diagnostics(found);
@@ -440,31 +489,44 @@ fn system_json(evaluated: &stav::Evaluated) -> Vec<u8> {
 /// even when the configuration does not type check against the cached
 /// option declarations, for example right after a repository declared an
 /// option the cache has never seen. The rest of the configuration is
-/// converted best effort; only the repositories are meaningful.
+/// converted best effort; only the repositories are meaningful. Use
+/// [`repos_with_options`] to retain warnings as well as repositories.
 ///
 /// # Errors
 ///
 /// Returns a [`Report`] when the configuration does not load or evaluate,
 /// or when it breaks a rule about repositories.
 pub fn repos(root_dir: &Path) -> Result<BTreeMap<Name, Repo>, Report> {
+    Ok(repos_with_options(root_dir, LoadOptions::default())?.repos)
+}
+
+/// Discovers repositories with explicit per-run permission controls and warnings.
+///
+/// Like [`repos`], this accepts stale package option assignments. Permission
+/// checks still cover every source and path literal before evaluation.
+///
+/// # Errors
+///
+/// Returns diagnostics when loading, evaluation, permissions or repository
+/// validation fail. Any warnings are retained alongside the errors.
+pub fn repos_with_options(root_dir: &Path, options: LoadOptions) -> Result<Repositories, Report> {
     let host = host::host_lenient(root_dir);
-    let root = stav::RootSpec {
-        root_struct: "Root".to_owned(),
-        entries: vec![root_dir.join("system.stav")],
-        import_roots: vec![stav::ImportRoot::new(root_dir)],
-    };
-    let checked = stav::check(&host, &root)?;
-    let evaluated = checked.eval(&stav::Limits::default()).map_err(|errors| {
-        checked.diagnostics(errors.iter().chain(checked.warnings().iter()).cloned())
-    })?;
+    let Evaluation {
+        checked,
+        evaluated,
+        warnings,
+    } = evaluate_host(root_dir, &root_dir.join("system.stav"), host, options)?;
     let cx = convert::Cx::new(&checked, &evaluated);
-    let mut found = Vec::new();
+    let mut found = warnings.iter().cloned().collect::<Vec<_>>();
     let repos = convert::repos(&cx, &mut found);
     let report = evaluated.diagnostics(found);
     if report.has_errors() {
         Err(report)
     } else {
-        Ok(repos)
+        Ok(Repositories {
+            repos,
+            warnings: report,
+        })
     }
 }
 
@@ -497,10 +559,11 @@ pub fn schema(options: &IndexOptions) -> Result<stav::SchemaIndex, Report> {
 
 /// Type checks and evaluates the file `entry` of the configuration
 /// directory `root_dir`, with the prelude, the base part and the std
-/// catalog, as [`load`] does, but resolves no package and applies none of
-/// the rules of the crate documentation. The package options of `options`
-/// are part of the prelude. Files can be imported or included only from
-/// inside `root_dir`.
+/// catalog, as [`load`] does, but resolves no package and applies no
+/// system-value validation rules. The package options of `options` are part
+/// of the prelude. Files can be imported or included only from inside
+/// `root_dir`. Root processes enforce safe ownership and write permissions
+/// for sources, path literals, symlinks and their ancestors before evaluation.
 ///
 /// # Errors
 ///
@@ -510,11 +573,16 @@ pub fn schema(options: &IndexOptions) -> Result<stav::SchemaIndex, Report> {
 /// # Examples
 ///
 /// ```
+/// // Temporary directories need a permission override when this runs as root.
 /// let dir = laft_test::tempdir();
 /// std::fs::write(dir.path().join("part.stav"), "system { hostname = \"forge\" }\n")?;
 /// let options = laft_config::IndexOptions::default();
-/// let evaluation = laft_config::evaluate(dir.path(), &dir.path().join("part.stav"), &options)
-///     .expect("the file evaluates");
+/// let evaluation = laft_config::evaluate_with_options(
+///     dir.path(),
+///     &dir.path().join("part.stav"),
+///     &options,
+///     laft_config::LoadOptions { allow_unsafe_permissions: true },
+/// ).expect("the temporary file evaluates with permission warnings allowed");
 /// let hostname: String = evaluation
 ///     .evaluated
 ///     .get(&stav::AttrPath::new(["system", "hostname"]))
@@ -527,10 +595,34 @@ pub fn evaluate(
     entry: &Path,
     options: &IndexOptions,
 ) -> Result<Evaluation, Report> {
+    evaluate_with_options(root_dir, entry, options, LoadOptions::default())
+}
+
+/// Checks and evaluates a file with explicit per-run permission controls.
+///
+/// Unlike [`load_with_options`], this does not validate the system value or
+/// resolve packages. Every source and path literal receives the same checks.
+///
+/// # Errors
+///
+/// Returns diagnostics when loading, type checking, permissions or evaluation
+/// fail, together with any warnings.
+pub fn evaluate_with_options(
+    root_dir: &Path,
+    entry: &Path,
+    options: &IndexOptions,
+    load_options: LoadOptions,
+) -> Result<Evaluation, Report> {
     let (module, notes) = options::render(options);
-    let mut evaluation = evaluate_with(root_dir, entry, &module)?;
+    let mut evaluation = evaluate_with(root_dir, entry, &module, load_options)?;
     if !notes.is_empty() {
-        evaluation.warnings = evaluation.warnings.with_items(option_notes(&notes));
+        evaluation.warnings = evaluation.warnings.with_items(
+            evaluation
+                .warnings
+                .iter()
+                .cloned()
+                .chain(option_notes(&notes)),
+        );
     }
     Ok(evaluation)
 }
@@ -540,21 +632,108 @@ fn evaluate_with(
     root_dir: &Path,
     entry: &Path,
     package_module: &str,
+    options: LoadOptions,
 ) -> Result<Evaluation, Report> {
-    let host = host::host(root_dir, package_module);
+    evaluate_host(
+        root_dir,
+        entry,
+        host::host(root_dir, package_module),
+        options,
+    )
+}
+
+fn evaluate_host(
+    root_dir: &Path,
+    entry: &Path,
+    mut host: stav::Host,
+    options: LoadOptions,
+) -> Result<Evaluation, Report> {
+    let loader = loader::DiskLoader::with_options(root_dir, options);
+    host.loader = Box::new(loader.clone());
     let root = stav::RootSpec {
         root_struct: "Root".to_owned(),
         entries: vec![entry.to_path_buf()],
         import_roots: vec![stav::ImportRoot::new(root_dir)],
     };
-    let checked = stav::check(&host, &root)?;
-    let evaluated = checked.eval(&stav::Limits::default()).map_err(|errors| {
-        checked.diagnostics(errors.iter().chain(checked.warnings().iter()).cloned())
-    })?;
-    let warnings = checked.warnings().clone();
+    let checked = stav::check(&host, &root).map_err(|report| loader.trust.report(report))?;
+    let literals = path_literals(root_dir, &checked, &loader);
+    let report = loader
+        .trust
+        .report(checked.diagnostics(checked.warnings().iter().cloned().chain(literals)));
+    if report.has_errors() {
+        return Err(report);
+    }
+    let evaluated = checked
+        .eval(&stav::Limits::default())
+        .map_err(|errors| checked.diagnostics(errors.iter().chain(report.iter()).cloned()))?;
+    let warnings = report;
     Ok(Evaluation {
         checked,
         evaluated,
         warnings,
     })
+}
+
+/// Checks path expressions in every source, including unused declarations.
+fn path_literals(
+    root_dir: &Path,
+    checked: &stav::Checked,
+    loader: &loader::DiskLoader,
+) -> Vec<stav::FileDiagnostic> {
+    let mut found = Vec::new();
+    for (file, name) in checked.files() {
+        let Ok(relative) = Path::new(name).strip_prefix(root_dir) else {
+            continue;
+        };
+        let Some(text) = checked.source(file) else {
+            continue;
+        };
+        let parsed = stav::parse(text);
+        let mut nodes = vec![parsed.tree.root()];
+        while let Some(node) = nodes.pop() {
+            nodes.extend(node.children());
+            let Some(literal) = stav::ast::Literal::cast(node) else {
+                continue;
+            };
+            if literal.kind() != Some(stav::ast::LiteralKind::Path) {
+                continue;
+            }
+            let Some(token) = literal.token() else {
+                continue;
+            };
+            let relative = relative
+                .parent()
+                .unwrap_or(Path::new(""))
+                .join(token.text());
+            let path = stav::RelPath::new(&relative).map_or_else(
+                || root_dir.to_path_buf(),
+                |rel| root_dir.join(rel.to_path()),
+            );
+            let error = match loader.confined(&path) {
+                Err(error) => Some(error),
+                Ok(_) => loader
+                    .trust
+                    .check(&path, Some((file, token.span())))
+                    .err()
+                    .map(|error| stav::LoadError::Other(error.to_string())),
+            };
+            if let Some(error) = error {
+                let (code, message) = match error {
+                    stav::LoadError::OutsideRoot => (
+                        "E0702",
+                        format!("the path `{}` leaves its import root", token.text()),
+                    ),
+                    other => (
+                        "E0701",
+                        format!("cannot check {}: {other:?}", path.display()),
+                    ),
+                };
+                found.push(stav::FileDiagnostic {
+                    file: Some(file),
+                    diagnostic: stav::Diagnostic::error(code, token.span(), message),
+                });
+            }
+        }
+    }
+    found
 }

@@ -46,6 +46,9 @@ pub(crate) fn emit_source(ui: &Ui, name: &str, text: &str, diagnostics: &[Diagno
 fn emit_one(ui: &Ui, sources: &Sources<'_>, file: Option<usize>, diagnostic: &Diagnostic) {
     let file = file.filter(|file| sources.0.contains_key(file));
     match ui.message_format {
+        MessageFormat::Human if diagnostic.code == "C1304" => {
+            let _ = write_permission(&mut io::stderr().lock(), diagnostic);
+        }
         MessageFormat::Human => {
             let color = if ui.colored_err() {
                 ColorChoice::Always
@@ -66,6 +69,18 @@ fn emit_one(ui: &Ui, sources: &Sources<'_>, file: Option<usize>, diagnostic: &Di
             let _ = writeln!(io::stderr().lock(), "{line}");
         }
     }
+}
+
+fn write_permission(out: &mut impl Write, diagnostic: &Diagnostic) -> io::Result<()> {
+    let severity = match diagnostic.severity {
+        Severity::Error => "error",
+        Severity::Warning => "warning",
+    };
+    writeln!(out, "{severity}: {}", diagnostic.message)?;
+    if let Some(help) = &diagnostic.help {
+        writeln!(out, "{:width$}{help}", "", width = severity.len() + 2)?;
+    }
+    Ok(())
 }
 
 /// The files diagnostics point into, by the index of their [`FileId`].
@@ -192,3 +207,7 @@ fn json_line(sources: &Sources<'_>, file: Option<usize>, diagnostic: &Diagnostic
     })
     .to_string()
 }
+
+#[cfg(test)]
+#[path = "report_tests.rs"]
+mod tests;

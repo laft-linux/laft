@@ -110,6 +110,21 @@ impl Failure {
         failure
     }
 
+    /// Whether only configuration permission errors caused this failure.
+    /// Their human diagnostics already contain the complete error and fix.
+    pub(crate) fn permission_denial(&self) -> bool {
+        let Some(report) = &self.report else {
+            return false;
+        };
+        let mut errors = report
+            .iter()
+            .filter(|item| item.diagnostic.severity == stav::Severity::Error);
+        errors
+            .next()
+            .is_some_and(|item| item.diagnostic.code == "C1304")
+            && errors.all(|item| item.diagnostic.code == "C1304")
+    }
+
     /// The failure of a command that writes, run without the right to.
     pub(crate) fn needs_root(command: &str) -> Self {
         Self::general(format!(

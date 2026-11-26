@@ -249,10 +249,46 @@ pub(crate) fn linux(version: &str, release: &str) -> Pkg {
         .trigger("depmod")
 }
 
+/// Why root cannot run fixture commands as an unprivileged namespace user.
+pub(crate) fn runner_unavailable() -> Option<String> {
+    if !rustix::process::geteuid().is_root() {
+        return None;
+    }
+    static REASON: OnceLock<Option<String>> = OnceLock::new();
+    REASON
+        .get_or_init(|| {
+            let status = Command::new("unshare")
+                .args(["--user", "--map-user=1000", "--map-group=1000", "true"])
+                .stderr(Stdio::null())
+                .status();
+            match status {
+                Ok(status) if status.success() => None,
+                _ => Some(
+                    "user namespaces cannot map fixture commands to an unprivileged user".into(),
+                ),
+            }
+        })
+        .clone()
+}
+
+/// Returns from a test when its fixture commands cannot run safely.
+#[macro_export]
+macro_rules! require_fixture_runner {
+    () => {
+        if let Some(reason) = support::runner_unavailable() {
+            eprintln!("skipping: {reason}");
+            return;
+        }
+    };
+}
+
 /// Why this environment cannot run the tests that assemble generations,
 /// or `None` when it can. Assembly runs the `depmod` trigger, a shell
 /// script, in a sandbox that needs user namespaces.
 pub(crate) fn unavailable() -> Option<String> {
+    if let Some(reason) = runner_unavailable() {
+        return Some(reason);
+    }
     static REASON: OnceLock<Option<String>> = OnceLock::new();
     REASON
         .get_or_init(|| {
@@ -549,10 +585,41 @@ impl Run {
     }
 }
 
-/// Runs `laft <args>` without a terminal and without color.
+/// Whether the command supports the deliberate temporary-root trust exception.
+fn accepts_permissions_override(args: &[&str]) -> bool {
+    let mut args = args.iter().copied();
+    while let Some(arg) = args.next() {
+        match arg {
+            "--config" | "--root" | "--color" | "--message-format" => {
+                args.next();
+            }
+            arg if arg.starts_with('-') => {}
+            command => return matches!(command, "apply" | "plan" | "check" | "upgrade"),
+        }
+    }
+    false
+}
+
+/// Runs fixture commands without a terminal or color, explicitly allowing
+/// temporary-root permissions where supported. Commands without an override
+/// use an unprivileged namespace identity when the test runs as root, keeping
+/// them strict without rejecting the fixture's temporary directory. Trust tests
+/// use their own runner.
 pub(crate) fn run(args: &[&str]) -> Run {
-    let output: Output = Command::new(env!("CARGO_BIN_EXE_laft"))
-        .args(args)
+    let mut command = if rustix::process::geteuid().is_root() && !accepts_permissions_override(args)
+    {
+        let mut command = Command::new("unshare");
+        command.args(["--user", "--map-user=1000", "--map-group=1000", "--"]);
+        command.arg(env!("CARGO_BIN_EXE_laft"));
+        command
+    } else {
+        Command::new(env!("CARGO_BIN_EXE_laft"))
+    };
+    command.args(args);
+    if accepts_permissions_override(args) && !args.contains(&"--allow-unsafe-permissions") {
+        command.arg("--allow-unsafe-permissions");
+    }
+    let output: Output = command
         .env("NO_COLOR", "1")
         .env("LANG", "C.UTF-8")
         .env_remove("LAFT_CONFIG")

@@ -350,7 +350,7 @@ impl Ui {
             );
             return;
         }
-        if failure.report.is_some() && failure.message.is_empty() {
+        if failure.permission_denial() || (failure.report.is_some() && failure.message.is_empty()) {
             return;
         }
         let head = match &failure.code {

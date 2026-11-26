@@ -33,3 +33,16 @@ fn missing_immutable_root_explains_why_and_how_to_declare_it() {
     assert!(text.contains("mutable"), "{text}");
     assert!(text.contains("user root"), "{text}");
 }
+
+#[test]
+fn configuration_trust_explains_ownership_ancestors_and_the_temporary_override() {
+    let text = explain("C1304").expect("configuration trust is explained");
+    assert!(text.contains("owned by root"), "{text}");
+    assert!(text.contains("ancestor directories"), "{text}");
+    assert!(text.contains("symlink targets"), "{text}");
+    assert!(text.contains("--allow-unsafe-permissions"), "{text}");
+    assert!(
+        text.contains("configuration files must be writable only by root (chmod g-w, o-w)"),
+        "{text}"
+    );
+}

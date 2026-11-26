@@ -117,7 +117,7 @@ fn print_raw(text: &str) {
 
 /// The directory and entry file of `file`, absolute.
 fn split(file: &Path) -> Result<(PathBuf, PathBuf), Failure> {
-    let file = fs::canonicalize(file)
+    let file = std::path::absolute(file)
         .map_err(|e| Failure::new(exit::CONFIG, format!("{}: {e}", file.display())))?;
     let dir = file.parent().unwrap_or(Path::new("/")).to_path_buf();
     Ok((dir, file))
@@ -127,9 +127,14 @@ fn split(file: &Path) -> Result<(PathBuf, PathBuf), Failure> {
 pub(crate) fn check(env: &Env, file: Option<&Path>, refresh: bool) -> Result<u8, Failure> {
     if let Some(file) = file {
         let (dir, file) = split(file)?;
-        let evaluation =
-            laft_config::evaluate(&dir, &file, &env.cached_options()).map_err(Failure::config)?;
-        if !evaluation.warnings.is_empty() && !env.ui.json {
+        let evaluation = laft_config::evaluate_with_options(
+            &dir,
+            &file,
+            &env.cached_options(),
+            env.load_options,
+        )
+        .map_err(Failure::config)?;
+        if !evaluation.warnings.is_empty() {
             crate::report::emit(&env.ui, &evaluation.warnings);
         }
         report_valid(env, &file.display().to_string());
@@ -191,7 +196,9 @@ pub(crate) fn eval(
         None => (env.config_dir(), env.config.clone()),
     };
     let evaluation =
-        laft_config::evaluate(&dir, &entry, &env.cached_options()).map_err(Failure::config)?;
+        laft_config::evaluate_with_options(&dir, &entry, &env.cached_options(), env.load_options)
+            .map_err(Failure::config)?;
+    crate::report::emit(&env.ui, &evaluation.warnings);
     let mut keys = vec!["system".to_owned()];
     if let Some(attr) = attr.filter(|a| !a.is_empty()) {
         let path: AttrPath = attr

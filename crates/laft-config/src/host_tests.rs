@@ -23,7 +23,14 @@ fn base_services() -> String {
         entries: vec![entry],
         import_roots: vec![stav::ImportRoot::new(dir.path())],
     };
-    let evaluated = stav::check(&host(dir.path(), &empty_module()), &root)
+    let mut host = host(dir.path(), &empty_module());
+    host.loader = Box::new(DiskLoader::with_options(
+        dir.path(),
+        crate::LoadOptions {
+            allow_unsafe_permissions: true,
+        },
+    ));
+    let evaluated = stav::check(&host, &root)
         .and_then(|checked| checked.eval(&stav::Limits::default()))
         .unwrap_or_else(|e| panic!("the base part evaluates:\n{e}"));
     let services = evaluated

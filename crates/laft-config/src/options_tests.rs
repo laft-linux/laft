@@ -218,8 +218,15 @@ fn values_collect_fixed_preferred_and_profile_contributions() {
             .into_iter()
             .collect(),
     );
-    let evaluation = crate::evaluate(dir.path(), &dir.path().join("part.stav"), &options)
-        .expect("the file evaluates");
+    let evaluation = crate::evaluate_with_options(
+        dir.path(),
+        &dir.path().join("part.stav"),
+        &options,
+        crate::LoadOptions {
+            allow_unsafe_permissions: true,
+        },
+    )
+    .expect("the file evaluates");
     let values = options::values(
         &evaluation.checked,
         &evaluation.evaluated,
@@ -260,8 +267,15 @@ fn values_prefer_nothing_a_fixed_value_already_holds() {
             .into_iter()
             .collect(),
     );
-    let evaluation = crate::evaluate(dir.path(), &dir.path().join("part.stav"), &options)
-        .expect("the file evaluates");
+    let evaluation = crate::evaluate_with_options(
+        dir.path(),
+        &dir.path().join("part.stav"),
+        &options,
+        crate::LoadOptions {
+            allow_unsafe_permissions: true,
+        },
+    )
+    .expect("the file evaluates");
     let values = options::values(
         &evaluation.checked,
         &evaluation.evaluated,

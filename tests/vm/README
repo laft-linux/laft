@@ -33,7 +33,11 @@ generation, and powers off with runit-init 0. A second boot checks that
 the first one was recorded as good. A third boot, from a copy of the
 disk, adds a service and changes the host name in the configuration,
 runs laft apply, and checks without a reboot that the service runs and
-the host name changed. The machine has no HPET, because with
+the host name changed. Before applying, it makes the imported
+/etc/laft/hardware.stav writable by wheel and checks that apply refuses it with
+status 11, names the file and group, and prints the chmod hint. The same apply
+with --allow-unsafe-permissions must succeed with a warning. The test restores
+the safe permissions afterwards. The machine has no HPET, because with
 UEFI firmware it would leave the CMOS clock without interrupts, which
 hwclock waits for.
 

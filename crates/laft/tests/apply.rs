@@ -170,7 +170,9 @@ fn json_output_is_a_document_or_a_stream_of_events() {
     assert_eq!(events.last().expect("an error")["exit"], 2);
     assert!(!fx.root().join("laft/gens/1").exists());
 
-    let run = fx.laft(&["apply", "--json", "-y"]).expect(0);
+    let run = fx
+        .laft(&["apply", "--json", "-y", "--message-format", "json"])
+        .expect(0);
     let events = run.events();
     assert_eq!(events[0]["event"], "start");
     assert_eq!(events[0]["laft_json"], 1);
@@ -179,11 +181,12 @@ fn json_output_is_a_document_or_a_stream_of_events() {
     assert_eq!(result["event"], "result");
     assert_eq!(result["generation"], 1);
     assert_eq!(result["default"], true);
-    assert!(
-        run.stderr.is_empty(),
-        "JSON mode prints no progress: {}",
-        run.stderr
-    );
+    for line in run.stderr.lines() {
+        let diagnostic: serde_json::Value =
+            serde_json::from_str(line).expect("JSON mode prints diagnostics, not progress");
+        assert_eq!(diagnostic["code"], "C1304", "{line}");
+        assert_eq!(diagnostic["severity"], "warning", "{line}");
+    }
 
     for args in [
         &["gens", "list", "--json"][..],

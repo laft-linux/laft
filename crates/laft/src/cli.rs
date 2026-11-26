@@ -84,12 +84,22 @@ pub(crate) enum Command {
     /// Show what `laft apply` would change, without changing anything.
     Plan(PlanArgs),
     /// Build a generation from the configuration and activate it.
-    Apply(ApplyArgs),
+    Apply {
+        /// Apply options.
+        #[command(flatten)]
+        apply: ApplyArgs,
+        /// Warn instead of rejecting unsafe configuration permissions for this run.
+        #[arg(long)]
+        allow_unsafe_permissions: bool,
+    },
     /// Apply with newer versions of the named packages, or of every
     /// package.
     Upgrade {
         /// Packages to upgrade. Every package when none is named.
         names: Vec<String>,
+        /// Warn instead of rejecting unsafe configuration permissions for this run.
+        #[arg(long)]
+        allow_unsafe_permissions: bool,
         /// Apply options.
         #[command(flatten)]
         apply: ApplyArgs,
@@ -221,6 +231,9 @@ pub(crate) enum Command {
     Check {
         /// A file to check on its own, without resolving packages.
         file: Option<PathBuf>,
+        /// Warn instead of rejecting unsafe configuration permissions for this run.
+        #[arg(long)]
+        allow_unsafe_permissions: bool,
         /// Sync indexes even if they are fresh.
         #[arg(long)]
         refresh: bool,
@@ -268,6 +281,9 @@ pub(crate) enum Command {
 /// Options of `laft plan`.
 #[derive(Debug, Args, Clone, Default)]
 pub(crate) struct PlanArgs {
+    /// Warn instead of rejecting unsafe configuration permissions for this run.
+    #[arg(long)]
+    pub(crate) allow_unsafe_permissions: bool,
     /// Ignore the installed versions and take the newest ones.
     #[arg(long)]
     pub(crate) upgrade: bool,
@@ -671,3 +687,7 @@ pub(crate) enum InternalCommand {
         args: Vec<String>,
     },
 }
+
+#[cfg(test)]
+#[path = "cli_tests.rs"]
+mod tests;

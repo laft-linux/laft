@@ -218,6 +218,7 @@ pub(crate) fn apply(env: &Env, request: &Request) -> Result<u8, Failure> {
         return plan_selected(
             env,
             &PlanArgs {
+                allow_unsafe_permissions: env.load_options.allow_unsafe_permissions,
                 upgrade: args.upgrade,
                 refresh: args.refresh,
                 exit_code: false,

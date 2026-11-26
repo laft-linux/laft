@@ -88,7 +88,7 @@ pub(crate) struct Response {
 /// when `env` is a running system whose `/laft` is read-only.
 pub(crate) fn needed(env: &Env, command: &Command) -> bool {
     let writes = match command {
-        Command::Plan(_) | Command::Apply(_) | Command::Upgrade { .. } => true,
+        Command::Plan(_) | Command::Apply { .. } | Command::Upgrade { .. } => true,
         Command::Switch { .. } | Command::Rollback { .. } | Command::Activate { .. } => true,
         Command::Gc(_) | Command::Install { .. } => true,
         Command::Gens(GensCommand::Rm { .. }) => true,

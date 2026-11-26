@@ -61,3 +61,17 @@ fn stav_files_skip_secrets() {
         .collect();
     assert_eq!(names, ["parts/net.stav", "system.stav"]);
 }
+
+#[test]
+fn a_standalone_entry_preserves_its_symlink_path() {
+    let dir = laft_test::tempdir();
+    let real = dir.path().join("real");
+    let link = dir.path().join("linked");
+    fs::create_dir(&real).expect("writable");
+    fs::write(real.join("module.stav"), "system {}\n").expect("writable");
+    std::os::unix::fs::symlink(&real, &link).expect("can link");
+    let file = link.join("module.stav");
+    let (split_dir, split_file) = split(&file).expect("an absolute path");
+    assert_eq!(split_dir, link);
+    assert_eq!(split_file, file);
+}

@@ -53,6 +53,7 @@ fn repositories(core_enabled: bool) -> TempDir {
 
 #[test]
 fn explicit_disabled_repository_is_an_error_without_state_changes() {
+    require_fixture_runner!();
     let dir = repositories(true);
     let root = dir.path().join("root");
     let output = run(&["--root", s(&root), "--offline", "repo", "sync", "dormant"]).expect(2);
@@ -66,6 +67,7 @@ fn explicit_disabled_repository_is_an_error_without_state_changes() {
 
 #[test]
 fn invalid_repository_selections_do_not_partially_sync() {
+    require_fixture_runner!();
     for names in [
         ["core", "dormant"],
         ["dormant", "core"],
@@ -85,6 +87,7 @@ fn invalid_repository_selections_do_not_partially_sync() {
 
 #[test]
 fn sync_defaults_to_enabled_repositories_and_accepts_explicit_enabled_names() {
+    require_fixture_runner!();
     for names in [vec![], vec!["core"]] {
         let dir = repositories(true);
         let root = dir.path().join("root");
@@ -102,6 +105,7 @@ fn sync_defaults_to_enabled_repositories_and_accepts_explicit_enabled_names() {
 
 #[test]
 fn unqualified_sync_with_no_enabled_repositories_is_a_noop() {
+    require_fixture_runner!();
     let dir = repositories(false);
     let root = dir.path().join("root");
     let events = run(&["--root", s(&root), "--offline", "--json", "repo", "sync"])
@@ -116,6 +120,7 @@ fn unqualified_sync_with_no_enabled_repositories_is_a_noop() {
 
 #[test]
 fn disabled_repository_json_sync_reports_error_instead_of_success() {
+    require_fixture_runner!();
     let dir = repositories(true);
     let root = dir.path().join("root");
     let events = run(&[
@@ -145,6 +150,7 @@ fn disabled_repository_json_sync_reports_error_instead_of_success() {
 
 #[test]
 fn the_key_command_prints_the_public_key_of_the_local_repository() {
+    require_fixture_runner!();
     let dir = laft_test::tempdir();
     let root = dir.path().join("root");
     fs::create_dir_all(root.join("etc/laft")).expect("configuration directory");

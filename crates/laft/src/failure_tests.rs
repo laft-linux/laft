@@ -48,3 +48,47 @@ fn a_busy_lock_and_path_conflicts_keep_their_meaning() {
     assert_eq!(failure.exit, exit::CONFLICT);
     assert!(failure.context.iter().any(|c| c.contains("usr/bin/vi")));
 }
+
+#[test]
+fn only_permission_errors_suppress_the_human_configuration_summary() {
+    for (items, expected) in [
+        (
+            vec![
+                stav::Diagnostic::error("C1304", stav::Span { start: 0, end: 0 }, "unsafe file"),
+                stav::Diagnostic::warning("W0302", stav::Span { start: 0, end: 0 }, "unused let"),
+            ],
+            true,
+        ),
+        (
+            vec![
+                stav::Diagnostic::error("C1304", stav::Span { start: 0, end: 0 }, "unsafe file"),
+                stav::Diagnostic::error(
+                    "E0603",
+                    stav::Span { start: 0, end: 0 },
+                    "division by zero",
+                ),
+            ],
+            false,
+        ),
+        (
+            vec![stav::Diagnostic::warning(
+                "C1304",
+                stav::Span { start: 0, end: 0 },
+                "unsafe file",
+            )],
+            false,
+        ),
+    ] {
+        let report =
+            laft_config::Report::default().with_items(items.into_iter().map(|diagnostic| {
+                stav::FileDiagnostic {
+                    file: None,
+                    diagnostic,
+                }
+            }));
+        let failure = Failure::config(report);
+        assert_eq!(failure.permission_denial(), expected);
+        assert!(failure.message.starts_with("the configuration has "));
+    }
+    assert!(!Failure::general("another failure").permission_denial());
+}

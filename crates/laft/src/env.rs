@@ -7,7 +7,7 @@ use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use laft_config::{IndexOptions, Loaded, PkgError, Repo, SystemConfig};
+use laft_config::{IndexOptions, LoadOptions, Loaded, PkgError, Repo, SystemConfig};
 use laft_core::{Blake3Hash, Name, PkgRef, Timestamp};
 use laft_fetch::{Config as FetchConfig, Fetcher, Mirrors, Source, SyncRequest};
 use laft_index::{AcceptedIndex, Index, IndexRecord, IndexState, MAX_INDEX_SIZE};
@@ -32,10 +32,14 @@ pub(crate) struct Env {
     pub(crate) ui: Ui,
     /// The root of the system the command works on.
     pub(crate) root: Root,
+    /// The supplied root prefix, before resolving symlinks, for recorded paths.
+    pub(crate) lexical_root: PathBuf,
     /// Whether `--root` was given, so that nothing is activated live.
     pub(crate) offline_root: bool,
     /// The configuration entry file.
     pub(crate) config: PathBuf,
+    /// The configuration trust policy for this invocation.
+    pub(crate) load_options: LoadOptions,
     /// Whether the network must not be used.
     pub(crate) offline: bool,
     /// Whether a busy lock fails instead of being waited for.
@@ -119,7 +123,6 @@ impl Env {
     pub(crate) fn new(global: &Global) -> Self {
         let ui = Ui::new(global);
         let root_dir = global.root.clone().unwrap_or_else(|| PathBuf::from("/"));
-        let root_dir = fs::canonicalize(&root_dir).unwrap_or(root_dir);
         let config = global
             .config
             .clone()
@@ -129,11 +132,16 @@ impl Env {
                     .map(PathBuf::from)
             })
             .unwrap_or_else(|| root_dir.join("etc/laft/system.stav"));
+        let config = std::path::absolute(&config).unwrap_or(config);
+        let lexical_root = std::path::absolute(&root_dir).unwrap_or_else(|_| root_dir.clone());
+        let root_dir = fs::canonicalize(&root_dir).unwrap_or(root_dir);
         Self {
             ui,
             root: Root::new(root_dir),
+            lexical_root,
             offline_root: global.root.is_some(),
             config,
+            load_options: LoadOptions::default(),
             offline: global.offline,
             no_wait: global.no_wait,
         }
@@ -199,7 +207,7 @@ impl Env {
     /// The directory holding the configuration.
     pub(crate) fn config_dir(&self) -> PathBuf {
         let dir = self.config.parent().unwrap_or(Path::new("/"));
-        fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf())
+        dir.to_path_buf()
     }
 
     /// The EFI system partition below the root: `boot.esp` of `config`
@@ -247,13 +255,18 @@ impl Env {
         options: &IndexOptions,
         packages: &dyn Fn(&PkgRef) -> Result<(), PkgError>,
     ) -> Result<Loaded, Failure> {
-        let mut loaded =
-            laft_config::load(&self.config_dir(), packages, options).map_err(Failure::config)?;
-        if !loaded.warnings.is_empty() && !self.ui.json {
+        let mut loaded = laft_config::load_with_options(
+            &self.config_dir(),
+            packages,
+            options,
+            self.load_options,
+        )
+        .map_err(Failure::config)?;
+        if !loaded.warnings.is_empty() {
             crate::report::emit(&self.ui, &loaded.warnings);
         }
         let root = fs::canonicalize(self.root.path()).unwrap_or_else(|_| self.root.path().into());
-        as_seen_from(&root, &mut loaded);
+        as_seen_from(&root, &self.lexical_root, &mut loaded);
         Ok(loaded)
     }
 
@@ -290,11 +303,29 @@ impl Env {
                 (loaded, indexes)
             }
             Err(first) => {
-                let repos = match laft_config::repos(&self.config_dir()) {
-                    Ok(repos) => repos,
-                    Err(_) => return Err(first),
-                };
-                let indexes = self.indexes(&repos, mode, lock)?;
+                if first.report.as_ref().is_some_and(|report| {
+                    report.iter().any(|item| {
+                        item.diagnostic.code == "C1304"
+                            && item.diagnostic.severity == stav::Severity::Error
+                    })
+                }) {
+                    return Err(first);
+                }
+                let repositories =
+                    match laft_config::repos_with_options(&self.config_dir(), self.load_options) {
+                        Ok(repositories) => repositories,
+                        Err(report)
+                            if report.iter().any(|item| {
+                                item.diagnostic.code == "C1304"
+                                    && item.diagnostic.severity == stav::Severity::Error
+                            }) =>
+                        {
+                            return Err(Failure::config(report));
+                        }
+                        Err(_) => return Err(first),
+                    };
+                crate::report::emit(&self.ui, &repositories.warnings);
+                let indexes = self.indexes(&repositories.repos, mode, lock)?;
                 let options = options_of(&indexes);
                 let loaded = self
                     .load_with(&options, &|pkg| known(&indexes, pkg))
@@ -630,9 +661,9 @@ fn similar(a: &str, b: &str) -> bool {
 /// package requests, as the system mounted at `root` sees them, so that a
 /// generation built below `--root /mnt` records `/etc/laft/system.stav`
 /// rather than `/mnt/etc/laft/system.stav`.
-fn as_seen_from(root: &Path, loaded: &mut Loaded) {
+fn as_seen_from(root: &Path, lexical_root: &Path, loaded: &mut Loaded) {
     let inside = |text: &mut String| {
-        if let Some(rest) = seen_from(root, text) {
+        if let Some(rest) = seen_from(lexical_root, text).or_else(|| seen_from(root, text)) {
             *text = rest;
         }
     };

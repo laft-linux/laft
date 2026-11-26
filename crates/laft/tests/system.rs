@@ -167,6 +167,7 @@ fn services_are_described_from_the_active_generation() {
 
 #[test]
 fn the_installer_generates_a_configuration_and_checks_its_target() {
+    require_fixture_runner!();
     let dir = laft_test::tempdir();
     let target = dir.path().join("target");
     fs::create_dir_all(target.join("boot")).expect("writable");
@@ -197,6 +198,7 @@ fn the_installer_generates_a_configuration_and_checks_its_target() {
 
 #[test]
 fn hardware_completions_and_rescue_need_nothing_but_the_command_line() {
+    require_fixture_runner!();
     let hardware = run(&["hardware"]).expect(0);
     assert!(hardware.stdout.contains("boot {"), "{}", hardware.stdout);
     let probe = run(&["hardware", "--json"]).expect(0).json();

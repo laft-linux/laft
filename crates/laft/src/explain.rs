@@ -279,6 +279,11 @@ const TEXTS: &[(&str, &str, &str)] = &[
         "Write it like `cap_net_raw=ep`.",
     ),
     (
+        "C1304",
+        "When Laft runs as root, configuration files, path-literal files, symlinks and their ancestor directories must be owned by root. Files and directories must not be writable by others or by a group whose gid is not zero. Checks cover both the supplied path and resolved symlink targets, including ancestors outside the configuration directory. A sticky directory such as /tmp is not exempt. apply, plan, check and upgrade can explicitly downgrade these failures to warnings with --allow-unsafe-permissions for one invocation.",
+        "configuration files must be writable only by root (chmod g-w, o-w)",
+    ),
+    (
         "S001",
         "No candidate matches a request.",
         "Check the name, version prefix and variant with `laft search`, or sync the indexes.",

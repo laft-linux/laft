@@ -38,6 +38,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "config_acl"
+path = "fuzz_targets/config_acl.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "unpack"
 path = "fuzz_targets/unpack.rs"
 test = false
@@ -52,6 +59,7 @@ laft-index = { version = "0.1.0", path = "../crates/laft-index" }
 laft-pkg = { version = "0.1.0", path = "../crates/laft-pkg" }
 libfuzzer-sys = "0.4.13"
 minisign = { version = "0.10.0", default-features = false }
+rustix = { version = "1.1.6", default-features = false, features = ["std", "fs"] }
 serde = { version = "1.0.229", default-features = false, features = ["std", "derive"] }
 serde_json = { version = "1.0.154", default-features = false, features = ["std"] }
 tempfile = "3.27.0"

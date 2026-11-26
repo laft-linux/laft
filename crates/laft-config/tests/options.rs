@@ -340,8 +340,10 @@ fn the_repositories_are_readable_when_the_options_do_not_type_check() {
         "package.mesa.vulkan = amd\n",
     );
     let dir = config_dir(&[("system.stav", &format!("system {{\n{DISKS}\n{body}\n}}\n"))]);
-    assert!(laft_config::load(dir.path(), &|_| Ok(()), &support::no_options()).is_err());
-    let repos = laft_config::repos(dir.path()).expect("the repositories are read");
+    assert!(support::load(dir.path()).is_err());
+    let repos = laft_config::repos_with_options(dir.path(), support::fixture_options())
+        .expect("the repositories are read")
+        .repos;
     let core = repos[&"core".parse::<Name>().expect("a name")].clone();
     assert_eq!(core.url, "https://example.invalid/core");
     assert_eq!(core.channel.to_string(), "current");

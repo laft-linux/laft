@@ -7,6 +7,12 @@ fn missing_immutable_root_points_at_the_mutable_assignment() {
     std::fs::write(dir.path().join("system.stav"), source).expect("can write configuration");
     let empty = crate::options::module(&crate::IndexOptions::default());
     let mut host = crate::host::host(dir.path(), &empty);
+    host.loader = Box::new(crate::loader::DiskLoader::with_options(
+        dir.path(),
+        crate::LoadOptions {
+            allow_unsafe_permissions: true,
+        },
+    ));
     host.implicit_parts.clear();
     let root = stav::RootSpec {
         root_struct: "Root".to_owned(),

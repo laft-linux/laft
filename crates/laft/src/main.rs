@@ -106,9 +106,27 @@ fn main() -> ExitCode {
 }
 
 fn run(env: &Env, global: &cli::Global, command: Command) -> Result<u8, Failure> {
+    let mut env = env.clone();
+    env.load_options.allow_unsafe_permissions = match &command {
+        Command::Plan(args) => args.allow_unsafe_permissions,
+        Command::Apply {
+            allow_unsafe_permissions,
+            ..
+        }
+        | Command::Upgrade {
+            allow_unsafe_permissions,
+            ..
+        }
+        | Command::Check {
+            allow_unsafe_permissions,
+            ..
+        } => *allow_unsafe_permissions,
+        _ => false,
+    };
+    let env = &env;
     match command {
         Command::Plan(args) => apply::plan_command(env, &args),
-        Command::Apply(args) => apply::apply(
+        Command::Apply { apply: args, .. } => apply::apply(
             env,
             &apply::Request {
                 command: "apply",
@@ -121,7 +139,7 @@ fn run(env: &Env, global: &cli::Global, command: Command) -> Result<u8, Failure>
                 rebuild: BTreeSet::new(),
             },
         ),
-        Command::Upgrade { names, apply } => {
+        Command::Upgrade { names, apply, .. } => {
             let upgrade = if names.is_empty() {
                 Upgrade::All
             } else {
@@ -199,7 +217,7 @@ fn run(env: &Env, global: &cli::Global, command: Command) -> Result<u8, Failure>
             check,
             stdin,
         } => lang::fmt(env, &paths, check, stdin),
-        Command::Check { file, refresh } => lang::check(env, file.as_deref(), refresh),
+        Command::Check { file, refresh, .. } => lang::check(env, file.as_deref(), refresh),
         Command::Eval { attr, file, output } => {
             lang::eval(env, attr.as_deref(), file.as_deref(), output)
         }

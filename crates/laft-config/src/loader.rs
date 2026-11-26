@@ -4,8 +4,14 @@ use std::borrow::Cow;
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use rustix::fs::{Mode, OFlags, ResolveFlags, openat2};
 
 use stav::{ImportRoot, LoadError, Loader, MAX_SOURCE_LEN, RelPath};
+
+use crate::LoadOptions;
+use crate::trust::Trust;
 
 /// The directory below the configuration directory that holds secrets,
 /// which the configuration never reads.
@@ -16,14 +22,107 @@ const SECRETS: &str = "secrets";
 #[derive(Debug, Clone)]
 pub(crate) struct DiskLoader {
     root: PathBuf,
+    opened: Rc<Result<OpenedRoot, LoadError>>,
+    pub(crate) trust: Trust,
+}
+
+#[derive(Debug)]
+struct OpenedRoot {
+    path: PathBuf,
+    file: fs::File,
+    secrets: Option<PathBuf>,
+}
+
+impl OpenedRoot {
+    fn open(root: &Path) -> Result<Self, LoadError> {
+        let path = fs::canonicalize(root).map_err(error)?;
+        let file = openat2(
+            rustix::fs::CWD,
+            &path,
+            OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+            ResolveFlags::NO_SYMLINKS,
+        )
+        .map(fs::File::from)
+        .map_err(|e| error(e.into()))?;
+        let secrets = canonical_secrets(&path)?;
+        Ok(Self {
+            path,
+            file,
+            secrets,
+        })
+    }
 }
 
 impl DiskLoader {
     /// Returns a loader for the configuration directory `root`.
     pub(crate) fn new(root: &Path) -> Self {
+        Self::with_options(root, LoadOptions::default())
+    }
+
+    pub(crate) fn with_options(root: &Path, options: LoadOptions) -> Self {
         Self {
             root: root.to_path_buf(),
+            opened: Rc::new(OpenedRoot::open(root)),
+            trust: Trust::new(options),
         }
+    }
+
+    pub(crate) fn confined(&self, path: &Path) -> Result<PathBuf, LoadError> {
+        let opened = self.opened.as_ref().as_ref().map_err(Clone::clone)?;
+        let real = fs::canonicalize(path).map_err(error)?;
+        let inside = real
+            .strip_prefix(&opened.path)
+            .map_err(|_| LoadError::OutsideRoot)?;
+        let lexical_secret = path
+            .strip_prefix(&self.root)
+            .is_ok_and(|p| p.starts_with(SECRETS));
+        let secrets = canonical_secrets(&opened.path)?;
+        if lexical_secret
+            || inside.starts_with(SECRETS)
+            || opened.secrets.as_ref().is_some_and(|p| real.starts_with(p))
+            || secrets.as_ref().is_some_and(|p| real.starts_with(p))
+        {
+            return Err(LoadError::Other(format!(
+                "files in {SECRETS}/ are never read by the configuration"
+            )));
+        }
+        Ok(real)
+    }
+
+    fn open_confined(&self, canonical: &Path) -> Result<fs::File, LoadError> {
+        let opened = self.opened.as_ref().as_ref().map_err(Clone::clone)?;
+        let relative = canonical
+            .strip_prefix(&opened.path)
+            .map_err(|_| LoadError::OutsideRoot)?;
+        // Resolution is anchored to the original root. A replacement symlink
+        // in any component must fail rather than change the checked boundary.
+        let file = openat2(
+            &opened.file,
+            if relative.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                relative
+            },
+            OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOCTTY,
+            Mode::empty(),
+            ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS,
+        )
+        .map(fs::File::from)
+        .map_err(|e| error(e.into()))?;
+        if !file.metadata().map_err(error)?.is_file() {
+            return Err(LoadError::NotAFile);
+        }
+        if !self
+            .trust
+            .check_file(canonical, &file, None)
+            .map_err(error)?
+        {
+            return Err(LoadError::Other(
+                "unsafe configuration permissions".to_owned(),
+            ));
+        }
+        Ok(file)
     }
 }
 
@@ -43,24 +142,14 @@ impl Loader for DiskLoader {
         if root.path() != self.root {
             return Err(LoadError::OutsideRoot);
         }
-        let real_root = fs::canonicalize(&self.root).map_err(error)?;
-        let path = fs::canonicalize(self.root.join(rel.to_path())).map_err(error)?;
-        let inside = path
-            .strip_prefix(&real_root)
-            .map_err(|_| LoadError::OutsideRoot)?;
-        if inside.starts_with(SECRETS) {
-            return Err(LoadError::Other(format!(
-                "files in {SECRETS}/ are never read by the configuration"
-            )));
+        let lexical = self.root.join(rel.to_path());
+        let path = self.confined(&lexical)?;
+        if !self.trust.check(&lexical, None).map_err(error)? {
+            return Err(LoadError::Other(
+                "unsafe configuration permissions".to_owned(),
+            ));
         }
-        // Checked before opening, because opening a FIFO would block.
-        if !fs::metadata(&path).map_err(error)?.is_file() {
-            return Err(LoadError::NotAFile);
-        }
-        let file = fs::File::open(&path).map_err(error)?;
-        if !file.metadata().map_err(error)?.is_file() {
-            return Err(LoadError::NotAFile);
-        }
+        let file = self.open_confined(&path)?;
         let mut bytes = Vec::new();
         file.take(MAX_SOURCE_LEN as u64 + 1)
             .read_to_end(&mut bytes)
@@ -69,6 +158,14 @@ impl Loader for DiskLoader {
             return Err(LoadError::TooLarge);
         }
         String::from_utf8(bytes).map_err(|_| LoadError::Other("the file is not UTF-8 text".into()))
+    }
+}
+
+fn canonical_secrets(root: &Path) -> Result<Option<PathBuf>, LoadError> {
+    match fs::canonicalize(root.join(SECRETS)) {
+        Ok(path) => Ok(Some(path)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(error(e)),
     }
 }
 

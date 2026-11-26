@@ -557,7 +557,42 @@ fn apply_live(machine: &mut Machine) -> Result<()> {
          '    exec = [\"/usr/bin/sh\", \"-c\", \"exec sleep 2147483647\"]' '  }' '}' \
          >> /etc/laft/system.stav",
     )?;
-    let applied = shell(machine, "laft apply --yes; echo \"apply-status=$?\"")?;
+    shell(
+        machine,
+        "chgrp wheel /etc/laft/hardware.stav && chmod g+w /etc/laft/hardware.stav",
+    )?;
+    let refused = shell(machine, "laft apply --yes; echo \"apply-status=$?\"")?;
+    check(
+        "unsafe configuration is refused",
+        &refused,
+        "apply-status=11",
+    )?;
+    check(
+        "the unsafe import and writable group are named",
+        &refused,
+        "/etc/laft/hardware.stav is writable by group \"wheel\"",
+    )?;
+    check(
+        "the permission error explains how to repair it",
+        &refused,
+        "configuration files must be writable only by root (chmod g-w, o-w)",
+    )?;
+    let unchanged = shell(machine, "readlink /run/laft/system")?;
+    check(
+        "permission refusal keeps the active generation",
+        &unchanged,
+        "mounts/1",
+    )?;
+    let applied = shell(
+        machine,
+        "laft apply --yes --allow-unsafe-permissions; echo \"apply-status=$?\"",
+    )?;
+    check(
+        "the one-run permission override warns",
+        &applied,
+        "warning: /etc/laft/hardware.stav is writable by group \"wheel\"",
+    )?;
+    shell(machine, "chmod g-w /etc/laft/hardware.stav")?;
     check("laft apply succeeds", &applied, "apply-status=0")?;
     let links = shell(machine, "readlink /run/laft/system")?;
     check("generation 2 is active", &links, "mounts/2")?;

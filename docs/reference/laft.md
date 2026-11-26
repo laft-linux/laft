@@ -38,6 +38,7 @@ Show what `laft apply` would change, without changing anything.
 | `--upgrade` | Ignore the installed versions and take the newest ones. |
 | `--refresh` | Sync indexes even if they are fresh. |
 | `--exit-code` | Exit with status 12 when the plan contains changes. |
+| `--allow-unsafe-permissions` | Warn instead of rejecting unsafe configuration permissions for this run. |
 
 ### `laft apply`
 
@@ -55,6 +56,7 @@ Build a generation from the configuration and activate it. It prints the plan an
 | `--adopt <PATH>` | Move this unmanaged `/etc` file aside instead of failing. Repeatable. |
 | `--force` | Build a generation even when nothing changed. |
 | `--no-gc` | Skip the automatic garbage collection. |
+| `--allow-unsafe-permissions` | Warn instead of rejecting unsafe configuration permissions for this run. |
 
 ### `laft upgrade [NAMES]...`
 
@@ -168,7 +170,7 @@ The same as `laft rescue`, with the mounted system given as `DIR`.
 | `laft repo reset <NAME>` | Forget the accepted index and keys of a repository. |
 | `laft view list` | List the views besides the system view. |
 | `laft view show <NAME>` | Show a view. |
-| `laft view build [NAMES]...` | Rebuild views with the system view pinned. Every view by default. Takes every option of `apply`. |
+| `laft view build [NAMES]...` | Rebuild views with the system view pinned. Every view by default. Takes the options of `apply` except `--allow-unsafe-permissions`. |
 | `laft enter <VIEW> [-- <COMMAND>...]` | Run a command inside a view, through the setuid `laft-enter`. The login shell by default. |
 
 ## Services
@@ -188,12 +190,25 @@ The rendered runit scripts call hidden subcommands of `laft svc` (`exec`, `up`, 
 
 | Command | Meaning |
 |---|---|
-| `laft check [FILE] [--refresh]` | Check the configuration, resolving its packages, or type check one file on its own without resolving packages. |
+| `laft check [FILE] [--refresh] [--allow-unsafe-permissions]` | Check the configuration, resolving its packages, or type check one file on its own without resolving packages. |
 | `laft eval [ATTR] [--file <FILE>] [-o json\|toml\|yaml]` | Print the evaluated configuration, or the value at an attribute path such as `services.sshd.exec`. |
 | `laft options [PREFIX] [--all]` | List configuration options, optionally only those below a path. The list comes from the schema alone, so no configuration is needed. A `Ref<...>` field names a declared item and is listed as one option. `--all` prints whole doc comments. |
 | `laft fmt [PATHS]... [--check] [--stdin]` | Format configuration files, every `.stav` file of the configuration by default. `--check` changes nothing and fails when a file would change. `--stdin` formats standard input to standard output. |
 | `laft explain <CODE>` | Explain a diagnostic code, such as `C0901` or `S001`. |
 | `laft completions <SHELL>` | Print a shell completion script for `bash`, `zsh` or `fish`. |
+
+### Configuration trust
+
+When the effective uid is 0, Laft checks every `.stav` source before reading it and every path literal before evaluation, including unused declarations. Files and directories along both the supplied path and resolved symlink targets must be owned by root. Group writes are permitted only for gid 0, and writes by others are forbidden. Symlinks must also be owned by root, but their mode bits are ignored. An unsafe path fails with `C1304` and exit status 11. A sticky directory such as `/tmp` is still writable by others and is not trusted. Non-root evaluation neither enforces nor warns about ownership and write permissions.
+
+For a deliberate one-time exception, `apply`, `plan`, `check` and `upgrade` accept `--allow-unsafe-permissions` after the command name. This downgrades ownership and permission failures to warnings for that invocation only. It does not suppress warnings, change file permissions, or relax other configuration checks. There is no environment-variable or configuration-file setting for this exception. Other commands, including `eval`, `repo sync` and `view build`, remain strict.
+
+Prefer repairing the reported path's ownership or permissions, or moving the configuration below trusted directories. Only use the override when you trust everyone who can modify the configuration or any directory leading to it.
+
+```sh
+laft check --allow-unsafe-permissions
+laft plan --allow-unsafe-permissions
+```
 
 ## Exit status
 

@@ -60,10 +60,13 @@ fn the_generated_configuration_loads_with_its_hardware() {
         ..Probe::default()
     };
     fs::write(dir.path().join("hardware.stav"), hardware_stav(&probe)).expect("writable");
-    let loaded = laft_config::load(
+    let loaded = laft_config::load_with_options(
         dir.path(),
         &|_| Ok(()),
         &laft_config::IndexOptions::default(),
+        laft_config::LoadOptions {
+            allow_unsafe_permissions: true,
+        },
     )
     .expect("the template is valid");
     assert_eq!(loaded.config.etc.hostname, "laft");

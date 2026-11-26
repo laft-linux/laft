@@ -7,7 +7,7 @@
 use std::fs;
 use std::path::Path;
 
-use laft_config::{IndexOptions, Loaded, PkgError, Report};
+use laft_config::{IndexOptions, LoadOptions, Loaded, PkgError, Report};
 use laft_core::PkgRef;
 use laft_test::TempDir;
 
@@ -45,9 +45,31 @@ pub(crate) fn no_options() -> IndexOptions {
     IndexOptions::default()
 }
 
+/// Allows temporary fixtures whose ancestors are writable by non-root users.
+pub(crate) fn fixture_options() -> LoadOptions {
+    LoadOptions {
+        allow_unsafe_permissions: true,
+    }
+}
+
+/// Removes only the permission warnings deliberately allowed for fixtures.
+pub(crate) fn without_fixture_permissions(report: &Report) -> Report {
+    report.with_items(
+        report
+            .iter()
+            .filter(|item| item.diagnostic.code != "C1304")
+            .cloned(),
+    )
+}
+
 /// Loads the configuration in `dir` with [`any_package`] and `options`.
 pub(crate) fn load_with(dir: &Path, options: &IndexOptions) -> Result<Loaded, Report> {
-    laft_config::load(dir, &any_package, options)
+    laft_config::load_with_options(dir, &any_package, options, fixture_options())
+        .map(|mut loaded| {
+            loaded.warnings = without_fixture_permissions(&loaded.warnings);
+            loaded
+        })
+        .map_err(|report| without_fixture_permissions(&report))
 }
 
 /// Loads the configuration in `dir` with [`any_package`].

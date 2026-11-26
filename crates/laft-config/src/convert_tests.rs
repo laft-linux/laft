@@ -22,13 +22,25 @@ fn write_repo_config(dir: &std::path::Path, profile: &str) {
 fn a_profile_must_be_written_like_an_option_name() {
     let dir = laft_test::tempdir();
     write_repo_config(dir.path(), "web-server");
-    let error = crate::repos(dir.path()).expect_err("web-server is not an option name");
+    let error = crate::repos_with_options(
+        dir.path(),
+        crate::LoadOptions {
+            allow_unsafe_permissions: true,
+        },
+    )
+    .expect_err("web-server is not an option name");
     assert!(error.to_string().contains("profile"), "{error}");
     write_repo_config(dir.path(), "web_server");
-    let repos = crate::repos(dir.path()).expect("web_server is an option name");
+    let repos = crate::repos_with_options(
+        dir.path(),
+        crate::LoadOptions {
+            allow_unsafe_permissions: true,
+        },
+    )
+    .expect("web_server is an option name");
     let core: Name = "core".parse().expect("a name");
     let web_server: Name = "web_server".parse().expect("a name");
-    assert_eq!(repos[&core].profile, Some(web_server));
+    assert_eq!(repos.repos[&core].profile, Some(web_server));
 }
 
 #[test]
@@ -44,7 +56,14 @@ fn a_location_inside_a_character_names_that_character() {
         import_roots: vec![ImportRoot::new(dir.path())],
     };
     let module = crate::options::module(&crate::IndexOptions::default());
-    let checked = stav::check(&host::host(dir.path(), &module), &root).expect("the file checks");
+    let mut host = host::host(dir.path(), &module);
+    host.loader = Box::new(crate::loader::DiskLoader::with_options(
+        dir.path(),
+        crate::LoadOptions {
+            allow_unsafe_permissions: true,
+        },
+    ));
+    let checked = stav::check(&host, &root).expect("the file checks");
     let evaluated = checked
         .eval(&Limits::default())
         .expect("the file evaluates");

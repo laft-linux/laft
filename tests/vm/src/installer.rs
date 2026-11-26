@@ -90,6 +90,7 @@ pub(crate) fn prepare(
     let release = linux.join("usr/lib/modules").join(system.release());
 
     let mut archive = Archive::default();
+    archive.add(".", 0o755, Kind::Dir);
     for dir in [
         "bin",
         "dev",

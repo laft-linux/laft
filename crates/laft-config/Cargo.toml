@@ -17,6 +17,7 @@ laft-index.workspace = true
 laft-resolve.workspace = true
 laft-store.workspace = true
 laft-svc.workspace = true
+rustix = { workspace = true, features = ["fs", "process"] }
 serde = { workspace = true, features = ["derive"] }
 stav.workspace = true
 

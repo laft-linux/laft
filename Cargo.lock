@@ -632,6 +632,7 @@ dependencies = [
  "laft-store",
  "laft-svc",
  "laft-test",
+ "rustix",
  "serde",
  "serde_json",
  "stav",

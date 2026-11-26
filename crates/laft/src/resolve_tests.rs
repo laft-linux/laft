@@ -26,10 +26,13 @@ fn config() -> SystemConfig {
          view bare { inherit = none, packages = [cmake] }\n}\n",
     )
     .expect("writable");
-    laft_config::load(
+    laft_config::load_with_options(
         dir.path(),
         &|_| Ok(()),
         &laft_config::IndexOptions::default(),
+        laft_config::LoadOptions {
+            allow_unsafe_permissions: true,
+        },
     )
     .expect("valid")
     .config
@@ -363,10 +366,13 @@ fn the_initrd_resolves_with_the_systems_option_values_and_buildables() {
          fs \"/boot\" { device = \"UUID=2\", fstype = vfat }\n}\n",
     )
     .expect("writable");
-    let config = laft_config::load(
+    let config = laft_config::load_with_options(
         dir.path(),
         &|_| Ok(()),
         &laft_config::IndexOptions::default(),
+        laft_config::LoadOptions {
+            allow_unsafe_permissions: true,
+        },
     )
     .expect("valid")
     .config;

@@ -80,7 +80,9 @@ fn env_of(root: &Path) -> Env {
         no_pager: false,
         message_format: crate::cli::MessageFormat::Human,
     };
-    Env::new(&global)
+    let mut env = Env::new(&global);
+    env.load_options.allow_unsafe_permissions = true;
+    env
 }
 
 /// An index of `repo` with the option declarations `options`.
@@ -331,5 +333,112 @@ fn a_fresh_pass_failure_of_the_ok_branch_names_the_stale_cache() {
             .any(|hint| hint.contains("stale") && hint.contains("laft repo sync")),
         "{hints:?}",
         hints = failure.hints
+    );
+}
+
+#[test]
+fn config_directory_preserves_the_symlink_path() {
+    let dir = laft_test::tempdir();
+    let real = dir.path().join("real");
+    let link = dir.path().join("linked");
+    fs::create_dir(&real).expect("writable");
+    symlink(&real, &link).expect("can link");
+    let mut env = env_of(dir.path());
+    env.config = link.join("system.stav");
+    assert_eq!(env.config_dir(), link);
+    let default = env_of(&link);
+    assert_eq!(default.config_dir(), link.join("etc/laft"));
+}
+
+#[test]
+fn unsafe_configuration_failure_is_not_replaced_by_repository_fallback() {
+    if !rustix::process::geteuid().is_root() {
+        eprintln!("skipping root-only configuration trust check");
+        return;
+    }
+    let dir = laft_test::tempdir();
+    let mut env = env_of(dir.path());
+    env.load_options = LoadOptions::default();
+    fs::create_dir_all(env.config_dir()).expect("writable");
+    fs::write(env.config.clone(), "system {\n").expect("writable");
+    let failure = env
+        .load_with_indexes(SyncMode::Cached, None)
+        .expect_err("the unsafe configuration is rejected");
+    assert_eq!(failure.exit, exit::CONFIG);
+    assert!(
+        failure
+            .report
+            .expect("configuration report")
+            .iter()
+            .any(|item| { item.diagnostic.code == "C1304" })
+    );
+    assert!(failure.hints.is_empty(), "there is no stale-cache detour");
+}
+
+#[test]
+fn an_override_keeps_the_repository_fallback_for_missing_option_declarations() {
+    let dir = laft_test::tempdir();
+    let env = env_of(dir.path());
+    fs::create_dir_all(env.config_dir()).expect("writable");
+    fs::write(
+        &env.config,
+        "system {\n  fs \"/\" { device = \"UUID=1\", fstype = ext4 }\n  \
+         fs \"/boot\" { device = \"UUID=2\", fstype = vfat }\n  \
+         package.mesa.vulkan = amd\n  repo core { enable = false }\n}\n",
+    )
+    .expect("writable");
+    let failure = env
+        .load_with_indexes(SyncMode::Cached, None)
+        .expect_err("the index has no mesa declarations");
+    assert!(
+        failure.hints.iter().any(|hint| hint.contains("stale")),
+        "the repository-only load allows retrying with fresh declarations: {failure:?}"
+    );
+}
+
+#[test]
+fn relative_configuration_paths_have_an_absolute_nonempty_directory() {
+    use clap::Parser as _;
+
+    let cwd = std::env::current_dir().expect("the working directory exists");
+    for config in ["system.stav", "configuration/system.stav"] {
+        let cli = crate::cli::Cli::try_parse_from(["laft", "--config", config, "check"])
+            .expect("a relative configuration path");
+        let env = Env::new(&cli.global);
+        assert_eq!(env.config, cwd.join(config));
+        assert_eq!(
+            env.config_dir(),
+            cwd.join(config).parent().expect("a parent")
+        );
+        assert!(env.config_dir().is_absolute());
+    }
+}
+
+#[test]
+fn symlinked_roots_record_paths_as_seen_inside_the_system() {
+    let dir = laft_test::tempdir();
+    let root = dir.path().join("system");
+    fs::create_dir_all(root.join("etc/laft")).expect("mkdir");
+    fs::write(
+        root.join("etc/laft/system.stav"),
+        "system {\n  packages = [tool]\n  fs \"/\" { device = \"UUID=3f1c\", fstype = ext4 }\n  fs \"/boot\" { device = \"UUID=1A2B\", fstype = vfat }\n}\n",
+    )
+    .expect("write");
+    let alias = dir.path().join("alias");
+    symlink(&root, &alias).expect("symlink");
+    let env = env_of(&alias);
+    let loaded = env.load(&|_| Ok(())).expect("fixture configuration loads");
+    assert_eq!(loaded.files.len(), 1);
+    assert_eq!(loaded.files[0].path, "/etc/laft/system.stav");
+    let request = loaded
+        .config
+        .packages
+        .iter()
+        .find(|request| request.pkg.name().as_str() == "tool")
+        .expect("declared request");
+    assert!(
+        request.origin.starts_with("/etc/laft/system.stav:"),
+        "{}",
+        request.origin
     );
 }

@@ -158,7 +158,9 @@ fn env_of(root: &Path) -> Env {
         no_pager: false,
         message_format: crate::cli::MessageFormat::Human,
     };
-    Env::new(&global)
+    let mut env = Env::new(&global);
+    env.load_options.allow_unsafe_permissions = true;
+    env
 }
 
 /// The metadata of one published package of `name`.
