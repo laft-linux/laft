@@ -63,6 +63,7 @@ fn the_generated_configuration_loads_with_its_hardware() {
     let loaded = laft_config::load_with_options(
         dir.path(),
         &|_| Ok(()),
+        &|_| Ok(Vec::new()),
         &laft_config::IndexOptions::default(),
         laft_config::LoadOptions {
             allow_unsafe_permissions: true,

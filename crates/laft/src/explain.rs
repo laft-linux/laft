@@ -289,6 +289,16 @@ const TEXTS: &[(&str, &str, &str)] = &[
         "Keep `path` for a recipe repository in the configuration directory, or set `url` and `key` for a published one.",
     ),
     (
+        "C1702",
+        "A path overlay extends a repository that no `repo` block of the configuration declares.",
+        "Declare the repository with a `repo` block, or change `extends` in the overlay's recipes.stav.",
+    ),
+    (
+        "C1703",
+        "An overlay's `path` does not exist, cannot be read, or is not a recipe repository: a directory whose recipes.stav declares one `recipe_repo` block.",
+        "Point `path` at the overlay's directory in the configuration directory, and give it a recipes.stav.",
+    ),
+    (
         "S001",
         "No candidate matches a request.",
         "Check the name, version prefix and variant with `laft search`, or sync the indexes.",

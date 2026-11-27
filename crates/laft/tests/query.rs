@@ -452,3 +452,35 @@ fn verify_links_checks_the_views_of_a_generation() {
     assert_ne!(report.code, 0, "{}", report.stdout);
     assert!(report.stdout.contains("view dev"), "{}", report.stdout);
 }
+
+#[test]
+fn check_reads_the_recipe_repository_of_a_path_overlay() {
+    let fx = fixture!(hello());
+    fx.configure("", "");
+    fx.laft(&["repo", "sync"]).expect(0);
+    fx.configure("", "  overlay mine { path = ./overlays/mine }");
+    let absent = fx.laft(&["check"]).expect(11);
+    assert!(
+        absent.stderr.contains("does not exist"),
+        "{}",
+        absent.stderr
+    );
+    let overlay = fx.root().join("etc/laft/overlays/mine");
+    fs::create_dir_all(&overlay).expect("writable");
+    let missing = fx.laft(&["check"]).expect(11);
+    assert!(missing.stderr.contains("C1703"), "{}", missing.stderr);
+    fs::write(
+        overlay.join("recipes.stav"),
+        "recipe_repo mine {\n  extends = [\"core\", \"extra\"]\n}\n",
+    )
+    .expect("writable");
+    let undeclared = fx.laft(&["check"]).expect(11);
+    assert!(undeclared.stderr.contains("C1702"), "{}", undeclared.stderr);
+    assert!(undeclared.stderr.contains("extra"), "{}", undeclared.stderr);
+    fs::write(
+        overlay.join("recipes.stav"),
+        "recipe_repo mine {\n  extends = [\"core\"]\n}\n",
+    )
+    .expect("writable");
+    fx.laft(&["check"]).expect(0);
+}

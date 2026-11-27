@@ -29,6 +29,7 @@ fn config() -> SystemConfig {
     laft_config::load_with_options(
         dir.path(),
         &|_| Ok(()),
+        &|_| Ok(Vec::new()),
         &laft_config::IndexOptions::default(),
         laft_config::LoadOptions {
             allow_unsafe_permissions: true,
@@ -370,6 +371,7 @@ fn the_initrd_resolves_with_the_systems_option_values_and_buildables() {
     let config = laft_config::load_with_options(
         dir.path(),
         &|_| Ok(()),
+        &|_| Ok(Vec::new()),
         &laft_config::IndexOptions::default(),
         laft_config::LoadOptions {
             allow_unsafe_permissions: true,

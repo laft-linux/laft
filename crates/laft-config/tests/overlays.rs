@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use laft_config::OverlaySource;
 use stav::AttrPath;
-use support::{DISKS, codes, config_dir, load_body, pointed_at};
+use support::{DISKS, codes, config_dir, load, load_body, pointed_at};
 
 const KEY: &str = "RWSO9Zvh1ju0E6MO5PDnzQFYnptNxsLpLdwYSfm5Cs4Jc+14umRuka1M";
 
@@ -82,4 +82,80 @@ fn an_overlay_url_without_a_key_is_rejected() {
 fn a_disabled_overlay_still_names_one_source() {
     let (codes, _) = rejected("overlay mine { enable = false }");
     assert_eq!(codes, ["C1701"]);
+}
+
+/// Writes a configuration with the overlay `mine` at `./overlays/mine` and
+/// `files` below the configuration directory, then loads it.
+fn load_overlay(files: &[(&str, &str)]) -> Result<laft_config::Loaded, laft_config::Report> {
+    let body = format!("system {{\n{DISKS}\n  overlay mine {{ path = ./overlays/mine }}\n}}\n");
+    let mut all = vec![("system.stav", body.as_str())];
+    all.extend_from_slice(files);
+    let dir = config_dir(&all);
+    load(dir.path())
+}
+
+#[test]
+fn a_path_overlay_that_extends_a_declared_repository_loads() {
+    let loaded = load_overlay(&[(
+        "overlays/mine/recipes.stav",
+        "recipe_repo mine {\n  extends = [\"core\"]\n}\n",
+    )])
+    .expect("core is declared by the base part");
+    let mine = &loaded.config.overlays["mine"];
+    let OverlaySource::Path(dir) = &mine.source else {
+        panic!("a path overlay");
+    };
+    assert!(dir.ends_with("overlays/mine"), "{}", dir.display());
+}
+
+#[test]
+fn an_overlay_that_extends_an_undeclared_repository_is_rejected() {
+    let report = load_overlay(&[(
+        "overlays/mine/recipes.stav",
+        "recipe_repo mine {\n  extends = [\"core\", \"extra\"]\n}\n",
+    )])
+    .expect_err("extra is not declared");
+    assert_eq!(codes(&report), ["C1702"]);
+    assert_eq!(pointed_at(&report, 0), "./overlays/mine");
+    let message = &report.iter().next().expect("one error").diagnostic.message;
+    assert!(message.contains("extra"), "{message}");
+}
+
+#[test]
+fn a_missing_overlay_directory_is_rejected() {
+    let report = load_overlay(&[]).expect_err("the overlay does not exist");
+    assert_eq!(codes(&report), ["C1703"]);
+    assert_eq!(pointed_at(&report, 0), "./overlays/mine");
+}
+
+#[test]
+fn an_overlay_path_that_is_a_file_is_rejected() {
+    let report =
+        load_overlay(&[("overlays/mine", "not a directory\n")]).expect_err("the overlay is a file");
+    assert_eq!(codes(&report), ["C1703"]);
+}
+
+#[test]
+fn a_directory_without_a_recipe_repository_is_rejected_with_the_reason() {
+    let report = load_overlay(&[("overlays/mine/README", "notes\n")])
+        .expect_err("the overlay has no recipes.stav");
+    assert_eq!(codes(&report), ["C1703"]);
+    let diagnostic = &report.iter().next().expect("one error").diagnostic;
+    assert!(
+        diagnostic
+            .notes
+            .iter()
+            .any(|note| note.contains("recipes.stav")),
+        "{report}"
+    );
+}
+
+#[test]
+fn a_disabled_overlay_is_not_read() {
+    let body = format!(
+        "system {{\n{DISKS}\n  overlay mine {{ path = ./overlays/mine, enable = false }}\n}}\n"
+    );
+    let dir = config_dir(&[("system.stav", &body)]);
+    let loaded = load(dir.path()).expect("a disabled overlay may be missing");
+    assert!(!loaded.config.overlays["mine"].enable);
 }

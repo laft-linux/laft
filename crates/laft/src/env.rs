@@ -270,6 +270,7 @@ impl Env {
         let mut loaded = laft_config::load_with_options(
             &self.config_dir(),
             packages,
+            &recipe_extends,
             options,
             self.load_options,
         )
@@ -664,6 +665,14 @@ fn similar(a: &str, b: &str) -> bool {
         }
     }
     row[b.len()] <= 1
+}
+
+/// The repositories that the recipe repository at `path` extends, or why
+/// it is not a recipe repository.
+fn recipe_extends(path: &Path) -> Result<Vec<Name>, String> {
+    laft_build::RecipeRepo::open(path)
+        .map(|repo| repo.extends)
+        .map_err(|e| e.to_string().trim_end().to_owned())
 }
 
 /// Names the configuration files of `loaded`, and the places of its

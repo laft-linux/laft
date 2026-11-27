@@ -86,7 +86,12 @@ fn system(body: &str) -> String {
 }
 
 fn strict_load(root: &Path) -> Result<laft_config::Loaded, Report> {
-    laft_config::load(root, &any_package, &IndexOptions::default())
+    laft_config::load(
+        root,
+        &any_package,
+        &|_| Ok(Vec::new()),
+        &IndexOptions::default(),
+    )
 }
 
 fn permissions(report: &Report, severity: Severity) -> Vec<String> {
@@ -141,6 +146,7 @@ fn unprivileged_evaluation_ignores_unsafe_permissions_without_warnings() {
     let loaded = laft_config::load_with_options(
         dir.path(),
         &any_package,
+        &|_| Ok(Vec::new()),
         &IndexOptions::default(),
         support::fixture_options(),
     )
@@ -349,6 +355,7 @@ fn permission_override_preserves_warnings_in_all_entry_points() {
             let loaded = laft_config::load_with_options(
                 dir.path(),
                 &any_package,
+                &|_| Ok(Vec::new()),
                 &IndexOptions::default(),
                 options,
             )
@@ -442,6 +449,7 @@ fn path_literals_are_checked_even_when_they_are_not_evaluated() {
                 let loaded = laft_config::load_with_options(
                     dir.path(),
                     &any_package,
+                    &|_| Ok(Vec::new()),
                     &IndexOptions::default(),
                     support::fixture_options(),
                 )
@@ -594,6 +602,7 @@ fn permission_override_does_not_allow_secret_imports_or_root_escape() {
         let report = laft_config::load_with_options(
             dir.path(),
             &any_package,
+            &|_| Ok(Vec::new()),
             &IndexOptions::default(),
             support::fixture_options(),
         )
@@ -614,6 +623,7 @@ fn permission_warnings_survive_failed_evaluation() {
         let report = laft_config::load_with_options(
             dir.path(),
             &any_package,
+            &|_| Ok(Vec::new()),
             &IndexOptions::default(),
             support::fixture_options(),
         )
@@ -681,6 +691,7 @@ fn assert_path_literal_confinement() {
             let report = laft_config::load_with_options(
                 dir.path(),
                 &any_package,
+                &|_| Ok(Vec::new()),
                 &IndexOptions::default(),
                 options,
             )
@@ -760,6 +771,7 @@ fn generated_option_warnings_do_not_replace_permission_warnings() {
             let loaded = laft_config::load_with_options(
                 dir.path(),
                 &any_package,
+                &|_| Ok(Vec::new()),
                 &options,
                 support::fixture_options(),
             )
@@ -798,6 +810,7 @@ fn canonical_symlinked_secrets_are_denied_in_imports_and_unused_literals() {
         let report = laft_config::load_with_options(
             dir.path(),
             &any_package,
+            &|_| Ok(Vec::new()),
             &IndexOptions::default(),
             support::fixture_options(),
         )
@@ -856,6 +869,7 @@ fn literal_io_errors_use_human_readable_messages() {
     let report = laft_config::load_with_options(
         dir.path(),
         &any_package,
+        &|_| Ok(Vec::new()),
         &IndexOptions::default(),
         support::fixture_options(),
     )
@@ -891,6 +905,7 @@ fn numeric_permission_ids_do_not_use_host_account_names() {
                 let report = laft_config::load_with_options(
                     dir.path(),
                     &any_package,
+                    &|_| Ok(Vec::new()),
                     &IndexOptions::default(),
                     LoadOptions {
                         numeric_ids: true,

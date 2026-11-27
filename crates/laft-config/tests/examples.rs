@@ -82,6 +82,7 @@ fn added_to_base(name: &str) -> String {
     let loaded = laft_config::load_with_options(
         &dir,
         &in_index,
+        &|_| Ok(Vec::new()),
         &support::no_options(),
         support::fixture_options(),
     )
@@ -154,6 +155,7 @@ fn package_requests_point_at_their_source() {
     let config = laft_config::load_with_options(
         &dir,
         &in_index,
+        &|_| Ok(Vec::new()),
         &support::no_options(),
         support::fixture_options(),
     )
@@ -185,6 +187,7 @@ fn a_package_missing_from_the_index_is_reported_where_it_is_written() {
             }),
             _ => Ok(()),
         },
+        &|_| Ok(Vec::new()),
         &support::no_options(),
         support::fixture_options(),
     )

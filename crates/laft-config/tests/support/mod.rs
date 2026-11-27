@@ -8,7 +8,7 @@ use std::fs;
 use std::path::Path;
 
 use laft_config::{IndexOptions, LoadOptions, Loaded, PkgError, Report};
-use laft_core::PkgRef;
+use laft_core::{Name, PkgRef};
 use laft_test::TempDir;
 
 /// A root filesystem and an EFI system partition, which every system needs.
@@ -40,6 +40,24 @@ pub(crate) fn any_package(pkg: &PkgRef) -> Result<(), PkgError> {
     Ok(())
 }
 
+/// Reads the repositories a recipe repository extends from the line
+/// `extends = ["a", "b"]` of its `recipes.stav`, standing in for the
+/// reader of `laft-build`.
+pub(crate) fn recipe_repo(path: &Path) -> Result<Vec<Name>, String> {
+    let text = fs::read_to_string(path.join("recipes.stav"))
+        .map_err(|e| format!("{}/recipes.stav: {e}", path.display()))?;
+    let list = text
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("extends = ["))
+        .and_then(|rest| rest.strip_suffix(']'))
+        .unwrap_or_default();
+    list.split(',')
+        .map(|name| name.trim().trim_matches('"'))
+        .filter(|name| !name.is_empty())
+        .map(|name| name.parse().map_err(|e| format!("{e}")))
+        .collect()
+}
+
 /// The empty option declarations, as when no repository publishes any.
 pub(crate) fn no_options() -> IndexOptions {
     IndexOptions::default()
@@ -65,7 +83,7 @@ pub(crate) fn without_fixture_permissions(report: &Report) -> Report {
 
 /// Loads the configuration in `dir` with [`any_package`] and `options`.
 pub(crate) fn load_with(dir: &Path, options: &IndexOptions) -> Result<Loaded, Report> {
-    laft_config::load_with_options(dir, &any_package, options, fixture_options())
+    laft_config::load_with_options(dir, &any_package, &recipe_repo, options, fixture_options())
         .map(|mut loaded| {
             loaded.warnings = without_fixture_permissions(&loaded.warnings);
             loaded

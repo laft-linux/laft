@@ -77,6 +77,8 @@
 //! | `C1303` | invalid capability text |
 //! | `C1304` | configuration path not owned or writable only by root |
 //! | `C1701` | overlay without exactly one of `path` and `url`, or with `url` but no `key` |
+//! | `C1702` | overlay that extends a repository no `repo` block declares |
+//! | `C1703` | overlay path that does not exist, cannot be read or is not a recipe repository |
 
 #![forbid(unsafe_code)]
 
@@ -400,9 +402,11 @@ pub enum OverlaySource {
 /// is type checked. Files can be imported or
 /// included only from inside `root_dir`, and never from its `secrets/`
 /// directory. Every package reference is passed to `packages`, which
-/// resolves it against an index snapshot. Then the configuration is
-/// validated and converted. Every reported problem points at the source
-/// it is about.
+/// resolves it against an index snapshot. `recipe_repo` reads the recipe
+/// repository of every enabled path overlay and returns the names of the
+/// repositories it extends, or why the directory is not a recipe
+/// repository. Then the configuration is validated and converted. Every
+/// reported problem points at the source it is about.
 ///
 /// # Errors
 ///
@@ -424,6 +428,7 @@ pub enum OverlaySource {
 /// let loaded = laft_config::load_with_options(
 ///     dir.path(),
 ///     &|_| Ok(()),
+///     &|_| Ok(Vec::new()),
 ///     &laft_config::IndexOptions::default(),
 ///     laft_config::LoadOptions { allow_unsafe_permissions: true, ..Default::default() },
 /// ).expect("the temporary configuration is valid with permission warnings allowed");
@@ -434,9 +439,16 @@ pub enum OverlaySource {
 pub fn load(
     root_dir: &Path,
     packages: &dyn Fn(&PkgRef) -> Result<(), PkgError>,
+    recipe_repo: &dyn Fn(&Path) -> Result<Vec<Name>, String>,
     options: &IndexOptions,
 ) -> Result<Loaded, Report> {
-    load_with_options(root_dir, packages, options, LoadOptions::default())
+    load_with_options(
+        root_dir,
+        packages,
+        recipe_repo,
+        options,
+        LoadOptions::default(),
+    )
 }
 
 /// Loads and validates a configuration with explicit per-run permission controls.
@@ -448,6 +460,7 @@ pub fn load(
 pub fn load_with_options(
     root_dir: &Path,
     packages: &dyn Fn(&PkgRef) -> Result<(), PkgError>,
+    recipe_repo: &dyn Fn(&Path) -> Result<Vec<Name>, String>,
     options: &IndexOptions,
     load_options: LoadOptions,
 ) -> Result<Loaded, Report> {
@@ -465,7 +478,7 @@ pub fn load_with_options(
     let cx = convert::Cx::new(&checked, &evaluated);
     let mut found = warnings.iter().cloned().collect::<Vec<_>>();
     found.extend(option_notes(&notes));
-    let config = validate::validate(&cx, packages, &mut found);
+    let config = validate::validate(&cx, packages, recipe_repo, &mut found);
     let report = evaluated.diagnostics(found);
     let files = checked
         .inputs()
