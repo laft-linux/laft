@@ -285,7 +285,7 @@ const TEXTS: &[(&str, &str, &str)] = &[
     ),
     (
         "C1701",
-        "An overlay sets both or neither of `path` and `url`, or sets `url` without `key`.",
+        "An overlay sets both or neither of `path` and `url`, sets `url` without `key`, or sets `key` without `url`.",
         "Keep `path` for a recipe repository in the configuration directory, or set `url` and `key` for a published one.",
     ),
     (

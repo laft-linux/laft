@@ -159,3 +159,11 @@ fn a_disabled_overlay_is_not_read() {
     let loaded = load(dir.path()).expect("a disabled overlay may be missing");
     assert!(!loaded.config.overlays["mine"].enable);
 }
+
+#[test]
+fn a_key_on_a_path_overlay_is_rejected() {
+    let body = format!(r#"overlay mine {{ path = ./mine, key = "{KEY}" }}"#);
+    let (codes, at) = rejected(&body);
+    assert_eq!(codes, ["C1701"]);
+    assert_eq!(at, format!("\"{KEY}\""));
+}

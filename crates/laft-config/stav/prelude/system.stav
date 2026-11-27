@@ -210,7 +210,7 @@ struct Overlay {
   ## snapshot.
   url:    Option<Str>
   ## The root public key of url: the base64 line of a minisign public key.
-  ## Required with url.
+  ## Required with url, and only allowed with it.
   key:    Option<Str>
   ## Overlays apply in this order, lowest first, then by name.
   order:  Int = 0

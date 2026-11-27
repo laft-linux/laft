@@ -76,7 +76,7 @@
 //! | `C1302` | privileged file that grants nothing |
 //! | `C1303` | invalid capability text |
 //! | `C1304` | configuration path not owned or writable only by root |
-//! | `C1701` | overlay without exactly one of `path` and `url`, or with `url` but no `key` |
+//! | `C1701` | overlay without exactly one of `path` and `url`, or with only one of `url` and `key` |
 //! | `C1702` | overlay that extends a repository no `repo` block declares |
 //! | `C1703` | overlay path that does not exist, cannot be read or is not a recipe repository |
 

@@ -151,7 +151,7 @@ A recipe overlay that the system builds packages from directly, without publishi
 |---|---|---|---|
 | `path` | `Option<Path>` |  | A recipe repository in the configuration directory, for example ./overlays/mine. |
 | `url` | `Option<Str>` |  | The base URL of a repository whose signed index carries a recipe snapshot. |
-| `key` | `Option<Str>` |  | The root public key of url: the base64 line of a minisign public key. Required with url. |
+| `key` | `Option<Str>` |  | The root public key of url: the base64 line of a minisign public key. Required with url, and only allowed with it. |
 | `order` | `Int` | `0` | Overlays apply in this order, lowest first, then by name. |
 | `enable` | `Bool` | `true` | Whether the overlay is used. |
 

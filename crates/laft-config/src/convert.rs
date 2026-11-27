@@ -595,7 +595,8 @@ struct OverlayFields {
 }
 
 /// Converts the overlays, after recording every overlay that does not set
-/// exactly one of `path` and `url`, or sets `url` without `key` (`C1701`).
+/// exactly one of `path` and `url`, or sets exactly one of `url` and `key`
+/// (`C1701`).
 pub(crate) fn overlays(cx: &Cx<'_>, found: &mut Vec<FileDiagnostic>) -> BTreeMap<String, Overlay> {
     let mut out = BTreeMap::new();
     for (name, _) in entries(cx, &["system", "overlays"]) {
@@ -604,7 +605,18 @@ pub(crate) fn overlays(cx: &Cx<'_>, found: &mut Vec<FileDiagnostic>) -> BTreeMap
             continue;
         };
         let source = match (fields.path, fields.url, fields.key) {
-            (Some(dir), None, _) => OverlaySource::Path(dir),
+            (Some(dir), None, None) => OverlaySource::Path(dir),
+            (Some(_), None, Some(_)) => {
+                found.push(helped(
+                    cx.error(
+                        "C1701",
+                        &["system", "overlays", name, "key"],
+                        format!("overlay {name}: key is set without url"),
+                    ),
+                    "remove key, which only a published overlay needs",
+                ));
+                continue;
+            }
             (None, Some(url), Some(key)) => OverlaySource::Url { url, key },
             (None, Some(_), None) => {
                 found.push(helped(
