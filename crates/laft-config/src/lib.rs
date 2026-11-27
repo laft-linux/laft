@@ -465,20 +465,23 @@ pub fn load_with_options(
     load_options: LoadOptions,
 ) -> Result<Loaded, Report> {
     let (package_module, notes) = options::render(options);
-    let Evaluation {
-        checked,
-        evaluated,
-        warnings,
-    } = evaluate_with(
+    let (
+        Evaluation {
+            checked,
+            evaluated,
+            warnings,
+        },
+        trust,
+    ) = evaluate_host(
         root_dir,
         &root_dir.join("system.stav"),
-        &package_module,
+        host::host(root_dir, &package_module),
         load_options,
     )?;
     let cx = convert::Cx::new(&checked, &evaluated);
     let mut found = warnings.iter().cloned().collect::<Vec<_>>();
     found.extend(option_notes(&notes));
-    let config = validate::validate(&cx, packages, recipe_repo, &mut found);
+    let config = validate::validate(&cx, packages, recipe_repo, &trust, &mut found);
     let report = evaluated.diagnostics(found);
     let files = checked
         .inputs()
@@ -562,11 +565,14 @@ pub fn repos(root_dir: &Path) -> Result<BTreeMap<Name, Repo>, Report> {
 /// validation fail. Any warnings are retained alongside the errors.
 pub fn repos_with_options(root_dir: &Path, options: LoadOptions) -> Result<Repositories, Report> {
     let host = host::host_lenient(root_dir);
-    let Evaluation {
-        checked,
-        evaluated,
-        warnings,
-    } = evaluate_host(root_dir, &root_dir.join("system.stav"), host, options)?;
+    let (
+        Evaluation {
+            checked,
+            evaluated,
+            warnings,
+        },
+        _,
+    ) = evaluate_host(root_dir, &root_dir.join("system.stav"), host, options)?;
     let cx = convert::Cx::new(&checked, &evaluated);
     let mut found = warnings.iter().cloned().collect::<Vec<_>>();
     let repos = convert::repos(&cx, &mut found);
@@ -691,14 +697,17 @@ fn evaluate_with(
         host::host(root_dir, package_module),
         options,
     )
+    .map(|(evaluation, _)| evaluation)
 }
 
+/// Checks and evaluates `entry` with `host`, and returns the permission
+/// checks of the sources, so that later checks report each path once.
 fn evaluate_host(
     root_dir: &Path,
     entry: &Path,
     mut host: stav::Host,
     options: LoadOptions,
-) -> Result<Evaluation, Report> {
+) -> Result<(Evaluation, trust::Trust), Report> {
     let loader = loader::DiskLoader::with_options(root_dir, options);
     host.loader = Box::new(loader.clone());
     let root = stav::RootSpec {
@@ -718,11 +727,12 @@ fn evaluate_host(
         .eval(&stav::Limits::default())
         .map_err(|errors| checked.diagnostics(errors.iter().chain(report.iter()).cloned()))?;
     let warnings = report;
-    Ok(Evaluation {
+    let evaluation = Evaluation {
         checked,
         evaluated,
         warnings,
-    })
+    };
+    Ok((evaluation, loader.trust))
 }
 
 /// Checks path expressions in every source, including unused declarations.

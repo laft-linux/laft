@@ -59,6 +59,39 @@ impl Trust {
         Ok(safe || self.options.allow_unsafe_permissions)
     }
 
+    /// Checks `root` and the directories on the path to it, then every file
+    /// and directory below it. Symbolic links are checked and followed, and
+    /// a directory reached twice is walked once.
+    ///
+    /// # Errors
+    ///
+    /// Returns an I/O error if a path cannot be inspected or a directory
+    /// cannot be listed.
+    pub(crate) fn check_tree(&self, root: &Path, at: Option<(FileId, Span)>) -> io::Result<bool> {
+        if !self.enabled {
+            return Ok(true);
+        }
+        let mut trusted = self.check(root, at)?;
+        let mut walked = BTreeSet::new();
+        let mut pending = vec![fs::canonicalize(root)?];
+        while let Some(dir) = pending.pop() {
+            if !walked.insert(dir.clone()) {
+                continue;
+            }
+            let mut children = fs::read_dir(&dir)?
+                .map(|entry| entry.map(|entry| entry.path()))
+                .collect::<io::Result<Vec<_>>>()?;
+            children.sort();
+            for child in children {
+                trusted &= self.check(&child, at)?;
+                if fs::metadata(&child)?.is_dir() {
+                    pending.push(fs::canonicalize(&child)?);
+                }
+            }
+        }
+        Ok(trusted)
+    }
+
     /// Checks the opened inode's ownership, mode and effective access ACL.
     ///
     /// `path` labels findings only. The caller must check the path chain too.

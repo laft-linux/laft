@@ -922,3 +922,82 @@ fn numeric_permission_ids_do_not_use_host_account_names() {
         },
     );
 }
+
+/// A configuration directory with the path overlay `mine` and one recipe.
+fn overlay_dir() -> laft_test::TempDir {
+    config_dir(&[
+        (
+            "system.stav",
+            &system("overlay mine { path = ./overlays/mine }"),
+        ),
+        (
+            "overlays/mine/recipes.stav",
+            "recipe_repo mine {\n  extends = [\"core\"]\n}\n",
+        ),
+        (
+            "overlays/mine/recipes/hello/package.stav",
+            "package hello {}\n",
+        ),
+    ])
+}
+
+#[test]
+fn a_group_writable_overlay_file_is_refused_and_the_override_warns() {
+    privileged(
+        "a_group_writable_overlay_file_is_refused_and_the_override_warns",
+        || {
+            let dir = overlay_dir();
+            let file = dir.path().join("overlays/mine/recipes/hello/package.stav");
+            if let Err(error) = chown(&file, None, Some(1)) {
+                eprintln!(
+                    "skipping group-writable overlay case: namespace id is not mapped: {error}"
+                );
+                return;
+            }
+            mode(&file, 0o664);
+            let expected = format!("{} is writable by group \"other\"", file.display());
+            let report = strict_load(dir.path()).expect_err("a group-writable overlay file");
+            assert!(
+                permissions(&report, Severity::Error).contains(&expected),
+                "{report}"
+            );
+            let loaded = laft_config::load_with_options(
+                dir.path(),
+                &any_package,
+                &|_| Ok(Vec::new()),
+                &IndexOptions::default(),
+                support::fixture_options(),
+            )
+            .expect("the override permits a group-writable overlay file");
+            assert!(
+                permissions(&loaded.warnings, Severity::Warning).contains(&expected),
+                "{}",
+                loaded.warnings
+            );
+        },
+    );
+}
+
+#[test]
+fn every_directory_inside_an_overlay_is_checked() {
+    privileged("every_directory_inside_an_overlay_is_checked", || {
+        let dir = overlay_dir();
+        let recipes = dir.path().join("overlays/mine/recipes");
+        mode(&recipes, 0o777);
+        let report = strict_load(dir.path()).expect_err("a world-writable overlay directory");
+        let expected = format!("{} is writable by other users", recipes.display());
+        assert!(
+            permissions(&report, Severity::Error).contains(&expected),
+            "{report}"
+        );
+    });
+}
+
+#[test]
+fn a_safe_overlay_is_trusted() {
+    privileged("a_safe_overlay_is_trusted", || {
+        let dir = overlay_dir();
+        let loaded = strict_load(dir.path()).expect("every overlay file belongs to root");
+        assert!(loaded.warnings.is_empty(), "{}", loaded.warnings);
+    });
+}
