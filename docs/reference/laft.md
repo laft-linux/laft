@@ -38,6 +38,7 @@ Show what `laft apply` would change, without changing anything.
 | `--upgrade` | Ignore the installed versions and take the newest ones. |
 | `--refresh` | Sync indexes even if they are fresh. |
 | `--exit-code` | Exit with status 12 when the plan contains changes. |
+| `--build-missing` | Build the packages no repository publishes, for this run. The plan lists them under `build from recipe snapshots`. |
 | `--allow-unsafe-permissions` | Warn instead of rejecting unsafe configuration permissions for this run. |
 
 ### `laft apply`
@@ -55,6 +56,7 @@ Build a generation from the configuration and activate it. It prints the plan an
 | `-m`, `--message <MESSAGE>` | Store a message with the generation. |
 | `--adopt <PATH>` | Move this unmanaged `/etc` file aside instead of failing. Repeatable. |
 | `--force` | Build a generation even when nothing changed. |
+| `--build-missing` | Build the packages no repository publishes, for this run, as `build { missing = build }` does. Without it or that setting, such a package fails the resolution with `S011`. |
 | `--no-gc` | Skip the automatic garbage collection. |
 | `--allow-unsafe-permissions` | Warn instead of rejecting unsafe configuration permissions for this run. |
 
@@ -181,11 +183,15 @@ The same as `laft rescue`, with the mounted system given as `DIR`.
 |---|---|
 | `laft repo sync [NAMES]...` | Sync indexes now. Every enabled repository by default. Explicit names must be configured and enabled, or the command exits with status 2 before syncing any repository. |
 | `laft repo list` | List the configured repositories. |
+| `laft repo serve [--listen <ADDR>]` | Serve the local repository, the packages this machine built, read-only over HTTP, until the process is stopped. `ADDR` is an address like `127.0.0.1:7979`, which is the default. |
+| `laft repo key <REPOSITORY>` | Print the public key of the local repository, generating the key when no local build has made one yet. It takes the lock, so it needs root. Only `local` has a key on the machine, and any other name exits with status 2. |
 | `laft repo reset <NAME>` | Forget the accepted index and keys of a repository. |
 | `laft view list` | List the views besides the system view. |
 | `laft view show <NAME>` | Show a view. |
 | `laft view build [NAMES]...` | Rebuild views with the system view pinned. Every view by default. Takes the options of `apply` except `--allow-unsafe-permissions`. |
 | `laft enter <VIEW> [-- <COMMAND>...]` | Run a command inside a view, through the setuid `laft-enter`. The login shell by default. |
+
+The local repository lives at `/laft/local`, and its index is signed with the key in `/laft/state/local.key`. Another machine adds a served repository like any other, with the output of `laft repo key local` as its `key` and `allow_http = true` for a plain `http://` URL. `laft repo serve` answers only `GET` and `HEAD` for regular files below the repository and resumes partial downloads. It lists no directories, follows no symlinks and accepts no uploads. It reports every request on standard error unless `--quiet` is given, and with `--json` it prints the address it listens on as one JSON document. Before it starts serving, it signs the index again when the index would expire within a day. See [sharing local builds](../guide/options#sharing-local-builds).
 
 ## Services
 

@@ -23,6 +23,21 @@ laft-build --root ~/.cache/laft-bootstrap/build \
 
 Package arguments are package names, optionally with a variant, such as `zlib` or `busybox:static`.
 
+## Package options
+
+These are global options too, so they go before the command. Each value is written `PKG.OPTION=VALUE`, where `VALUE` is `true`, `false` or a tag. Repeat an option for more values.
+
+| Option | Meaning |
+|---|---|
+| `--set <PKG.OPTION=VALUE>` | Evaluate the recipe of `PKG` with this option value, and fix the value in the build views of the run. |
+| `--option <PKG.OPTION=VALUE>` | Fix an option value in the build views of the run, without changing the evaluation of any recipe. |
+| `--prefer <PKG.OPTION=VALUE>` | Prefer an option value in the build views of the run. A preference does not refuse a package built with another value. |
+| `--dep-options <CONTEXT\|DEFAULTS>` | The option values the build views resolve with: `context`, the values of `--set`, `--option` and `--prefer`, or `defaults`, the declared defaults of the recipes. `context` by default. |
+
+`--set` refuses a package that no recipe repository defines, and evaluating a recipe with an option it does not declare, or with a tag the option does not take, fails with `R073`. `--option` and `--prefer` accept any package name, because a build view may hold a package that the recipe repositories of the run do not build. `laft` passes the option values of a system to its local builds as `--option` and `--prefer`, or passes `--dep-options defaults` when the configuration sets `build { dep_options = defaults }`.
+
+The build views are those of `plan`, `build` and `shell`, and of the steps of a stage that build into the store. With `--dep-options defaults`, they ignore the values of all three options, while `--set` still evaluates the recipes it names. `stage` evaluates its packages with the fixed values of both `--set` and `--option`, and ignores `--dep-options`. See [Package options and profiles](../guide/options).
+
 ## Options of builds
 
 `build`, `shell`, `bootstrap` and `stage` share these:
