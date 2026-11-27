@@ -2,7 +2,7 @@
 
 mod support;
 
-use laft_build::{Error, Fetch, Repos};
+use laft_build::{Error, Fetch, RecipeRepo, Repos};
 
 fn overlay(dir: &std::path::Path, recipe: &str) -> std::path::PathBuf {
     support::write_repo(
@@ -134,6 +134,26 @@ fn an_overlay_extends_only_repositories_listed_before_it() {
         problems[0].message,
         "recipe repository personal extends core, which is not listed before it"
     );
+}
+
+#[test]
+fn an_overlay_opens_alone_and_names_what_it_extends() {
+    let dir = laft_test::tempdir();
+    let personal = overlay(dir.path(), "package ripgrep {}\n");
+    let repo = RecipeRepo::open(&personal).expect("the descriptor is valid");
+    assert_eq!(repo.name.as_str(), "personal");
+    let extends: Vec<&str> = repo.extends.iter().map(|name| name.as_str()).collect();
+    assert_eq!(extends, ["core"]);
+}
+
+#[test]
+fn a_directory_without_a_descriptor_is_not_a_recipe_repository() {
+    let dir = laft_test::tempdir();
+    assert!(RecipeRepo::open(dir.path()).is_err());
+    let Err(Error::Problems(problems)) = RecipeRepo::open(&dir.path().join("missing")) else {
+        panic!("a missing directory cannot be opened");
+    };
+    assert_eq!(problems[0].code, "R004");
 }
 
 #[test]

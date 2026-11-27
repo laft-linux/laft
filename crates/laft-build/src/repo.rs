@@ -61,6 +61,27 @@ pub struct RecipeRepo {
     pub profiles: BTreeMap<String, Profile>,
 }
 
+impl RecipeRepo {
+    /// Opens the descriptor of the recipe repository at `path` on its own,
+    /// without the repositories it extends and without its recipes.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`Report`] of a descriptor that is missing or does not
+    /// evaluate, or the problem `R004` for a directory that cannot be
+    /// opened or a descriptor without exactly one valid `recipe_repo`
+    /// block.
+    pub fn open(path: &Path) -> Result<Self, Error> {
+        let real = fs::canonicalize(path).map_err(|e| {
+            Error::Problems(vec![Problem::new(
+                "R004",
+                format!("recipe repository {} cannot be opened: {e}", path.display()),
+            )])
+        })?;
+        descriptor(&real)
+    }
+}
+
 /// One extra option set a repository publishes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PublishSet {
@@ -142,14 +163,7 @@ impl Repos {
         let mut problems = Vec::new();
         let mut packages: BTreeMap<Name, Vec<usize>> = BTreeMap::new();
         for path in paths {
-            let path = path.as_ref();
-            let real = fs::canonicalize(path).map_err(|e| {
-                Error::Problems(vec![Problem::new(
-                    "R004",
-                    format!("recipe repository {} cannot be opened: {e}", path.display()),
-                )])
-            })?;
-            let repo = descriptor(&real)?;
+            let repo = RecipeRepo::open(path.as_ref())?;
             if repos.iter().any(|r| r.name == repo.name) {
                 problems.push(Problem::new(
                     "R004",
@@ -168,7 +182,7 @@ impl Repos {
                 }
             }
             let index = repos.len();
-            for name in recipe_dirs(&real, &mut problems) {
+            for name in recipe_dirs(&repo.path, &mut problems) {
                 packages.entry(name).or_default().push(index);
             }
             repos.push(repo);
