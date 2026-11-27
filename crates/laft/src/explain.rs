@@ -284,6 +284,11 @@ const TEXTS: &[(&str, &str, &str)] = &[
         "configuration files must be writable only by root (chmod g-w, o-w)",
     ),
     (
+        "C1701",
+        "An overlay sets both or neither of `path` and `url`, or sets `url` without `key`.",
+        "Keep `path` for a recipe repository in the configuration directory, or set `url` and `key` for a published one.",
+    ),
+    (
         "S001",
         "No candidate matches a request.",
         "Check the name, version prefix and variant with `laft search`, or sync the indexes.",

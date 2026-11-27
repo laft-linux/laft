@@ -76,6 +76,7 @@
 //! | `C1302` | privileged file that grants nothing |
 //! | `C1303` | invalid capability text |
 //! | `C1304` | configuration path not owned or writable only by root |
+//! | `C1701` | overlay without exactly one of `path` and `url`, or with `url` but no `key` |
 
 #![forbid(unsafe_code)]
 
@@ -88,7 +89,7 @@ mod trust;
 mod validate;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use laft_activate::{BootConfig, EtcConfig, Security};
 use laft_core::{Blake3Hash, Name, OptionValue, PkgRef};
@@ -158,6 +159,8 @@ pub struct SystemConfig {
     pub build: Build,
     /// The package repositories, by name.
     pub repos: BTreeMap<Name, Repo>,
+    /// The recipe overlays, by name.
+    pub overlays: BTreeMap<String, Overlay>,
 }
 
 /// The option declarations and profile values the enabled repositories
@@ -361,6 +364,31 @@ pub struct Repo {
     pub enable: bool,
     /// Whether `http://` URLs are permitted.
     pub allow_http: bool,
+}
+
+/// A recipe overlay that the system builds packages from directly.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Overlay {
+    /// Where its recipes come from.
+    pub source: OverlaySource,
+    /// Overlays apply in this order, lowest first, then by name.
+    pub order: i64,
+    /// Whether the overlay is used.
+    pub enable: bool,
+}
+
+/// Where the recipes of an overlay come from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OverlaySource {
+    /// A recipe repository in the configuration directory.
+    Path(PathBuf),
+    /// A repository whose signed index carries a recipe snapshot.
+    Url {
+        /// The base URL.
+        url: String,
+        /// The root public key, as written.
+        key: String,
+    },
 }
 
 /// Loads the system configuration whose entry file is

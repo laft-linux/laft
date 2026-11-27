@@ -2,6 +2,7 @@
 //! the source of each part of it.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 
 use laft_activate::{BootConfig, EtcConfig, Fs, Group};
 use laft_core::{Name, PkgRef, Variant, is_valid_name};
@@ -15,7 +16,7 @@ use stav::{
     AttrPath, Checked, Diagnostic, Evaluated, FileDiagnostic, FileId, SourceSpan, Span, Value,
 };
 
-use crate::{Gc, Repo, View, host};
+use crate::{Gc, Overlay, OverlaySource, Repo, View, host};
 
 /// The evaluated configuration, with the means to point diagnostics at its
 /// sources.
@@ -579,6 +580,72 @@ pub(crate) fn repos(cx: &Cx<'_>, found: &mut Vec<FileDiagnostic>) -> BTreeMap<Na
             allow_http: fields.allow_http,
         };
         out.insert(name, repo);
+    }
+    out
+}
+
+/// The fields of an overlay as written.
+#[derive(Deserialize)]
+struct OverlayFields {
+    path: Option<PathBuf>,
+    url: Option<String>,
+    key: Option<String>,
+    order: i64,
+    enable: bool,
+}
+
+/// Converts the overlays, after recording every overlay that does not set
+/// exactly one of `path` and `url`, or sets `url` without `key` (`C1701`).
+pub(crate) fn overlays(cx: &Cx<'_>, found: &mut Vec<FileDiagnostic>) -> BTreeMap<String, Overlay> {
+    let mut out = BTreeMap::new();
+    for (name, _) in entries(cx, &["system", "overlays"]) {
+        let path = ["system", "overlays", name];
+        let Some(fields) = cx.get::<OverlayFields>(&path, found) else {
+            continue;
+        };
+        let source = match (fields.path, fields.url, fields.key) {
+            (Some(dir), None, _) => OverlaySource::Path(dir),
+            (None, Some(url), Some(key)) => OverlaySource::Url { url, key },
+            (None, Some(_), None) => {
+                found.push(helped(
+                    cx.error(
+                        "C1701",
+                        &["system", "overlays", name, "url"],
+                        format!("overlay {name}: url is set without key"),
+                    ),
+                    "set key to the root public key of the repository",
+                ));
+                continue;
+            }
+            (Some(_), Some(_), _) => {
+                found.push(helped(
+                    cx.error(
+                        "C1701",
+                        &path,
+                        format!("overlay {name}: both path and url are set"),
+                    ),
+                    "keep path for a recipe repository on this machine, or url for a published one",
+                ));
+                continue;
+            }
+            (None, None, _) => {
+                found.push(helped(
+                    cx.error(
+                        "C1701",
+                        &path,
+                        format!("overlay {name}: neither path nor url is set"),
+                    ),
+                    "set path to a recipe repository on this machine, or url and key for a published one",
+                ));
+                continue;
+            }
+        };
+        let overlay = Overlay {
+            source,
+            order: fields.order,
+            enable: fields.enable,
+        };
+        out.insert(name.clone(), overlay);
     }
     out
 }

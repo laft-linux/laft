@@ -46,3 +46,8 @@ fn configuration_trust_explains_ownership_ancestors_and_the_temporary_override()
         "{text}"
     );
 }
+
+#[test]
+fn every_overlay_code_is_explained() {
+    assert!(explain("C1701").is_some());
+}

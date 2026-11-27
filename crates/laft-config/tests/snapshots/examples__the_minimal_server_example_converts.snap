@@ -584,4 +584,5 @@ SystemConfig {
         workers: 0,
     },
     repos: {},
+    overlays: {},
 }

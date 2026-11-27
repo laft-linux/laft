@@ -48,6 +48,7 @@ pub(crate) fn validate(
         gc: convert::gc(cx, found)?,
         build: convert::build(cx, found)?,
         repos: convert::repos(cx, found),
+        overlays: convert::overlays(cx, found),
         etc: etc?,
         boot: boot?,
         services: services?,

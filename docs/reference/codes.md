@@ -81,6 +81,7 @@ Stav checks types, refinements, required fields and references. Before root eval
 | `C1302` | A privileged file grants nothing. | Set a setuid or setgid mode or capabilities, or remove the entry. |
 | `C1303` | The capability text is invalid. | Write it like `cap_net_raw=ep`. |
 | `C1304` | A configuration source, path-literal target, symlink or ancestor is not owned by root, is writable by a non-root group, or is writable by others. Checked only when the effective uid is 0. | Restore root ownership and remove unsafe writes: configuration files must be writable only by root (chmod g-w, o-w). Group writes are permitted only for gid 0. `apply`, `plan`, `check` and `upgrade` accept `--allow-unsafe-permissions` to warn instead for one run. |
+| `C1701` | An overlay sets both or neither of `path` and `url`, or sets `url` without `key`. | Keep `path` for a recipe repository in the configuration directory, or set `url` and `key` for a published one. |
 
 ## Resolution
 
