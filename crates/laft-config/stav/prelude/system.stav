@@ -35,6 +35,9 @@ struct System {
   sysctl:        Map<Str, Data> = {}
   ## Package repositories. Block label: the repository name.
   repos:         Map<Str, Repo> = {} block repo
+  ## Recipe overlays the system builds packages from. Block label: the
+  ## overlay name.
+  overlays:      Map<Str, Overlay> = {} block overlay
   ## Packages in the system view.
   packages:      Set<Pkg> = []
   ## The chosen member of each alternatives group, for the system view.
@@ -194,6 +197,25 @@ struct Repo {
   enable:     Bool = true
   ## Permit http:// URLs.
   allow_http: Bool = false
+}
+
+## A recipe overlay that the system builds packages from directly, without
+## publishing it first. Block label: the overlay name. Exactly one of path
+## and url is set.
+struct Overlay {
+  ## A recipe repository in the configuration directory, for example
+  ## ./overlays/mine.
+  path:   Option<Path>
+  ## The base URL of a repository whose signed index carries a recipe
+  ## snapshot.
+  url:    Option<Str>
+  ## The root public key of url: the base64 line of a minisign public key.
+  ## Required with url.
+  key:    Option<Str>
+  ## Overlays apply in this order, lowest first, then by name.
+  order:  Int = 0
+  ## Whether the overlay is used.
+  enable: Bool = true
 }
 
 ## Retention policy for generations and automatic collection.

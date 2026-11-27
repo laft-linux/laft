@@ -28,6 +28,7 @@ Everything that describes one machine.
 | `kernel` | `Kernel` | `Kernel {}` | Kernel modules to load, blacklist and configure. |
 | `sysctl` | `Map<Str, Data>` | `{}` | Kernel parameters by key, for example "vm.swappiness". Values are integers, strings or booleans. |
 | `repos` | `Map<Str, Repo>` | `{}` | Package repositories. Block label: the repository name. Written as `repo` blocks. |
+| `overlays` | `Map<Str, Overlay>` | `{}` | Recipe overlays the system builds packages from. Block label: the overlay name. Written as `overlay` blocks. |
 | `packages` | `Set<Pkg>` | `[]` | Packages in the system view. |
 | `alternatives` | `Map<Str, Pkg>` | `{}` | The chosen member of each alternatives group, for the system view. |
 | `views` | `Map<Str, View>` | `{}` | Views besides the system view. Block label: the view name. Written as `view` blocks. |
@@ -141,6 +142,18 @@ A package repository. Block label: the repository name.
 | `priority` | `Int` | `0` | Higher wins when several repositories offer a package. |
 | `enable` | `Bool` | `true` | Whether the repository is used. |
 | `allow_http` | `Bool` | `false` | Permit http:// URLs. |
+
+### `Overlay`
+
+A recipe overlay that the system builds packages from directly, without publishing it first. Block label: the overlay name. Exactly one of path and url is set.
+
+| Field | Type | Default | Meaning |
+|---|---|---|---|
+| `path` | `Option<Path>` |  | A recipe repository in the configuration directory, for example ./overlays/mine. |
+| `url` | `Option<Str>` |  | The base URL of a repository whose signed index carries a recipe snapshot. |
+| `key` | `Option<Str>` |  | The root public key of url: the base64 line of a minisign public key. Required with url. |
+| `order` | `Int` | `0` | Overlays apply in this order, lowest first, then by name. |
+| `enable` | `Bool` | `true` | Whether the overlay is used. |
 
 ### `Gc`
 
