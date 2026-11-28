@@ -86,7 +86,7 @@ Stav checks types, refinements, required fields and references. Before root eval
 | `C1703` | An overlay's `path` does not exist, cannot be read, holds an entry that cannot be read or a symbolic link without a target, or is not a recipe repository: a directory whose `recipes.stav` declares one `recipe_repo` block. The message names the entry that failed. | Point `path` at the overlay's directory in the configuration directory, give it a `recipes.stav`, and fix or remove the entry the message names. |
 | `C1704` | An overlay's `url` is not an `https://` or `file://` URL. | Publish the overlay over `https://`, or use `file://` for a local copy. |
 | `C1705` | An overlay's `key` is not a minisign public key. | Paste the base64 line of the overlay repository's `.pub` file. |
-| `C1706` | An overlay name is not a package name. | Use lowercase letters, digits and `-`. |
+| `C1706` | An overlay name is not a package name, or a `repo` block has the same name. Builds record overlays and repositories by name, so the two must differ. | Rename the overlay, using lowercase letters, digits and `-`. |
 
 ## Resolution
 

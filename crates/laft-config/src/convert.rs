@@ -595,7 +595,8 @@ struct OverlayFields {
 }
 
 /// Converts the overlays, after recording every overlay name that is not
-/// a package name (`C1706`), every overlay that does not set exactly one
+/// a package name or is also the name of a repository (`C1706`), every
+/// overlay that does not set exactly one
 /// of `path` and `url`, or sets only one of `url` and `key` (`C1701`),
 /// every URL that is not `https://` or `file://` (`C1704`) and every key
 /// that is not a minisign public key (`C1705`).
@@ -606,13 +607,24 @@ pub(crate) fn overlays(cx: &Cx<'_>, found: &mut Vec<FileDiagnostic>) -> BTreeMap
         let Some(fields) = cx.get::<OverlayFields>(&path, found) else {
             continue;
         };
-        let label = name.parse::<Name>().map_err(|_| {
+        let mut label = name.parse::<Name>().map_err(|_| {
             found.push(cx.error(
                 "C1706",
                 &path,
                 format!("`{name}` cannot name an overlay: it must be a package name"),
             ));
         });
+        if cx.value(&["system", "repos", name]).is_some() {
+            found.push(helped(
+                cx.error(
+                    "C1706",
+                    &path,
+                    format!("`{name}` cannot name an overlay: a repository has that name"),
+                ),
+                "rename the overlay, because builds record overlays and repositories by name",
+            ));
+            label = Err(());
+        }
         let source = match (fields.path, fields.url, fields.key) {
             (Some(dir), None, None) => OverlaySource::Path(dir),
             (Some(_), None, Some(_)) => {

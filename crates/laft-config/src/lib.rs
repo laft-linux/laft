@@ -81,7 +81,7 @@
 //! | `C1703` | overlay path that does not exist, cannot be read, holds an unreadable entry or a symbolic link without a target, or is not a recipe repository |
 //! | `C1704` | overlay URL that is not `https://` or `file://` |
 //! | `C1705` | overlay key that is not a minisign public key |
-//! | `C1706` | overlay name that is not a package name |
+//! | `C1706` | overlay name that is not a package name, or that a repository also has |
 
 #![forbid(unsafe_code)]
 

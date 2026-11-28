@@ -310,8 +310,8 @@ const TEXTS: &[(&str, &str, &str)] = &[
     ),
     (
         "C1706",
-        "An overlay name is not a package name.",
-        "Use lowercase letters, digits and `-`.",
+        "An overlay name is not a package name, or a `repo` block has the same name. Builds record overlays and repositories by name, so the two must differ.",
+        "Rename the overlay, using lowercase letters, digits and `-`.",
     ),
     (
         "S001",

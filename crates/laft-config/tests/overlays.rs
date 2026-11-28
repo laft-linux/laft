@@ -279,3 +279,11 @@ fn a_bad_overlay_name_does_not_hide_the_other_errors_of_its_block() {
     let (codes, _) = rejected(r#"overlay "My_Overlay" { order = 1 }"#);
     assert_eq!(codes, ["C1706", "C1701"]);
 }
+
+#[test]
+fn an_overlay_may_not_share_its_name_with_a_repository() {
+    let body = format!(r#"overlay core {{ url = "https://x.example", key = "{KEY}" }}"#);
+    let report = load_body(&body).expect_err("core names the base repository");
+    assert_eq!(codes(&report), ["C1706"]);
+    assert!(first(&report).message.contains("core"), "{report}");
+}
