@@ -295,8 +295,8 @@ const TEXTS: &[(&str, &str, &str)] = &[
     ),
     (
         "C1703",
-        "An overlay's `path` does not exist, cannot be read, or is not a recipe repository: a directory whose recipes.stav declares one `recipe_repo` block.",
-        "Point `path` at the overlay's directory in the configuration directory, and give it a recipes.stav.",
+        "An overlay's `path` does not exist, cannot be read, holds an entry that cannot be read or a symbolic link without a target, or is not a recipe repository: a directory whose recipes.stav declares one `recipe_repo` block. The message names the entry that failed.",
+        "Point `path` at the overlay's directory in the configuration directory, give it a recipes.stav, and fix or remove the entry the message names.",
     ),
     (
         "C1704",

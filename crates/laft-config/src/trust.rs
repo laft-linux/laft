@@ -59,33 +59,46 @@ impl Trust {
         Ok(safe || self.options.allow_unsafe_permissions)
     }
 
-    /// Checks `root` and the directories on the path to it, then every file
-    /// and directory below it. Symbolic links are checked and followed, and
-    /// a directory reached twice is walked once.
+    /// Walks `root` and every file and directory below it, following
+    /// symbolic links and walking a directory reached twice once. When
+    /// permissions are enforced, `root`, the directories on the path to it
+    /// and every entry below it are checked as [`Trust::check`] does.
     ///
     /// # Errors
     ///
-    /// Returns an I/O error if a path cannot be inspected or a directory
-    /// cannot be listed.
+    /// Returns an I/O error whose message starts with the path of the entry
+    /// that failed: one that cannot be inspected, a directory that cannot be
+    /// listed, or a symbolic link whose target does not exist.
     pub(crate) fn check_tree(&self, root: &Path, at: Option<(FileId, Span)>) -> io::Result<bool> {
-        if !self.enabled {
-            return Ok(true);
-        }
-        let mut trusted = self.check(root, at)?;
+        let mut trusted = self.check(root, at).map_err(named(root))?;
         let mut walked = BTreeSet::new();
-        let mut pending = vec![fs::canonicalize(root)?];
+        let mut pending = vec![fs::canonicalize(root).map_err(named(root))?];
         while let Some(dir) = pending.pop() {
             if !walked.insert(dir.clone()) {
                 continue;
             }
-            let mut children = fs::read_dir(&dir)?
-                .map(|entry| entry.map(|entry| entry.path()))
-                .collect::<io::Result<Vec<_>>>()?;
+            let mut children = fs::read_dir(&dir)
+                .and_then(|entries| {
+                    entries
+                        .map(|entry| entry.map(|entry| entry.path()))
+                        .collect::<io::Result<Vec<_>>>()
+                })
+                .map_err(named(&dir))?;
             children.sort();
             for child in children {
-                trusted &= self.check(&child, at)?;
-                if fs::metadata(&child)?.is_dir() {
-                    pending.push(fs::canonicalize(&child)?);
+                let target = fs::metadata(&child).map_err(|e| {
+                    if fs::symlink_metadata(&child).is_ok_and(|m| m.is_symlink()) {
+                        io::Error::new(
+                            e.kind(),
+                            format!("{}: the symbolic link has no target", child.display()),
+                        )
+                    } else {
+                        named(&child)(e)
+                    }
+                })?;
+                trusted &= self.check(&child, at).map_err(named(&child))?;
+                if target.is_dir() {
+                    pending.push(fs::canonicalize(&child).map_err(named(&child))?);
                 }
             }
         }
@@ -296,6 +309,12 @@ fn inspect_metadata(
             help: HELP,
         }
     }))
+}
+
+/// Returns a function that puts `path` in front of the message of an I/O
+/// error.
+fn named(path: &Path) -> impl Fn(io::Error) -> io::Error + '_ {
+    move |e| io::Error::new(e.kind(), format!("{}: {e}", path.display()))
 }
 
 fn account_name(database: &str, id: u32, numeric_ids: bool) -> String {

@@ -218,3 +218,58 @@ fn an_overlay_that_extends_a_disabled_repository_is_rejected() {
         "{message}"
     );
 }
+
+/// The first error of `report`.
+fn first(report: &laft_config::Report) -> &stav::Diagnostic {
+    &report.iter().next().expect("one error").diagnostic
+}
+
+#[test]
+fn a_dangling_symlink_inside_an_overlay_is_rejected_by_name() {
+    let body = format!("system {{\n{DISKS}\n  overlay mine {{ path = ./overlays/mine }}\n}}\n");
+    let dir = config_dir(&[
+        ("system.stav", &body),
+        (
+            "overlays/mine/recipes.stav",
+            "recipe_repo mine {\n  extends = [\"core\"]\n}\n",
+        ),
+    ]);
+    let link = dir.path().join("overlays/mine/dangling");
+    std::os::unix::fs::symlink("missing", &link).expect("symlink");
+    let report = load(dir.path()).expect_err("the link has no target");
+    assert_eq!(codes(&report), ["C1703"]);
+    let message = &first(&report).message;
+    assert!(message.contains(&link.display().to_string()), "{message}");
+}
+
+#[test]
+fn an_unreadable_directory_inside_an_overlay_is_rejected_by_name() {
+    if rustix::process::geteuid().is_root() {
+        eprintln!("skipping: root can read a directory with mode 0");
+        return;
+    }
+    let body = format!("system {{\n{DISKS}\n  overlay mine {{ path = ./overlays/mine }}\n}}\n");
+    let dir = config_dir(&[
+        ("system.stav", &body),
+        (
+            "overlays/mine/recipes.stav",
+            "recipe_repo mine {\n  extends = [\"core\"]\n}\n",
+        ),
+        (
+            "overlays/mine/recipes/hello/package.stav",
+            "package hello {}\n",
+        ),
+    ]);
+    let locked = dir.path().join("overlays/mine/recipes");
+    let mode = |bits| {
+        std::fs::set_permissions(&locked, std::os::unix::fs::PermissionsExt::from_mode(bits))
+            .expect("chmod")
+    };
+    mode(0o000);
+    let report = load(dir.path());
+    mode(0o755);
+    let report = report.expect_err("the directory cannot be listed");
+    assert_eq!(codes(&report), ["C1703"]);
+    let message = &first(&report).message;
+    assert!(message.contains(&locked.display().to_string()), "{message}");
+}

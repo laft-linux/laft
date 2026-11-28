@@ -599,11 +599,7 @@ fn check_overlays(
             Ok(true) => {}
             Ok(false) => continue,
             Err(e) => {
-                found.push(cx.error(
-                    "C1703",
-                    &at,
-                    format!("overlay {name}: {shown} cannot be checked: {e}"),
-                ));
+                found.push(cx.error("C1703", &at, format!("overlay {name}: {e}")));
                 continue;
             }
         }

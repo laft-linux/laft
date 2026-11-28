@@ -1001,3 +1001,20 @@ fn a_safe_overlay_is_trusted() {
         assert!(loaded.warnings.is_empty(), "{}", loaded.warnings);
     });
 }
+
+#[test]
+fn a_dangling_symlink_inside_an_overlay_is_rejected_for_root_by_name() {
+    privileged(
+        "a_dangling_symlink_inside_an_overlay_is_rejected_for_root_by_name",
+        || {
+            let dir = overlay_dir();
+            let link = dir.path().join("overlays/mine/recipes/hello/dangling");
+            symlink("missing", &link).expect("symlink");
+            let report = strict_load(dir.path()).expect_err("the link has no target");
+            let codes: Vec<&str> = report.iter().map(|item| item.diagnostic.code).collect();
+            assert_eq!(codes, ["C1703"], "{report}");
+            let message = &report.iter().next().expect("one error").diagnostic.message;
+            assert!(message.contains(&link.display().to_string()), "{message}");
+        },
+    );
+}

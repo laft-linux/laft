@@ -78,7 +78,7 @@
 //! | `C1304` | configuration path not owned or writable only by root |
 //! | `C1701` | overlay without exactly one of `path` and `url`, or with only one of `url` and `key` |
 //! | `C1702` | overlay that extends a repository no enabled `repo` block declares |
-//! | `C1703` | overlay path that does not exist, cannot be read or is not a recipe repository |
+//! | `C1703` | overlay path that does not exist, cannot be read, holds an unreadable entry or a symbolic link without a target, or is not a recipe repository |
 //! | `C1704` | overlay URL that is not `https://` or `file://` |
 //! | `C1705` | overlay key that is not a minisign public key |
 //! | `C1706` | overlay name that is not a package name |
