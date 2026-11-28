@@ -15,7 +15,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use laft_build::{Evaluation, RecipeRepo, Repos};
+use laft_build::{Evaluation, Repos};
 use laft_config::{Loaded, OverlaySource};
 use laft_core::{Name, OptionValue};
 
@@ -201,12 +201,9 @@ fn open(name: &Name, path: &Path) -> Result<Overlay, Failure> {
             format!("overlay {name}: {}", e.to_string().trim_end()),
         )
     };
-    let extends = RecipeRepo::open(path).map_err(failure)?.extends;
-    let names = Repos::open_as(&[(name.clone(), path.to_path_buf())])
-        .map_err(failure)?
-        .packages()
-        .cloned()
-        .collect();
+    let repos = Repos::open_as(&[(name.clone(), path.to_path_buf())]).map_err(failure)?;
+    let extends = repos.repos()[0].extends.clone();
+    let names = repos.packages().cloned().collect();
     Ok(Overlay {
         name: name.clone(),
         path: path.to_path_buf(),
