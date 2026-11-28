@@ -117,33 +117,12 @@ pub(crate) struct SnapshotSource {
 /// variant.
 pub(crate) type SnapshotMap = BTreeMap<(Name, Variant), SnapshotSource>;
 
-/// The repository that owns each package name: the highest priority
-/// that lists it, ties by the greater repository name. The implicit local
-/// repository never owns a name.
-pub(crate) fn owners(indexes: &[RepoIndex]) -> BTreeMap<&Name, &RepoIndex> {
-    let mut by_priority: Vec<&RepoIndex> = indexes
-        .iter()
-        .filter(|repo| repo.name.as_str() != "local")
-        .collect();
-    by_priority.sort_by_key(|repo| {
-        (
-            std::cmp::Reverse(repo.repo.priority),
-            std::cmp::Reverse(repo.name.clone()),
-        )
-    });
-    let mut owner = BTreeMap::new();
-    for repo in by_priority {
-        for entry in &repo.accepted.index.packages {
-            owner.entry(&entry.meta.name).or_insert(repo);
-        }
-    }
-    owner
-}
-
 /// Only a repository that publishes a snapshot contributes. The buildable
-/// of a name comes from the repository that owns it: the highest
-/// priority that lists the name, ties by the greater repository name, as
-/// the option declarations do. An owner without a snapshot leaves the
+/// of a name comes from the repository that owns it, as the resolver
+/// decides: the highest priority that lists the name, as a package or as
+/// withdrawn. A name that several repositories of that priority list has
+/// no buildable, because resolving it is ambiguous. An owner without a
+/// snapshot, or one that lists the name only as withdrawn, leaves the
 /// name to no buildable at all, whatever lower priorities carry. Within
 /// the owner, the newest entry wins. The declared defaults of the owner
 /// are the values a build starts from. The implicit local repository is
@@ -153,15 +132,16 @@ pub(crate) fn owners(indexes: &[RepoIndex]) -> BTreeMap<&Name, &RepoIndex> {
 /// snapshot that would build it, which [`crate::builds`] fetches and
 /// unpacks.
 pub(crate) fn buildables(indexes: &[RepoIndex]) -> (Vec<Buildable>, SnapshotMap) {
-    let owner = owners(indexes);
+    let universe = universe(indexes);
+    let owner = |name: &Name| match universe.owners(name.as_str()) {
+        [only] => Some(*only),
+        _ => None,
+    };
     let mut newest: BTreeMap<(Name, Variant), (&laft_index::IndexEntry, &RepoIndex)> =
         BTreeMap::new();
-    for repo in indexes {
+    for repo in indexes.iter().filter(|repo| repo.name.as_str() != "local") {
         for entry in &repo.accepted.index.packages {
-            if owner
-                .get(&entry.meta.name)
-                .is_none_or(|o| o.name != repo.name)
-            {
+            if owner(&entry.meta.name).is_none_or(|o| *o != repo.name) {
                 continue;
             }
             // The owner builds the name only when it publishes a snapshot.

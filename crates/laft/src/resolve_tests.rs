@@ -265,35 +265,53 @@ fn a_name_owned_by_a_repository_without_a_snapshot_is_not_buildable() {
 }
 
 #[test]
-fn a_priority_tie_gives_the_name_to_the_greater_repository_name() {
+fn a_priority_tie_leaves_the_name_without_a_buildable() {
     let high = repo_index(
         "high",
         5,
         vec![entry(meta_of("mesa", "25.2.0", &[]), "high")],
-        BTreeMap::from([(
-            "mesa".parse().expect("a name"),
-            vec![bool_decl("llvm", false)],
-        )]),
+        BTreeMap::new(),
         true,
     );
     let twin = repo_index(
         "twin",
         5,
         vec![entry(meta_of("mesa", "25.1.0", &[]), "low")],
-        BTreeMap::from([(
-            "mesa".parse().expect("a name"),
-            vec![bool_decl("llvm", true)],
-        )]),
+        BTreeMap::new(),
         true,
     );
-    let found = buildables(&[high, twin]).0;
-    assert_eq!(found.len(), 1);
-    // twin owns mesa: the same priority, the greater name.
-    assert_eq!(found[0].version.to_string(), "25.1.0");
-    assert_eq!(
-        found[0].defaults.get("llvm"),
-        Some(&laft_core::OptionValue::Bool(true))
+    let indexes = [high, twin];
+    let universe = universe(&indexes);
+    assert_eq!(universe.owners("mesa").len(), 2);
+    assert!(buildables(&indexes).0.is_empty());
+}
+
+#[test]
+fn a_name_its_owner_lists_only_as_withdrawn_has_no_buildable() {
+    let core = repo_index(
+        "core",
+        0,
+        vec![entry(meta_of("mesa", "25.2.0", &[]), "core")],
+        BTreeMap::new(),
+        true,
     );
+    let mut withdrawn = repo_index("withdrawn", 5, Vec::new(), BTreeMap::new(), true);
+    let meta = meta_of("mesa", "25.3.0", &[]);
+    withdrawn.accepted.index.yanked = vec![laft_index::Yank {
+        id: entry(meta.clone(), "withdrawn").id,
+        name: meta.name.clone(),
+        version: meta.version.clone(),
+        rev: meta.rev,
+        variant: meta.variant,
+        options: meta.options.clone(),
+        reason: "broken".to_owned(),
+        time: laft_core::Timestamp::from_secs(0),
+    }];
+    let indexes = [core, withdrawn];
+    let universe = universe(&indexes);
+    let owners: Vec<&str> = universe.owners("mesa").iter().map(|n| n.as_str()).collect();
+    assert_eq!(owners, ["withdrawn"]);
+    assert!(buildables(&indexes).0.is_empty());
 }
 
 /// The local repository is never an owner: it publishes no snapshot, so
