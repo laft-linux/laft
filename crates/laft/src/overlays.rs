@@ -318,7 +318,7 @@ fn snapshot(
     let dir = builds::snapshot_dir(env, &snapshot.blake3);
     if fetch {
         builds::unpack_snapshot(env, indexes, &owner.name, snapshot)?;
-    } else if !dir.join("recipes").is_dir() {
+    } else if !dir.is_dir() {
         return Err(Failure::new(
             exit::FAILURE,
             format!(

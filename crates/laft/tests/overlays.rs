@@ -260,3 +260,25 @@ fn a_url_overlay_that_extends_a_base_merges_into_its_recipe() {
     let laft_build::Fetch::Url { urls, .. } = &evaluation.recipes[0].sources[0].fetch;
     assert_eq!(urls, &["https://example.org/hello-2.0.tar.gz"]);
 }
+
+#[test]
+fn a_url_overlay_without_recipes_is_cached_like_any_other() {
+    let fx = fixture!(pkg("hello", "1.0"));
+    fx.configure("", "");
+    fx.laft(&["repo", "sync"]).expect(0);
+    let url = fx.publish_as(
+        "friends",
+        vec![pkg("gadget", "1.0")],
+        Some(&recipes(fx.dir(), "friends", &[])),
+    );
+    fx.configure(
+        "",
+        &format!(
+            "  overlay friends {{ url = \"{url}\", key = \"{}\" }}",
+            fx.public_key()
+        ),
+    );
+    fx.laft(&["check", "--refresh"]).expect(0);
+    fx.laft(&["check", "--refresh"]).expect(0);
+    fx.laft(&["check"]).expect(0);
+}

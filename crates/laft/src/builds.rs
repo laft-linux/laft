@@ -1177,7 +1177,7 @@ pub(crate) fn unpack_snapshot(
     snapshot: &laft_index::RecipeSnapshot,
 ) -> Result<u64, Failure> {
     let dir = snapshot_dir(env, &snapshot.blake3);
-    if dir.join("recipes").is_dir() {
+    if dir.is_dir() {
         return Ok(0);
     }
     let staging = dir.with_file_name(format!(
@@ -1195,7 +1195,7 @@ pub(crate) fn unpack_snapshot(
     }
     if let Err(e) = fs::rename(&staging, &dir) {
         let _ = fs::remove_dir_all(&staging);
-        if !dir.join("recipes").is_dir() {
+        if !dir.is_dir() {
             return Err(Failure::new(
                 exit::FAILURE,
                 format!("{}: {e}", dir.display()),
