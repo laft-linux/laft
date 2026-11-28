@@ -433,7 +433,7 @@ impl Fixture {
     /// into the index, which is where package options are declared.
     pub(crate) fn publish_with_recipes(&self, packages: Vec<Pkg>, recipes: Option<&Path>) {
         let repo = self.dir.path().join("repo");
-        self.index_generation(&repo, "core", packages, recipes);
+        self.index_generation(&repo, "core", packages, recipes, None);
         repo_tool(&["publish", s(&repo), s(&self.dir.path().join("www"))]);
     }
 
@@ -448,7 +448,22 @@ impl Fixture {
     ) -> String {
         let repo = self.dir.path().join(format!("repo-{name}"));
         let www = self.dir.path().join(format!("www-{name}"));
-        self.index_generation(&repo, name, packages, recipes);
+        self.index_generation(&repo, name, packages, recipes, None);
+        repo_tool(&["publish", s(&repo), s(&www)]);
+        format!("file://{}", www.display())
+    }
+
+    /// As [`Self::publish_as`], for an overlay repository whose recipes
+    /// `recipes` extend the repository `core`, whose current index is
+    /// passed as the base. Returns the `file://` URL of the published copy.
+    pub(crate) fn publish_overlay(&self, name: &str, packages: Vec<Pkg>, recipes: &Path) -> String {
+        let repo = self.dir.path().join(format!("repo-{name}"));
+        let www = self.dir.path().join(format!("www-{name}"));
+        let base = self
+            .dir
+            .path()
+            .join("repo/channels/current/x86_64-v3/index.json.zst");
+        self.index_generation(&repo, name, packages, Some(recipes), Some(&base));
         repo_tool(&["publish", s(&repo), s(&www)]);
         format!("file://{}", www.display())
     }
@@ -461,6 +476,7 @@ impl Fixture {
         name: &str,
         packages: Vec<Pkg>,
         recipes: Option<&Path>,
+        base: Option<&Path>,
     ) {
         static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let out = self.dir.path().join(format!(
@@ -487,6 +503,10 @@ impl Fixture {
         if let Some(recipes) = recipes {
             args.push("--recipes".to_owned());
             args.push(s(recipes).to_owned());
+        }
+        if let Some(base) = base {
+            args.push("--with-index".to_owned());
+            args.push(s(base).to_owned());
         }
         args.push(s(&out).to_owned());
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();

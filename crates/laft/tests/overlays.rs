@@ -197,3 +197,66 @@ fn a_url_overlay_with_a_tampered_recipe_snapshot_is_refused() {
         run.stderr
     );
 }
+
+#[test]
+fn a_url_overlay_that_extends_a_base_merges_into_its_recipe() {
+    let fx = fixture!(pkg("hello", "1.0"));
+    let core = fx.dir().join("recipes-core");
+    fs::create_dir_all(core.join("recipes/hello")).expect("writable");
+    fs::write(core.join("recipes.stav"), "recipe_repo core {}\n").expect("writable");
+    fs::write(
+        core.join("recipes/hello/package.stav"),
+        "package hello {\n  version = \"1.0\"\n  summary = \"Say hello\"\n  license = [MIT]\n  \
+         source main {\n    url    = [\"https://example.org/hello-#{self.version}.tar.gz\"]\n    \
+         sha256 = \"sha256:1111111111111111111111111111111111111111111111111111111111111111\"\n  }\n  \
+         build custom {}\n}\n",
+    )
+    .expect("writable");
+    fx.publish_with_recipes(vec![pkg("hello", "1.0")], Some(&core));
+    let friends = fx.dir().join("recipes-friends");
+    fs::create_dir_all(friends.join("recipes/hello")).expect("writable");
+    fs::write(
+        friends.join("recipes.stav"),
+        "recipe_repo friends {\n  extends = [\"core\"]\n}\n",
+    )
+    .expect("writable");
+    fs::write(
+        friends.join("recipes/hello/package.stav"),
+        "package hello {\n  version = force(\"2.0\")\n}\n",
+    )
+    .expect("writable");
+    let url = fx.publish_overlay("friends", vec![pkg("gadget", "1.0")], &friends);
+    let overlay = format!(
+        "  overlay friends {{ url = \"{url}\", key = \"{}\" }}",
+        fx.public_key()
+    );
+    fx.configure("", &overlay);
+    fx.laft(&["repo", "sync"]).expect(0);
+    let run = fx.laft(&["check", "--refresh"]).expect(0);
+    assert!(
+        run.stderr.contains("hello 2.0  friends over core"),
+        "{}",
+        run.stderr
+    );
+    let cache = fx.root().join("laft/cache/recipes");
+    let snapshot = |label: &str| -> PathBuf {
+        fs::read_dir(&cache)
+            .expect("the recipe cache")
+            .map(|entry| entry.expect("an entry").path())
+            .find(|dir| {
+                fs::read_to_string(dir.join("recipes.stav"))
+                    .is_ok_and(|text| text.starts_with(&format!("recipe_repo {label} ")))
+            })
+            .expect("the unpacked snapshot")
+    };
+    let repos = laft_build::Repos::open_as(&[
+        ("core".parse().expect("a name"), snapshot("core")),
+        ("friends".parse().expect("a name"), snapshot("friends")),
+    ])
+    .expect("the snapshots open");
+    let evaluation = repos
+        .evaluate(&"hello".parse().expect("a name"))
+        .expect("the published overlay merges");
+    let laft_build::Fetch::Url { urls, .. } = &evaluation.recipes[0].sources[0].fetch;
+    assert_eq!(urls, &["https://example.org/hello-2.0.tar.gz"]);
+}
