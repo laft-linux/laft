@@ -83,16 +83,8 @@ impl Recipes {
         let repos = Repos::open_as(&opened).map_err(failure)?;
         for name in &names {
             let holders: Vec<&str> = repos
-                .repos()
-                .iter()
-                .take(opened.len() - 1)
-                .filter(|repo| {
-                    repo.path
-                        .join("recipes")
-                        .join(name.as_str())
-                        .join("package.stav")
-                        .is_file()
-                })
+                .repos_with(name)
+                .filter(|repo| repo.name != alone.name)
                 .map(|repo| repo.name.as_str())
                 .collect();
             if let [first, second, ..] = holders.as_slice() {

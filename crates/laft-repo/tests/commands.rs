@@ -1586,3 +1586,83 @@ fn a_base_snapshot_that_differs_from_its_index_is_reported_as_such() {
     ]);
     assert!(stderr.contains("does not match"), "{stderr}");
 }
+
+#[test]
+fn an_overlay_of_two_bases_with_one_recipe_is_refused() {
+    let dir = laft_test::tempdir();
+    let key = keygen(dir.path(), "online");
+    let now = at(0);
+    let core = optioned_base(dir.path(), &key, &now);
+    let extra_src = dir.path().join("extra-src");
+    fs::create_dir_all(extra_src.join("recipes/hello")).unwrap();
+    fs::write(extra_src.join("recipes.stav"), "recipe_repo extra {}\n").unwrap();
+    fs::write(
+        extra_src.join("recipes/hello/package.stav"),
+        "package hello {\n  version = \"1.0\"\n  summary = \"Hello\"\n  license = [MIT]\n  \
+         empty = true\n  build custom {}\n}\n",
+    )
+    .unwrap();
+    let extra_out = dir.path().join("extra-out");
+    pkg("hello", "1.0")
+        .file("usr/bin/hello", "hi")
+        .write(&extra_out);
+    let extra = dir.path().join("extra");
+    ok(&[
+        "index",
+        "--repo",
+        s(&extra),
+        "--name",
+        "extra",
+        "--channel",
+        "current",
+        "--recipes",
+        s(&extra_src),
+        "--now",
+        &now,
+        "--key",
+        s(&key),
+        s(&extra_out),
+    ]);
+    let extra_index = extra.join("channels/current/x86_64-v3/index.json.zst");
+    let recipes = dir.path().join("mine-src");
+    fs::create_dir_all(recipes.join("recipes/hello")).unwrap();
+    fs::write(
+        recipes.join("recipes.stav"),
+        "recipe_repo mine {\n  extends = [\"core\", \"extra\"]\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        recipes.join("recipes/hello/package.stav"),
+        "package hello {\n  version = force(\"2.0\")\n}\n",
+    )
+    .unwrap();
+    let out = dir.path().join("mine-out");
+    pkg("mine-tool", "1.0")
+        .file("usr/bin/mine-tool", "hi")
+        .write(&out);
+    let mine = dir.path().join("mine");
+    let (_, stderr) = fails(&[
+        "index",
+        "--repo",
+        s(&mine),
+        "--name",
+        "mine",
+        "--channel",
+        "current",
+        "--recipes",
+        s(&recipes),
+        "--with-index",
+        s(&core),
+        "--with-index",
+        s(&extra_index),
+        "--now",
+        &now,
+        "--key",
+        s(&key),
+        s(&out),
+    ]);
+    assert!(
+        stderr.contains("core and extra both have a recipe for hello"),
+        "{stderr}"
+    );
+}

@@ -212,3 +212,16 @@ fn repositories_open_under_the_names_their_caller_gives() {
     };
     assert_eq!(problems[0].code, "R004");
 }
+
+#[test]
+fn the_repositories_that_have_a_recipe_are_named_in_order() {
+    let dir = laft_test::tempdir();
+    let personal = overlay(dir.path(), "package ripgrep {}\n");
+    let repos = Repos::open(&[support::core(), personal]).expect("the repositories open");
+    let with: Vec<&str> = repos
+        .repos_with(&support::name("ripgrep"))
+        .map(|repo| repo.name.as_str())
+        .collect();
+    assert_eq!(with, ["core", "personal"]);
+    assert_eq!(repos.repos_with(&support::name("missing")).count(), 0);
+}

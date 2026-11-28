@@ -289,6 +289,16 @@ impl Repos {
         self.packages.keys()
     }
 
+    /// The repositories that have a recipe for the package `name`, lowest
+    /// priority first.
+    pub fn repos_with(&self, name: &Name) -> impl Iterator<Item = &RecipeRepo> {
+        self.packages
+            .get(name)
+            .into_iter()
+            .flatten()
+            .map(|&index| &self.repos[index])
+    }
+
     /// The host path of the file at the sandbox path `path`, which is below
     /// `/build/recipes/<repo>/` or `/build/common/<repo>/`.
     pub fn host_path(&self, path: &str) -> Option<PathBuf> {
