@@ -107,11 +107,8 @@ pub(crate) fn evaluate(
     if overlays.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let owning = crate::resolve::owners(indexes);
-    let owners = owning
-        .iter()
-        .map(|(name, repo)| ((*name).clone(), repo.name.clone()))
-        .collect();
+    let universe = crate::resolve::universe(indexes);
+    let owners = owners_of(&universe, &overlays, indexes)?;
     let (names, ignored) = contributors(&overlays, &owners);
     for skip in &ignored {
         env.ui.warn_code(
@@ -131,10 +128,14 @@ pub(crate) fn evaluate(
     for (name, who) in names {
         let mut repos = Vec::new();
         if let Some(owner) = &who.owner {
+            let index = indexes
+                .iter()
+                .find(|index| index.name == *owner)
+                .ok_or_else(|| Failure::general(format!("repo {owner} has no index")))?;
             let subject = format!("repo {owner}");
             repos.push((
                 owner.clone(),
-                snapshot(env, indexes, owning[&name], fetch, &subject)?,
+                snapshot(env, indexes, index, fetch, &subject)?,
             ));
         }
         repos.extend(
@@ -267,6 +268,49 @@ pub(crate) fn check_extends(
         .hint(format!("declare or enable `repo {base} {{ ... }}`"))),
         None => Ok(()),
     }
+}
+
+/// The repository that owns each name the overlays have a recipe for, as
+/// the resolver decides it from `universe`, the universe of `indexes`. A
+/// name that only the local repository lists, or that none lists, has no
+/// owner.
+///
+/// # Errors
+///
+/// Fails with `S008` for a name that several repositories of the same,
+/// highest priority list.
+fn owners_of(
+    universe: &laft_resolve::Universe<'_>,
+    overlays: &[Overlay],
+    indexes: &[RepoIndex],
+) -> Result<BTreeMap<Name, Name>, Failure> {
+    let mut out = BTreeMap::new();
+    for name in overlays.iter().flat_map(|overlay| &overlay.names) {
+        match universe.owners(name.as_str()) {
+            [] => {}
+            [owner] if owner.as_str() == "local" => {}
+            [owner] => {
+                out.insert(name.clone(), (*owner).clone());
+            }
+            tied => {
+                let priority = indexes
+                    .iter()
+                    .find(|index| index.name == *tied[0])
+                    .map_or(0, |index| index.repo.priority);
+                let kind = laft_resolve::ErrorKind::EqualPriority {
+                    name: name.clone(),
+                    repos: tied.iter().map(|repo| (*repo).clone()).collect(),
+                    priority,
+                };
+                return Err(laft_resolve::Error {
+                    view: crate::resolve::SYSTEM.to_owned(),
+                    kind: Box::new(kind),
+                }
+                .into());
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// The overlaid names of `overlays`, which apply in the order given, when

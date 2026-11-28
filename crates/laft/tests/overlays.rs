@@ -317,3 +317,36 @@ fn a_url_overlay_without_a_recipe_snapshot_is_named_as_the_overlay() {
     assert!(run.stderr.contains("overlay friends"), "{}", run.stderr);
     assert!(!run.stderr.contains("repo friends"), "{}", run.stderr);
 }
+
+#[test]
+fn an_overlaid_name_that_two_repositories_tie_for_is_ambiguous() {
+    let fx = fixture!(pkg("hello", "1.0"));
+    fx.publish_with_recipes(
+        vec![pkg("hello", "1.0")],
+        Some(&recipes(fx.dir(), "core", &["hello"])),
+    );
+    let extra = fx.publish_as(
+        "extra",
+        vec![pkg("hello", "1.0")],
+        Some(&recipes(fx.dir(), "extra", &["hello"])),
+    );
+    let repo = format!(
+        "  repo extra {{ url = \"{extra}\", key = \"{}\" }}",
+        fx.public_key()
+    );
+    fx.configure("", &repo);
+    fx.laft(&["repo", "sync"]).expect(0);
+    overlay(
+        &fx.root(),
+        "\"core\"",
+        &[("hello", "package hello {\n  version = force(\"2.0\")\n}\n")],
+    );
+    fx.configure(
+        "",
+        &format!("{repo}\n  overlay mine {{ path = ./overlays/mine }}"),
+    );
+    let run = fx.laft(&["check", "--refresh"]).expect(4);
+    assert!(run.stderr.contains("S008"), "{}", run.stderr);
+    assert!(run.stderr.contains("core and extra"), "{}", run.stderr);
+    assert!(!run.stderr.contains("C1709"), "{}", run.stderr);
+}
