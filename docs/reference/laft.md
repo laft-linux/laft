@@ -185,7 +185,7 @@ The same as `laft rescue`, with the mounted system given as `DIR`.
 | `laft repo list` | List the configured repositories. |
 | `laft repo serve [--listen <ADDR>]` | Serve the local repository, the packages this machine built, read-only over HTTP, until the process is stopped. `ADDR` is an address like `127.0.0.1:7979`, which is the default. |
 | `laft repo key <REPOSITORY>` | Print the public key of the local repository, generating the key when no local build has made one yet. It takes the lock, so it needs root. Only `local` has a key on the machine, and any other name exits with status 2. |
-| `laft repo reset <NAME>` | Forget the accepted index and keys of a repository, or of a URL overlay when the configuration has one of that name. |
+| `laft repo reset <NAME>` | Forget the accepted index and keys of the repository and of the URL overlay of that name, whichever records exist. It does not read the configuration, so it works however broken that is, and it exits with status 2 when there is nothing to reset. |
 | `laft view list` | List the views besides the system view. |
 | `laft view show <NAME>` | Show a view. |
 | `laft view build [NAMES]...` | Rebuild views with the system view pinned. Every view by default. Takes the options of `apply` except `--allow-unsafe-permissions`. |

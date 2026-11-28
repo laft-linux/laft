@@ -213,31 +213,35 @@ pub(crate) fn reset(env: &Env, name: &str) -> Result<u8, Failure> {
         .map_err(|e| Failure::new(exit::USAGE, format!("{name}: {e}")))?;
     env.require_write("repo reset")?;
     env.ui.start("repo reset");
-    let overlay = env.load(&|_| Ok(())).is_ok_and(|loaded| {
-        loaded
-            .config
-            .overlays
-            .get(&name)
-            .is_some_and(|o| matches!(o.source, laft_config::OverlaySource::Url { .. }))
-    });
-    let subject = if overlay {
-        format!("overlay {name}")
-    } else {
-        name.to_string()
-    };
+    let held: Vec<(String, laft_index::IndexState)> = [
+        (name.to_string(), env.index_state()),
+        (format!("overlay {name}"), env.overlay_state()),
+    ]
+    .into_iter()
+    .filter(|(_, state)| state.holds(&name))
+    .collect();
+    if held.is_empty() {
+        return Err(Failure::new(
+            exit::USAGE,
+            format!("nothing to reset: no repository or URL overlay {name} has accepted records"),
+        ));
+    }
+    let subjects: Vec<&str> = held.iter().map(|(subject, _)| subject.as_str()).collect();
+    let subjects = subjects.join(" and ");
     env.ui.note(format!(
-        "repo reset forgets the accepted index and keys of {subject}, so the next sync trusts what it finds like a first sync"
+        "repo reset forgets the accepted index and keys of {subjects}, so the next sync trusts what it finds like a first sync"
     ));
     env.ui.confirm("proceed?")?;
     let _lock = env.lock("repo reset")?;
-    if overlay {
-        env.overlay_state().reset(&name)?;
-    } else {
-        env.index_state().reset(&name)?;
+    for (_, state) in &held {
+        state.reset(&name)?;
     }
+    let overlay = held
+        .iter()
+        .any(|(subject, _)| subject.starts_with("overlay "));
     env.ui
         .event(json!({"event": "result", "repo": name, "overlay": overlay, "reset": true}));
-    env.ui.note(format!("done        {subject} was reset"));
+    env.ui.note(format!("done        {subjects} was reset"));
     Ok(0)
 }
 

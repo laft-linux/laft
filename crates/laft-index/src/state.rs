@@ -568,6 +568,11 @@ impl IndexState {
         })
     }
 
+    /// Whether a record of `repo` exists.
+    pub fn holds(&self, repo: &Name) -> bool {
+        self.index_path(repo).exists() || self.keys_path(repo).exists()
+    }
+
     /// Clears every record of `repo`, so that its next sync behaves like a
     /// first sync. This is the manual recovery for a client that cannot
     /// sync a `keys.json` that lowers a frozen generation. It never happens

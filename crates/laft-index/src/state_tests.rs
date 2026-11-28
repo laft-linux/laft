@@ -635,7 +635,9 @@ fn reset_makes_the_next_sync_a_first_sync() {
         .accept(&trust, &client.online.sign_index(&index(T0 + 100)))
         .expect("first index");
 
+    assert!(client.state.holds(&client.repo.name));
     client.state.reset(&client.repo.name).expect("reset");
+    assert!(!client.state.holds(&client.repo.name));
     assert_eq!(
         client
             .state

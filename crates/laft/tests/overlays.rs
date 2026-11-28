@@ -386,9 +386,24 @@ fn repo_sync_and_repo_reset_cover_url_overlays() {
     );
     assert!(state.is_file());
     fx.laft(&["repo", "sync", "friends"]).expect(0);
+    let config = fx.root().join("etc/laft/system.stav");
+    let text = fs::read_to_string(&config).expect("written");
+    fs::write(
+        &config,
+        text.replace("hostname = \"forge\"", "hostname = 5"),
+    )
+    .expect("writable");
     let reset = fx.laft(&["repo", "reset", "friends", "-y"]).expect(0);
     assert!(!state.exists(), "{}", reset.stderr);
+    assert!(reset.stderr.contains("overlay friends"), "{}", reset.stderr);
     assert!(fx.root().join("laft/state/index/core.json").is_file());
+    let nothing = fx.laft(&["repo", "reset", "friends", "-y"]).expect(2);
+    assert!(
+        nothing.stderr.contains("nothing to reset"),
+        "{}",
+        nothing.stderr
+    );
+    fs::write(&config, text).expect("writable");
     fx.laft(&["repo", "sync", "nothing"]).expect(2);
 }
 
