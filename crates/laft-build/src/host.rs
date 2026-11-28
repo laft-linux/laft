@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use laft_core::{PkgRef, Variant};
-use stav::{Host, HostModule, Source, SymbolType};
+use stav::{Host, HostModule, Loader, Source, SymbolType};
 
 use crate::Target;
 use crate::loader::{RepoLoader, Scope};
@@ -22,7 +22,12 @@ pub(crate) const TARGET_MODULE: &str = "laft/target";
 /// allows. The `laft/target` module holds the values of the `dynamic`
 /// target, and [`Target::values`] replaces them for one evaluation.
 pub(crate) fn host(roots: Vec<PathBuf>, scope: Scope) -> Host {
-    let mut host = Host::new(RepoLoader::new(roots, scope));
+    with_loader(RepoLoader::new(roots, scope))
+}
+
+/// Returns the host of [`host`] that reads its files through `loader`.
+pub(crate) fn with_loader(loader: impl Loader + 'static) -> Host {
+    let mut host = Host::new(loader);
     host.prelude.push(Source::new(PRELUDE_NAME, PRELUDE));
     host.symbols = vec![
         SymbolType {

@@ -79,13 +79,22 @@ pub struct Recipe {
     pub toolchain_epoch: u32,
     /// Fields that never influence a build.
     pub operations: Operations,
+    /// The BLAKE3 of the canonical JSON of the recipe record: what the
+    /// recipe itself contributes to the build, as its evaluated `package`
+    /// value, and nothing that `laft-build` adds to the plan. Builds that
+    /// differ only in their dependencies or in `laft-build` have the same
+    /// value. `None` for a recipe that was not evaluated from a recipe
+    /// repository.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipe_inputs: Option<Blake3Hash>,
 }
 
 impl Recipe {
     /// The plan hash: BLAKE3 of the canonical JSON of the recipe without
     /// [`Recipe::operations`], without [`Recipe::toolchain_epoch`], without
-    /// [`Recipe::option_values`] and without the content hashes of sources,
-    /// vendor tarballs, patches, files and recipe files.
+    /// [`Recipe::option_values`], without [`Recipe::recipe_inputs`] and
+    /// without the content hashes of sources, vendor tarballs, patches,
+    /// files and recipe files.
     ///
     /// The epoch and the content hashes are left out because the build
     /// key covers them separately, and the option values because the
@@ -101,6 +110,7 @@ impl Recipe {
             object.remove("operations");
             object.remove("toolchain_epoch");
             object.remove("option_values");
+            object.remove("recipe_inputs");
             for (list, key) in [
                 ("vendors", "sha256"),
                 ("patches", "blake3"),

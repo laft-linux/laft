@@ -1,7 +1,7 @@
 //! Checking an evaluated package and converting it into a [`Recipe`].
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use laft_core::{Blake3Hash, Name, PkgRef, Sha256Hash, Variant};
 use stav::{AttrPath, Diagnostic, FileDiagnostic, Priority, Span};
@@ -14,6 +14,7 @@ use crate::recipe::{
     Alternative, BuildOptions, Fetch, FileRef, Metadata, Operations, Outputs, Recipe, Shell,
     Source, Split, Subpackage, Update, Vendor, VendorKind,
 };
+use crate::record;
 use crate::repo::RecipeRepo;
 use crate::schema::{self, Build};
 use crate::style::{self, StyleInput};
@@ -75,6 +76,11 @@ impl Cx<'_> {
 
 /// Checks the evaluated package `p` and converts it. Returns `None` when a
 /// check failed, with the problems in `cx.found`.
+///
+/// # Panics
+///
+/// Panics when the evaluated value of the package is missing, which `p`
+/// was read from.
 pub(crate) fn convert(cx: &mut Cx<'_>, p: schema::Package) -> Option<Recipe> {
     let name = cx.name.as_str().to_owned();
     let variant = cx.target.variant();
@@ -141,22 +147,46 @@ pub(crate) fn convert(cx: &mut Cx<'_>, p: schema::Package) -> Option<Recipe> {
         }
     }
 
+    let mut resolved: BTreeMap<PathBuf, FileRef> = BTreeMap::new();
+    let mut resolve = |cx: &mut Cx<'_>, keys: &[&str], path: &Path| {
+        let found = file_ref(cx, keys, path)?;
+        resolved.insert(path.to_path_buf(), found.clone());
+        Some(found)
+    };
     let patches: Vec<FileRef> = p
         .patches
         .iter()
         .enumerate()
-        .filter_map(|(i, path)| file_ref(cx, &["patches", &i.to_string()], path))
+        .filter_map(|(i, path)| resolve(cx, &["patches", &i.to_string()], path))
         .collect();
     let recipe_files: Vec<FileRef> = p
         .recipe_files
         .iter()
         .enumerate()
-        .filter_map(|(i, path)| file_ref(cx, &["recipe_files", &i.to_string()], path))
+        .filter_map(|(i, path)| resolve(cx, &["recipe_files", &i.to_string()], path))
         .collect();
     let kernel_config = match &p.build {
-        Build::Kernel { config, .. } => file_ref(cx, &["build", "kernel", "config"], config),
+        Build::Kernel { config, .. } => resolve(cx, &["build", "kernel", "config"], config),
         _ => None,
     };
+    if cx.has_errors() {
+        return None;
+    }
+    let package = cx
+        .evaluated
+        .value_at(&AttrPath::new(["packages", name.as_str()]))
+        .expect("the package was converted from this value")
+        .clone();
+    let package_name = cx.name.clone();
+    let recipe_inputs = record::recipe_inputs(
+        &package_name,
+        &package,
+        record::Defaults::prelude(),
+        &mut |keys, path| match resolved.get(path) {
+            Some(found) => Some(found.clone()),
+            None => file_ref(cx, keys, path),
+        },
+    );
     if cx.has_errors() {
         return None;
     }
@@ -331,6 +361,7 @@ pub(crate) fn convert(cx: &mut Cx<'_>, p: schema::Package) -> Option<Recipe> {
             cpe: p.cpe,
             ci: p.ci,
         },
+        recipe_inputs,
     })
 }
 

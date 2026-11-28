@@ -478,11 +478,15 @@ fn a_recipe_without_options_keeps_its_key_exactly() {
     );
     let json = String::from_utf8(to_canonical_json(&inputs).expect("serializable")).expect("UTF-8");
     let plan = inputs.plan.to_string();
+    let recipe = recipes[0]
+        .recipe_inputs
+        .expect("an evaluated recipe has recipe inputs");
     assert_eq!(
         json,
         format!(
             "{{\"links\":[{{\"abi_epoch\":1,\"name\":\"zlib\",\"sonames\":[\"libz.so.1\"]}}],\
-             \"patches\":[],\"plan\":\"{plan}\",\"sources\":[],\"static\":[],\"toolchain_epoch\":0}}"
+             \"patches\":[],\"plan\":\"{plan}\",\"recipe_inputs\":\"{recipe}\",\"sources\":[],\
+             \"static\":[],\"toolchain_epoch\":0}}"
         )
     );
 }

@@ -86,6 +86,7 @@ pub(crate) fn recipe(item: &str) -> Recipe {
                 timeout_minutes: 360,
             },
         },
+        recipe_inputs: None,
     }
 }
 

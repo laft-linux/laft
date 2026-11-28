@@ -196,6 +196,21 @@ fn an_options_change_fires_the_plan_trigger() {
 }
 
 #[test]
+fn a_change_only_the_recipe_inputs_see_fires_the_plan_trigger() {
+    let mut base = foo("foo");
+    base.recipe_inputs = Some(Blake3Hash::of(b"before"));
+    let links = vec![link("zlib", 0, &["libz.so.1"])];
+    let before = KeyInputs::new(&base, links.clone(), Vec::new());
+    let mut edited = base.clone();
+    edited.recipe_inputs = Some(Blake3Hash::of(b"after"));
+    assert_eq!(edited.plan_hash(), base.plan_hash());
+    assert_eq!(
+        fired(&before, &KeyInputs::new(&edited, links, Vec::new())),
+        ["T1"]
+    );
+}
+
+#[test]
 fn dynamic_builds_ignore_static_packages_in_their_view() {
     let base = foo("foo");
     let statics = |byte| {

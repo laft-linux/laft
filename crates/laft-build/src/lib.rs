@@ -148,6 +148,7 @@ mod recipe;
 #[cfg(test)]
 #[path = "recipe_tests.rs"]
 mod recipe_tests;
+mod record;
 mod repo;
 mod repro;
 mod scheduler;

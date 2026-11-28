@@ -169,5 +169,6 @@ expression: json
       "runner": "standard",
       "timeout_minutes": 360
     }
-  }
+  },
+  "recipe_inputs": "b3:ynco45sehhmcd2kblyvi5fq4ixpuo7pcv52ovo27uxy2u27y4fxq"
 }

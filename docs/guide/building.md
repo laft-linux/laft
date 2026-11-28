@@ -29,7 +29,7 @@ zlib  T8 forced
 
 | Code | Rebuild trigger |
 |---|---|
-| `T1` | The plan hash differs from the latest build. Recipe edits, schema changes and style template changes do this. |
+| `T1` | The plan hash, the option values or the recipe inputs differ from the latest build. Recipe edits, schema changes and style template changes do this. |
 | `T2` | The hash of a source, vendor tarball, patch or other file the recipe names changed. |
 | `T3` | A link dependency no longer provides a soname or symbol that the latest build imports from it. |
 | `T4` | A `static` package inside a `static` build has a new store id. |

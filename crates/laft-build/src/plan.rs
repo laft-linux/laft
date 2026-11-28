@@ -14,8 +14,9 @@ use crate::{BuildGraph, Item, Problem, Recipe};
 #[serde(rename_all = "lowercase")]
 pub enum Trigger {
     /// `T1`: the plan hash differs from the latest build, or its option
-    /// values do. Recipe edits, schema changes and style template changes
-    /// do this, and so does building with other option values.
+    /// values or recipe inputs do. Recipe edits, schema changes and style
+    /// template changes do this, and so does building with other option
+    /// values.
     Plan,
     /// `T2`: the hash of a source, a vendor tarball, a patch or another
     /// file the recipe names changed.
@@ -126,6 +127,11 @@ pub struct KeyInputs {
     /// without options has none.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub options: BTreeMap<String, OptionValue>,
+    /// The recipe inputs, so that every change to what the recipe sets
+    /// gives a new build key, including one that the plan does not show.
+    /// A recipe that was not evaluated from a recipe repository has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipe_inputs: Option<Blake3Hash>,
 }
 
 impl KeyInputs {
@@ -146,6 +152,7 @@ impl KeyInputs {
             statics,
             toolchain_epoch: recipe.toolchain_epoch,
             options: recipe.option_values.clone(),
+            recipe_inputs: recipe.recipe_inputs,
         }
     }
 
@@ -183,7 +190,10 @@ impl KeyInputs {
             return out;
         };
         let old = &previous.inputs;
-        if self.plan != old.plan || self.options != old.options {
+        if self.plan != old.plan
+            || self.options != old.options
+            || self.recipe_inputs != old.recipe_inputs
+        {
             out.insert(Trigger::Plan);
         }
         if self.sources != old.sources || self.patches != old.patches {
