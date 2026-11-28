@@ -469,8 +469,53 @@ impl Env {
         lock: Option<&Lock>,
         wanted: &dyn Fn(&Name) -> bool,
     ) -> Result<Vec<RepoIndex>, Failure> {
+        let repo_sync = "run `laft repo sync` as root";
+        self.synced(
+            repos,
+            mode,
+            lock,
+            wanted,
+            &self.index_state(),
+            ("repo", repo_sync),
+        )
+    }
+
+    /// The indexes of the repositories of the URL overlays `overlays`, by
+    /// overlay name, synced as `mode` says under `lock`. Their records are
+    /// kept under the prefix `overlay.`, apart from those of the `repo`
+    /// blocks.
+    pub(crate) fn overlay_indexes(
+        &self,
+        overlays: &BTreeMap<Name, Repo>,
+        mode: SyncMode,
+        lock: Option<&Lock>,
+    ) -> Result<Vec<RepoIndex>, Failure> {
+        let state = IndexState::with_prefix(self.path("/laft/state/index"), "overlay.");
+        let refresh = "run `laft check --refresh` as root";
+        self.synced(
+            overlays,
+            mode,
+            lock,
+            &|_| true,
+            &state,
+            ("overlay", refresh),
+        )
+    }
+
+    /// Syncs the enabled repositories of `repos` that `wanted` selects
+    /// against the records of `state`. `kind` names them in messages, with
+    /// the hint for one that was never synced.
+    fn synced(
+        &self,
+        repos: &BTreeMap<Name, Repo>,
+        mode: SyncMode,
+        lock: Option<&Lock>,
+        wanted: &dyn Fn(&Name) -> bool,
+        state: &IndexState,
+        kind: (&str, &str),
+    ) -> Result<Vec<RepoIndex>, Failure> {
+        let (kind, hint) = kind;
         let fetcher = self.fetcher();
-        let state = self.index_state();
         let mut out = Vec::new();
         let now = Timestamp::now();
         for (name, repo) in repos.iter().filter(|(n, r)| r.enable && wanted(n)) {
@@ -486,7 +531,7 @@ impl Env {
             let request = SyncRequest {
                 repo: &trust,
                 mirrors: &mirrors,
-                state: &state,
+                state,
                 now,
                 allow_expired: false,
             };
@@ -510,7 +555,7 @@ impl Env {
                     };
                     if let Some(note) = note {
                         self.ui.warn(format!(
-                            "repo {name}: using the cached index, the sync failed: {note}"
+                            "{kind} {name}: using the cached index, the sync failed: {note}"
                         ));
                     }
                     let generation = synced.index.record.generation;
@@ -532,7 +577,7 @@ impl Env {
                 (_, _, Some(cached)) => {
                     if sync {
                         self.ui.warn(format!(
-                            "repo {name}: the cached index is used, because syncing needs root"
+                            "{kind} {name}: the cached index is used, because syncing needs root"
                         ));
                     }
                     RepoIndex {
@@ -551,11 +596,11 @@ impl Env {
                     return Err(Failure::new(
                         exit::NETWORK,
                         format!(
-                            "repo {name} channel {}/{ARCH}{profile}: no index has been synced yet",
+                            "{kind} {name} channel {}/{ARCH}{profile}: no index has been synced yet",
                             repo.channel
                         ),
                     )
-                    .hint("run `laft repo sync` as root"));
+                    .hint(hint));
                 }
             };
             out.push(index);

@@ -290,7 +290,7 @@ const TEXTS: &[(&str, &str, &str)] = &[
     ),
     (
         "C1702",
-        "A path overlay extends a repository that no enabled `repo` block of the configuration declares.",
+        "An overlay extends a repository that no enabled `repo` block of the configuration declares. A URL overlay is checked once its recipe snapshot is fetched.",
         "Declare or enable the repository's `repo` block, or change `extends` in the overlay's recipes.stav.",
     ),
     (

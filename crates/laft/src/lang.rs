@@ -151,7 +151,7 @@ pub(crate) fn check(env: &Env, file: Option<&Path>, refresh: bool) -> Result<u8,
         SyncMode::Cached
     };
     let (loaded, indexes) = env.load_with_indexes(mode, lock.as_ref())?;
-    crate::overlays::evaluate(env, &loaded, &indexes, lock.is_some())?;
+    crate::overlays::evaluate(env, &loaded, &indexes, mode, lock.as_ref())?;
     drop(lock);
     let active = env.active()?.map(|n| env.generation(n)).transpose()?;
     let installed = InstalledMetas::of(&env.root, active.as_ref());

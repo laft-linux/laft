@@ -1,5 +1,10 @@
-//! System overlays: the recipes of the enabled path overlays, merged into
-//! the recipe snapshots of the repositories that own their names.
+//! System overlays: the recipes of the enabled overlays, merged into the
+//! recipe snapshots of the repositories that own their names.
+//!
+//! A path overlay is a recipe repository in the configuration directory.
+//! A URL overlay is a repository that is synced and verified like a
+//! `repo` block, whose recipe snapshot is used and whose packages never
+//! reach the resolver.
 //!
 //! For every name an overlay has a recipe for, the base recipe comes from
 //! the repository that owns the name in resolution, opened under the name
@@ -14,17 +19,19 @@ use laft_build::{Evaluation, RecipeRepo, Repos};
 use laft_config::{Loaded, OverlaySource};
 use laft_core::{Name, OptionValue};
 
+use laft_store::Lock;
+
 use crate::builds;
-use crate::env::{Env, RepoIndex};
+use crate::env::{Env, RepoIndex, SyncMode};
 use crate::failure::{Failure, exit};
 
-/// One enabled path overlay, as its descriptor and its recipes describe
-/// it.
+/// One enabled overlay, as its descriptor and its recipes describe it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Overlay {
     /// The overlay name, the label of its `overlay` block.
     pub(crate) name: Name,
-    /// The recipe repository.
+    /// The recipe repository: the directory of a path overlay, or the
+    /// unpacked recipe snapshot of a URL overlay.
     pub(crate) path: PathBuf,
     /// The `repo` blocks it extends.
     pub(crate) extends: Vec<Name>,
@@ -54,27 +61,43 @@ pub(crate) struct Ignored {
     pub(crate) owner: Name,
 }
 
-/// Evaluates every overlaid name of the enabled path overlays of
-/// `loaded`, and returns who contributes to each.
+/// Evaluates every overlaid name of the enabled overlays of `loaded`, and
+/// returns who contributes to each.
 ///
-/// The recipe snapshot of every owner that an overlay contributes to is
-/// fetched and unpacked when `fetch` is set. Otherwise only snapshots
-/// already in the cache are used. Every recipe that takes no part is
-/// reported as warning `C1709`, and every overlaid name as a phase line.
+/// The indexes of URL overlays are synced as `mode` says. Recipe
+/// snapshots are fetched and unpacked only under `lock`. Otherwise only
+/// snapshots already in the cache are used. Every recipe that takes no
+/// part is reported as warning `C1709`, and every overlaid name as a
+/// phase line.
 ///
 /// # Errors
 ///
-/// Fails when an overlay cannot be opened, with `S016` when an owner's
-/// index has no recipe snapshot, when a snapshot cannot be fetched or is
-/// missing from the cache, and with the location of the recipe when a
-/// merged recipe does not evaluate.
+/// Fails when an overlay cannot be synced or opened, with `C1702` when a
+/// URL overlay extends a repository that no enabled `repo` block
+/// declares, with `S016` when an index has no recipe snapshot, when a
+/// snapshot cannot be fetched, does not match its hash or is missing from
+/// the cache, and with the location of the recipe when a merged recipe
+/// does not evaluate.
 pub(crate) fn evaluate(
     env: &Env,
     loaded: &Loaded,
     indexes: &[RepoIndex],
-    fetch: bool,
+    mode: SyncMode,
+    lock: Option<&Lock>,
 ) -> Result<BTreeMap<Name, Contributors>, Failure> {
-    let overlays = path_overlays(&loaded.config.overlays)?;
+    let fetch = lock.is_some();
+    let mut opened = path_overlays(&loaded.config.overlays)?;
+    let urls = url_repos(&loaded.config.overlays);
+    if !urls.is_empty() {
+        let synced = env.overlay_indexes(&urls, mode, lock)?;
+        for index in &synced {
+            let path = snapshot(env, &synced, index, fetch)?;
+            let overlay = open(&index.name, &path)?;
+            check_extends(&overlay, &loaded.config.repos)?;
+            opened.push((loaded.config.overlays[&index.name].order, overlay));
+        }
+    }
+    let overlays = ordered(opened);
     if overlays.is_empty() {
         return Ok(BTreeMap::new());
     }
@@ -102,7 +125,7 @@ pub(crate) fn evaluate(
     for (name, who) in names {
         let mut repos = Vec::new();
         if let Some(owner) = &who.owner {
-            repos.push((owner.clone(), base(env, indexes, owning[&name], fetch)?));
+            repos.push((owner.clone(), snapshot(env, indexes, owning[&name], fetch)?));
         }
         repos.extend(
             who.overlays
@@ -130,47 +153,113 @@ pub(crate) fn evaluate(
     Ok(out)
 }
 
-/// The enabled path overlays of `configured`, in the order they apply:
-/// by `order`, then by name.
+/// The enabled path overlays of `configured`, each with its `order`.
 ///
 /// # Errors
 ///
 /// Fails when the recipe repository of an overlay cannot be opened.
 pub(crate) fn path_overlays(
     configured: &BTreeMap<Name, laft_config::Overlay>,
-) -> Result<Vec<Overlay>, Failure> {
+) -> Result<Vec<(i64, Overlay)>, Failure> {
     let mut out = Vec::new();
     for (name, overlay) in configured {
-        let OverlaySource::Path(path) = &overlay.source else {
-            continue;
-        };
-        if !overlay.enable {
-            continue;
+        if let OverlaySource::Path(path) = &overlay.source
+            && overlay.enable
+        {
+            out.push((overlay.order, open(name, path)?));
         }
-        let failure = |e: laft_build::Error| {
-            Failure::new(
-                exit::CONFIG,
-                format!("overlay {name}: {}", e.to_string().trim_end()),
-            )
-        };
-        let extends = RecipeRepo::open(path).map_err(failure)?.extends;
-        let names = Repos::open_as(&[(name.clone(), path.clone())])
-            .map_err(failure)?
-            .packages()
-            .cloned()
-            .collect();
-        out.push((
-            overlay.order,
-            Overlay {
-                name: name.clone(),
-                path: path.clone(),
-                extends,
-                names,
-            },
-        ));
     }
-    out.sort_by(|(a, x), (b, y)| (a, &x.name).cmp(&(b, &y.name)));
-    Ok(out.into_iter().map(|(_, overlay)| overlay).collect())
+    Ok(out)
+}
+
+/// The overlays of `opened`, in the order they apply: by `order`, then by
+/// name.
+pub(crate) fn ordered(mut opened: Vec<(i64, Overlay)>) -> Vec<Overlay> {
+    opened.sort_by(|(a, x), (b, y)| (a, &x.name).cmp(&(b, &y.name)));
+    opened.into_iter().map(|(_, overlay)| overlay).collect()
+}
+
+/// The overlay `name` whose recipe repository is at `path`.
+///
+/// # Errors
+///
+/// Fails when the recipe repository cannot be opened.
+fn open(name: &Name, path: &Path) -> Result<Overlay, Failure> {
+    let failure = |e: laft_build::Error| {
+        Failure::new(
+            exit::CONFIG,
+            format!("overlay {name}: {}", e.to_string().trim_end()),
+        )
+    };
+    let extends = RecipeRepo::open(path).map_err(failure)?.extends;
+    let names = Repos::open_as(&[(name.clone(), path.to_path_buf())])
+        .map_err(failure)?
+        .packages()
+        .cloned()
+        .collect();
+    Ok(Overlay {
+        name: name.clone(),
+        path: path.to_path_buf(),
+        extends,
+        names,
+    })
+}
+
+/// The repositories of the enabled URL overlays of `configured`, by
+/// overlay name, each following the `current` channel.
+fn url_repos(
+    configured: &BTreeMap<Name, laft_config::Overlay>,
+) -> BTreeMap<Name, laft_config::Repo> {
+    configured
+        .iter()
+        .filter(|(_, overlay)| overlay.enable)
+        .filter_map(|(name, overlay)| match &overlay.source {
+            OverlaySource::Url { url, key } => Some((
+                name.clone(),
+                laft_config::Repo {
+                    url: url.clone(),
+                    mirrors: Vec::new(),
+                    key: key.clone(),
+                    keys: Vec::new(),
+                    channel: "current".parse().expect("`current` is a name"),
+                    profile: None,
+                    priority: 0,
+                    enable: true,
+                    allow_http: false,
+                },
+            )),
+            OverlaySource::Path(_) => None,
+        })
+        .collect()
+}
+
+/// Checks that `overlay` extends only repositories of enabled `repo`
+/// blocks of `repos`.
+///
+/// # Errors
+///
+/// Fails with `C1702` for the first repository it extends that no
+/// enabled `repo` block declares.
+pub(crate) fn check_extends(
+    overlay: &Overlay,
+    repos: &BTreeMap<Name, laft_config::Repo>,
+) -> Result<(), Failure> {
+    match overlay
+        .extends
+        .iter()
+        .find(|base| !repos.get(*base).is_some_and(|repo| repo.enable))
+    {
+        Some(base) => Err(Failure::new(
+            exit::CONFIG,
+            format!(
+                "overlay {} extends {base}, which no enabled repo block declares",
+                overlay.name
+            ),
+        )
+        .code("C1702")
+        .hint(format!("declare or enable `repo {base} {{ ... }}`"))),
+        None => Ok(()),
+    }
 }
 
 /// The overlaid names of `overlays`, which apply in the order given, when
@@ -208,9 +297,9 @@ pub(crate) fn contributors(
     (names, ignored)
 }
 
-/// The unpacked recipe snapshot of `owner`, fetched first when `fetch`
-/// is set.
-fn base(
+/// The unpacked recipe snapshot of the index `owner` among `indexes`,
+/// fetched first when `fetch` is set.
+fn snapshot(
     env: &Env,
     indexes: &[RepoIndex],
     owner: &RepoIndex,

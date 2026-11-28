@@ -102,8 +102,7 @@ fn enabled_path_overlays_apply_in_order_then_by_name() {
             enable: false,
         },
     );
-    let names: Vec<String> = path_overlays(&config)
-        .expect("the overlays open")
+    let names: Vec<String> = ordered(path_overlays(&config).expect("the overlays open"))
         .iter()
         .map(|o| o.name.to_string())
         .collect();
@@ -221,4 +220,29 @@ fn an_override_without_force_is_reported_at_the_overlay_file() {
         ),
         "{text}"
     );
+}
+
+#[test]
+fn an_overlay_extends_only_enabled_repositories() {
+    let repo = |enable| laft_config::Repo {
+        url: "https://x.example".to_owned(),
+        mirrors: Vec::new(),
+        key: "RWSO9Zvh1ju0E6MO5PDnzQFYnptNxsLpLdwYSfm5Cs4Jc+14umRuka1M"
+            .parse()
+            .expect("a key"),
+        keys: Vec::new(),
+        channel: name("current"),
+        profile: None,
+        priority: 0,
+        enable,
+        allow_http: false,
+    };
+    let repos = BTreeMap::from([(name("core"), repo(true)), (name("extra"), repo(false))]);
+    assert!(check_extends(&overlay("friends", &["core"], &[]), &repos).is_ok());
+    for base in ["extra", "missing"] {
+        let failure = check_extends(&overlay("friends", &["core", base], &[]), &repos)
+            .expect_err("not an enabled repository");
+        assert_eq!(failure.code.as_deref(), Some("C1702"));
+        assert!(failure.message.contains(base), "{}", failure.message);
+    }
 }

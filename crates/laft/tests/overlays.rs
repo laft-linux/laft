@@ -132,3 +132,68 @@ fn a_recipe_for_a_name_of_a_repository_the_overlay_does_not_extend_is_a_warning(
     assert!(run.stderr.contains("repo extra"), "{}", run.stderr);
     assert!(!run.stderr.contains("overlaying"), "{}", run.stderr);
 }
+
+/// Publishes the repository `friends`, with the package `gadget` and a
+/// recipe snapshot that adds the recipe `tool`, and configures it as a URL
+/// overlay.
+fn url_overlay(fx: &support::Fixture) {
+    let url = fx.publish_as(
+        "friends",
+        vec![pkg("gadget", "1.0")],
+        Some(&recipes(fx.dir(), "friends", &["tool"])),
+    );
+    fx.configure(
+        "",
+        &format!(
+            "  overlay friends {{ url = \"{url}\", key = \"{}\" }}",
+            fx.public_key()
+        ),
+    );
+}
+
+#[test]
+fn a_url_overlay_contributes_its_recipes_but_never_its_packages() {
+    let fx = fixture!(pkg("hello", "1.0"));
+    fx.configure("", "");
+    fx.laft(&["repo", "sync"]).expect(0);
+    url_overlay(&fx);
+    let run = fx.laft(&["check", "--refresh"]).expect(0);
+    assert!(
+        run.stderr.contains("tool 1.0  friends added"),
+        "{}",
+        run.stderr
+    );
+    let state = fx.root().join("laft/state/index");
+    assert!(state.join("overlay.friends.json").is_file());
+    assert!(!state.join("friends.json").exists());
+    let list = fx.laft(&["repo", "list"]).expect(0);
+    assert!(!list.stdout.contains("friends"), "{}", list.stdout);
+    let config = fx.root().join("etc/laft/system.stav");
+    let text = fs::read_to_string(&config).expect("written");
+    fs::write(&config, text.replace("busybox]", "busybox, gadget]")).expect("writable");
+    let gadget = fx.laft(&["check"]).expect(11);
+    assert!(gadget.stderr.contains("gadget"), "{}", gadget.stderr);
+}
+
+#[test]
+fn a_url_overlay_with_a_tampered_recipe_snapshot_is_refused() {
+    let fx = fixture!(pkg("hello", "1.0"));
+    fx.configure("", "");
+    fx.laft(&["repo", "sync"]).expect(0);
+    url_overlay(&fx);
+    let snapshots = fx.dir().join("www-friends/recipes");
+    for entry in fs::read_dir(&snapshots).expect("published snapshots") {
+        let path = entry.expect("an entry").path();
+        let mut bytes = fs::read(&path).expect("readable");
+        let last = bytes.len() - 1;
+        bytes[last] ^= 0xff;
+        fs::write(&path, bytes).expect("writable");
+    }
+    let run = fx.laft(&["check", "--refresh"]);
+    assert_ne!(run.code, 0, "{}", run.stderr);
+    assert!(
+        run.stderr.contains("does not match the hash"),
+        "{}",
+        run.stderr
+    );
+}

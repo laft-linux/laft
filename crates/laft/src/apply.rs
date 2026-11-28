@@ -218,7 +218,7 @@ fn plan_selected(
             Some(env.lock("plan")?)
         };
         let (loaded, indexes) = env.load_with_indexes(mode, lock.as_ref())?;
-        crate::overlays::evaluate(env, &loaded, &indexes, lock.is_some())?;
+        crate::overlays::evaluate(env, &loaded, &indexes, mode, lock.as_ref())?;
         (loaded, indexes)
     };
     if mode == SyncMode::Cached {
@@ -289,7 +289,7 @@ pub(crate) fn apply(env: &Env, request: &Request) -> Result<u8, Failure> {
         SyncMode::IfStale
     };
     let (loaded, mut indexes) = env.load_with_indexes(mode, Some(&lock))?;
-    crate::overlays::evaluate(env, &loaded, &indexes, true)?;
+    crate::overlays::evaluate(env, &loaded, &indexes, mode, Some(&lock))?;
     let active = env.active()?.map(|n| env.generation(n)).transpose()?;
     let installed = InstalledMetas::of(&env.root, active.as_ref());
     let mut planned = compute(
