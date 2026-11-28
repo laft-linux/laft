@@ -159,19 +159,14 @@ impl Repos {
     /// earlier in the list) and `R003` (a recipe directory whose name is
     /// not a package name).
     pub fn open(paths: &[impl AsRef<Path>]) -> Result<Self, Error> {
-        let mut repos: Vec<RecipeRepo> = Vec::new();
+        let repos = paths
+            .iter()
+            .map(|path| RecipeRepo::open(path.as_ref()))
+            .collect::<Result<Vec<_>, _>>()?;
         let mut problems = Vec::new();
-        let mut packages: BTreeMap<Name, Vec<usize>> = BTreeMap::new();
-        for path in paths {
-            let repo = RecipeRepo::open(path.as_ref())?;
-            if repos.iter().any(|r| r.name == repo.name) {
-                problems.push(Problem::new(
-                    "R004",
-                    format!("recipe repository {} is listed twice", repo.name),
-                ));
-            }
+        for (index, repo) in repos.iter().enumerate() {
             for base in &repo.extends {
-                if !repos.iter().any(|r| r.name == *base) {
+                if !repos[..index].iter().any(|r| r.name == *base) {
                     problems.push(Problem::new(
                         "R004",
                         format!(
@@ -180,6 +175,43 @@ impl Repos {
                         ),
                     ));
                 }
+            }
+        }
+        Self::collect(repos, problems)
+    }
+
+    /// Opens the repositories `repos`, lowest priority first, each under
+    /// the name it is paired with instead of the label of its
+    /// `recipe_repo` block. The `extends` of the descriptors are not
+    /// checked, because the caller decides what each repository overlays.
+    ///
+    /// # Errors
+    ///
+    /// As [`Repos::open`], except that `extends` is never a problem.
+    pub fn open_as(repos: &[(Name, PathBuf)]) -> Result<Self, Error> {
+        let repos = repos
+            .iter()
+            .map(|(name, path)| {
+                RecipeRepo::open(path).map(|repo| RecipeRepo {
+                    name: name.clone(),
+                    ..repo
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Self::collect(repos, Vec::new())
+    }
+
+    /// The repositories `opened`, with the problems already found, after
+    /// recording every name used twice and indexing their recipes.
+    fn collect(opened: Vec<RecipeRepo>, mut problems: Vec<Problem>) -> Result<Self, Error> {
+        let mut repos: Vec<RecipeRepo> = Vec::new();
+        let mut packages: BTreeMap<Name, Vec<usize>> = BTreeMap::new();
+        for repo in opened {
+            if repos.iter().any(|r| r.name == repo.name) {
+                problems.push(Problem::new(
+                    "R004",
+                    format!("recipe repository {} is listed twice", repo.name),
+                ));
             }
             let index = repos.len();
             for name in recipe_dirs(&repo.path, &mut problems) {

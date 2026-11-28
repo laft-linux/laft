@@ -190,3 +190,25 @@ fn every_contributing_repository_and_the_recipe_restrict_the_architecture() {
     assert_eq!(count("", "", foreign), 0);
     assert_eq!(count("", "", "  arch = [\"x86_64-v3\"]\n"), 1);
 }
+
+#[test]
+fn repositories_open_under_the_names_their_caller_gives() {
+    let dir = laft_test::tempdir();
+    let personal = overlay(dir.path(), "package ripgrep {}\n");
+    let main: laft_core::Name = "main".parse().expect("a name");
+    let mine: laft_core::Name = "mine".parse().expect("a name");
+    let repos = Repos::open_as(&[(main.clone(), support::core()), (mine.clone(), personal)])
+        .expect("the caller decides what each repository overlays");
+    let names: Vec<&str> = repos.repos().iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(names, ["main", "mine"]);
+    let recipes = support::evaluate(&repos, "ripgrep");
+    let contributing: Vec<&str> = recipes[0].repos.iter().map(|r| r.as_str()).collect();
+    assert_eq!(contributing, ["main", "mine"]);
+    assert_eq!(recipes[0].env["RECIPE"], "/build/recipes/main/ripgrep");
+    let Err(Error::Problems(problems)) =
+        Repos::open_as(&[(main.clone(), support::core()), (main, support::core())])
+    else {
+        panic!("one name twice");
+    };
+    assert_eq!(problems[0].code, "R004");
+}
