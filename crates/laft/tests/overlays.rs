@@ -238,27 +238,6 @@ fn a_url_overlay_that_extends_a_base_merges_into_its_recipe() {
         "{}",
         run.stderr
     );
-    let cache = fx.root().join("laft/cache/recipes");
-    let snapshot = |label: &str| -> PathBuf {
-        fs::read_dir(&cache)
-            .expect("the recipe cache")
-            .map(|entry| entry.expect("an entry").path())
-            .find(|dir| {
-                fs::read_to_string(dir.join("recipes.stav"))
-                    .is_ok_and(|text| text.starts_with(&format!("recipe_repo {label} ")))
-            })
-            .expect("the unpacked snapshot")
-    };
-    let repos = laft_build::Repos::open_as(&[
-        ("core".parse().expect("a name"), snapshot("core")),
-        ("friends".parse().expect("a name"), snapshot("friends")),
-    ])
-    .expect("the snapshots open");
-    let evaluation = repos
-        .evaluate(&"hello".parse().expect("a name"))
-        .expect("the published overlay merges");
-    let laft_build::Fetch::Url { urls, .. } = &evaluation.recipes[0].sources[0].fetch;
-    assert_eq!(urls, &["https://example.org/hello-2.0.tar.gz"]);
 }
 
 #[test]

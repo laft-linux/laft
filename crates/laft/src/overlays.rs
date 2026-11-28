@@ -15,7 +15,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use laft_build::{Evaluation, Repos};
+use laft_build::{Evaluation, Recipe, Report, Repos};
 use laft_config::{Loaded, OverlaySource};
 use laft_core::{Name, OptionValue};
 
@@ -24,6 +24,18 @@ use laft_store::Lock;
 use crate::builds;
 use crate::env::{Env, RepoIndex, SyncMode};
 use crate::failure::{Failure, exit};
+
+/// An overlaid name: who contributes to its recipe, and what merging
+/// gave.
+#[derive(Debug, Clone)]
+pub(crate) struct Overlaid {
+    /// Who contributes to the recipe.
+    pub(crate) contributors: Contributors,
+    /// The merged recipe of every variant the name builds.
+    pub(crate) recipes: Vec<Recipe>,
+    /// The warnings of the language about the merged recipe.
+    pub(crate) warnings: Report,
+}
 
 /// One enabled overlay, as its descriptor and its recipes describe it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,7 +74,7 @@ pub(crate) struct Ignored {
 }
 
 /// Evaluates every overlaid name of the enabled overlays of `loaded`, and
-/// returns who contributes to each.
+/// returns who contributes to each and the merged recipes.
 ///
 /// The indexes of URL overlays are synced as `mode` says. Recipe
 /// snapshots are fetched and unpacked only under `lock`. Otherwise only
@@ -84,7 +96,7 @@ pub(crate) fn evaluate(
     indexes: &[RepoIndex],
     mode: SyncMode,
     lock: Option<&Lock>,
-) -> Result<BTreeMap<Name, Contributors>, Failure> {
+) -> Result<BTreeMap<Name, Overlaid>, Failure> {
     let fetch = lock.is_some();
     let mut opened = path_overlays(&loaded.config.overlays)?;
     let urls = url_repos(&loaded.config.overlays);
@@ -120,38 +132,28 @@ pub(crate) fn evaluate(
             ),
         );
     }
-    let paths: BTreeMap<&Name, &Path> = overlays
-        .iter()
-        .map(|o| (&o.name, o.path.as_path()))
-        .collect();
     let mut bases: BTreeMap<Name, PathBuf> = BTreeMap::new();
-    let mut out = BTreeMap::new();
-    for (name, who) in names {
-        let mut repos = Vec::new();
-        if let Some(owner) = &who.owner {
-            if !bases.contains_key(owner) {
-                let index = indexes
-                    .iter()
-                    .find(|index| index.name == *owner)
-                    .ok_or_else(|| Failure::general(format!("repo {owner} has no index")))?;
-                let dir = snapshot(env, indexes, index, fetch, &format!("repo {owner}"))?;
-                check_base(owner, &dir)?;
-                bases.insert(owner.clone(), dir);
-            }
-            repos.push((owner.clone(), bases[owner].clone()));
+    for owner in names.values().filter_map(|who| who.owner.as_ref()) {
+        if bases.contains_key(owner) {
+            continue;
         }
-        repos.extend(
-            who.overlays
-                .iter()
-                .map(|o| (o.clone(), paths[o].to_path_buf())),
-        );
-        let evaluation = merged(&repos, &name, &values(loaded, &name))?;
-        crate::report::emit(&env.ui, &evaluation.warnings);
-        let version = evaluation
+        let index = indexes
+            .iter()
+            .find(|index| index.name == *owner)
+            .ok_or_else(|| Failure::general(format!("repo {owner} has no index")))?;
+        let dir = snapshot(env, indexes, index, fetch, &format!("repo {owner}"))?;
+        check_base(owner, &dir)?;
+        bases.insert(owner.clone(), dir);
+    }
+    let merged = merge_all(&overlays, names, &bases, &|name| values(loaded, name))?;
+    for (name, overlaid) in &merged {
+        crate::report::emit(&env.ui, &overlaid.warnings);
+        let version = overlaid
             .recipes
             .first()
             .map(|r| r.version.to_string())
             .unwrap_or_default();
+        let who = &overlaid.contributors;
         let over = match &who.owner {
             Some(owner) => format!("over {owner}"),
             None => "added".to_owned(),
@@ -161,7 +163,52 @@ pub(crate) fn evaluate(
             "overlaying",
             format!("{name} {version}  {} {over}", by.join(", ")),
         );
-        out.insert(name, who);
+    }
+    Ok(merged)
+}
+
+/// Merges every name of `names` from the recipe snapshot in `bases` of
+/// its owner, opened under the owner's name, and then the recipes of its
+/// overlays of `overlays` in the order they apply, evaluated with the
+/// option values `values` gives for the name.
+///
+/// # Errors
+///
+/// Fails with the location of the recipe when a merged recipe does not
+/// evaluate.
+pub(crate) fn merge_all(
+    overlays: &[Overlay],
+    names: BTreeMap<Name, Contributors>,
+    bases: &BTreeMap<Name, PathBuf>,
+    values: &dyn Fn(&Name) -> BTreeMap<String, OptionValue>,
+) -> Result<BTreeMap<Name, Overlaid>, Failure> {
+    let paths: BTreeMap<&Name, &Path> = overlays
+        .iter()
+        .map(|o| (&o.name, o.path.as_path()))
+        .collect();
+    let mut out = BTreeMap::new();
+    for (name, who) in names {
+        let mut repos = Vec::new();
+        if let Some(owner) = &who.owner {
+            let base = bases
+                .get(owner)
+                .ok_or_else(|| Failure::general(format!("repo {owner} has no recipe snapshot")))?;
+            repos.push((owner.clone(), base.clone()));
+        }
+        repos.extend(
+            who.overlays
+                .iter()
+                .map(|o| (o.clone(), paths[o].to_path_buf())),
+        );
+        let evaluation = merged(&repos, &name, &values(&name))?;
+        out.insert(
+            name,
+            Overlaid {
+                contributors: who,
+                recipes: evaluation.recipes,
+                warnings: evaluation.warnings,
+            },
+        );
     }
     Ok(out)
 }

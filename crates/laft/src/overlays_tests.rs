@@ -246,3 +246,66 @@ fn an_overlay_extends_only_enabled_repositories() {
         assert!(failure.message.contains(base), "{}", failure.message);
     }
 }
+
+#[test]
+fn the_base_merges_first_then_the_overlays_in_the_order_they_apply() {
+    let dir = laft_test::tempdir();
+    let core = base(dir.path());
+    let late = write_repo(
+        dir.path(),
+        "late",
+        "\"core\"",
+        &[(
+            "hello",
+            "package hello {\n  version = force(\"2.0\")\n  patches = [./late.patch]\n}\n",
+        )],
+    );
+    fs::write(late.join("recipes/hello/late.patch"), "--- a\n+++ b\n").expect("writable");
+    let early = write_repo(
+        dir.path(),
+        "early",
+        "\"core\"",
+        &[("hello", "package hello {\n  patches = [./early.patch]\n}\n")],
+    );
+    fs::write(early.join("recipes/hello/early.patch"), "--- a\n+++ b\n").expect("writable");
+    let config = BTreeMap::from([
+        (
+            name("late"),
+            laft_config::Overlay {
+                source: OverlaySource::Path(late),
+                order: 1,
+                enable: true,
+            },
+        ),
+        (
+            name("early"),
+            laft_config::Overlay {
+                source: OverlaySource::Path(early),
+                order: 0,
+                enable: true,
+            },
+        ),
+    ]);
+    let overlays = ordered(path_overlays(&config).expect("the overlays open"));
+    let (names, _) = contributors(&overlays, &owners(&[("hello", "core")]));
+    let bases = BTreeMap::from([(name("core"), core)]);
+    let merged =
+        merge_all(&overlays, names, &bases, &|_| BTreeMap::new()).expect("the overlays merge");
+    let hello = &merged[&name("hello")];
+    assert_eq!(
+        hello.contributors.overlays,
+        vec![name("early"), name("late")]
+    );
+    let recipe = &hello.recipes[0];
+    let laft_build::Fetch::Url { urls, .. } = &recipe.sources[0].fetch;
+    assert_eq!(urls, &["https://example.org/hello-2.0.tar.gz"]);
+    let patches: Vec<&str> = recipe.patches.iter().map(|p| p.path.as_str()).collect();
+    assert_eq!(
+        patches,
+        [
+            "/build/recipes/core/hello/base.patch",
+            "/build/recipes/early/hello/early.patch",
+            "/build/recipes/late/hello/late.patch",
+        ]
+    );
+}
