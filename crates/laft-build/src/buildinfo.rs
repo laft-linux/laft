@@ -8,9 +8,16 @@ use serde::{Deserialize, Serialize};
 
 use crate::{FileRef, Recipe, VendorKind};
 
-/// The buildinfo format emitted by [`Buildinfo::to_json`]. Format 1
-/// remains readable.
-pub const BUILDINFO_FORMAT: u32 = 2;
+/// The buildinfo format emitted by [`Buildinfo::to_json`] for a build
+/// whose recipe inputs are known. Formats 1 and 2 remain readable.
+pub const BUILDINFO_FORMAT: u32 = 3;
+
+/// The format of a buildinfo without recipe inputs, which records read
+/// from formats 1 and 2 keep when they are written again.
+const WITHOUT_RECIPE_INPUTS: u32 = 2;
+
+/// The first format that records the recipe inputs.
+const WITH_RECIPE_INPUTS: u32 = 3;
 
 /// What one build used and produced. One build writes one buildinfo,
 /// whatever number of packages it outputs.
@@ -32,6 +39,7 @@ pub const BUILDINFO_FORMAT: u32 = 2;
 ///     },
 ///     build_key: laft_core::Blake3Hash::of(b"key"),
 ///     plan_hash: laft_core::Blake3Hash::of(b"plan"),
+///     recipe_inputs: Some(laft_core::Blake3Hash::of(b"recipe")),
 ///     recipe_repos: vec![],
 ///     sources: vec![],
 ///     vendors: vec![],
@@ -66,6 +74,12 @@ pub struct Buildinfo {
     pub build_key: Blake3Hash,
     /// The plan hash of the recipe.
     pub plan_hash: Blake3Hash,
+    /// The recipe inputs: what the recipe itself contributed to the build,
+    /// as [`Recipe::recipe_inputs`] describes. Format 3 always records
+    /// them, and a record of an older format has none, which counts as
+    /// different from every other build.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipe_inputs: Option<Blake3Hash>,
     /// The recipe repositories that contributed, lowest priority first.
     pub recipe_repos: Vec<RepoState>,
     /// The hash of every source, in plan order.
@@ -211,7 +225,7 @@ impl fmt::Display for BuildinfoError {
             Self::Json(e) => write!(f, "invalid buildinfo: {e}"),
             Self::Format(n) => write!(
                 f,
-                "buildinfo format {n} is not supported, only formats 1 and {BUILDINFO_FORMAT}"
+                "buildinfo format {n} is not supported, only formats 1 to {BUILDINFO_FORMAT}"
             ),
         }
     }
@@ -233,7 +247,7 @@ impl Buildinfo {
     /// to fill in. Sources are listed as [`Buildinfo::sources`] describes.
     pub fn for_recipe(recipe: &Recipe, build_key: Blake3Hash, host: BuildinfoHost) -> Self {
         Self {
-            format: BUILDINFO_FORMAT,
+            format: written_format(recipe.recipe_inputs.as_ref()),
             package: BuiltPackage {
                 name: recipe.name.clone(),
                 version: recipe.version.clone(),
@@ -242,6 +256,7 @@ impl Buildinfo {
             },
             build_key,
             plan_hash: recipe.plan_hash(),
+            recipe_inputs: recipe.recipe_inputs,
             recipe_repos: Vec::new(),
             sources: recipe
                 .sources
@@ -272,7 +287,8 @@ impl Buildinfo {
     }
 
     /// The buildinfo as canonical JSON in [`BUILDINFO_FORMAT`], including
-    /// when the record was read from an older format.
+    /// when the record was read from an older format, or in format 2 when
+    /// it has no recipe inputs.
     ///
     /// # Panics
     ///
@@ -280,7 +296,7 @@ impl Buildinfo {
     /// refuses.
     pub fn to_json(&self) -> Vec<u8> {
         let current = Self {
-            format: BUILDINFO_FORMAT,
+            format: written_format(self.recipe_inputs.as_ref()),
             ..self.clone()
         };
         laft_core::to_canonical_json(&current).expect("a buildinfo serializes to canonical JSON")
@@ -288,8 +304,9 @@ impl Buildinfo {
 
     /// Reads a buildinfo.
     ///
-    /// Accepts format 1 with string repository commits and format 2 with
-    /// nullable commits. Writing either record emits format 2.
+    /// Accepts format 1 with string repository commits, format 2 with
+    /// nullable commits, and format 3, which adds the recipe inputs.
+    /// Writing a record of format 1 or 2 emits format 2.
     ///
     /// # Errors
     ///
@@ -301,13 +318,18 @@ impl Buildinfo {
             format: u32,
         }
         let format: Format = serde_json::from_slice(bytes).map_err(BuildinfoError::Json)?;
-        if !matches!(format.format, 1 | BUILDINFO_FORMAT) {
+        if !(1..=BUILDINFO_FORMAT).contains(&format.format) {
             return Err(BuildinfoError::Format(format.format));
         }
         let info: Self = serde_json::from_slice(bytes).map_err(BuildinfoError::Json)?;
         if info.format == 1 && info.recipe_repos.iter().any(|repo| repo.commit.is_none()) {
             return Err(BuildinfoError::Json(serde::de::Error::custom(
                 "format 1 repository commits must be strings",
+            )));
+        }
+        if (info.format >= WITH_RECIPE_INPUTS) != info.recipe_inputs.is_some() {
+            return Err(BuildinfoError::Json(serde::de::Error::custom(
+                "formats 3 and later record the recipe inputs, and older formats do not",
             )));
         }
         Ok(info)
@@ -334,6 +356,15 @@ impl Buildinfo {
             recipe_repos: other.recipe_repos.clone(),
             ..self.clone()
         } == *other
+    }
+}
+
+/// The format a buildinfo is written in: [`BUILDINFO_FORMAT`] when it
+/// records the recipe inputs, and format 2 otherwise.
+fn written_format(recipe_inputs: Option<&Blake3Hash>) -> u32 {
+    match recipe_inputs {
+        Some(_) => BUILDINFO_FORMAT,
+        None => WITHOUT_RECIPE_INPUTS,
     }
 }
 

@@ -134,6 +134,7 @@ impl Pkg {
             "format": laft_build::BUILDINFO_FORMAT,
             "package": {"name": self.meta.name, "version": self.meta.version,
                 "rev": self.meta.rev, "variant": self.meta.variant},
+            "recipe_inputs": Blake3Hash::of(b"recipe"),
             "recipe_repos": [{"name": "core", "commit": "4be14be14be14be14be14be14be14be14be14be1", "dirty": false}],
             "outputs": [{"name": self.meta.name, "variant": self.meta.variant,
                 "id": manifest.store_id(), "file": identity.file_name()}],

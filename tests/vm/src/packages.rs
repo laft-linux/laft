@@ -451,7 +451,7 @@ fn stub_package(
     let file = out.join(identity.file_name());
     fs::write(&file, &bytes).map_err(|e| fail(format!("{}: {e}", file.display())))?;
     let buildinfo = serde_json::json!({
-        "format": laft_build::BUILDINFO_FORMAT,
+        "format": 2,
         "package": {"name": meta.name, "version": meta.version, "rev": meta.rev,
             "variant": meta.variant},
         "recipe_repos": [{"name": "vmtest", "commit": null, "dirty": true}],
@@ -617,7 +617,7 @@ fn laft_package(bin: &Path, out: &Path) -> Result<()> {
     let file = out.join(identity.file_name());
     fs::write(&file, &bytes).map_err(|e| fail(format!("{}: {e}", file.display())))?;
     let buildinfo = serde_json::json!({
-        "format": laft_build::BUILDINFO_FORMAT,
+        "format": 2,
         "package": {"name": meta.name, "version": meta.version, "rev": meta.rev,
             "variant": meta.variant},
         "recipe_repos": [{"name": "vmtest", "commit": null, "dirty": true}],

@@ -1586,6 +1586,7 @@ fn buildinfo_of(
         },
         build_key: Blake3Hash::of(b"key"),
         plan_hash: Blake3Hash::of(b"plan"),
+        recipe_inputs: Some(Blake3Hash::of(b"recipe")),
         recipe_repos: Vec::new(),
         sources: Vec::new(),
         vendors: Vec::new(),

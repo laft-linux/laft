@@ -60,8 +60,17 @@ fn reader_accepts_legacy_strings_and_nullable_current_commits() {
     assert!(read(1, json!([{"dirty": false, "commit": "a".repeat(40)}])).is_ok());
     assert!(read(2, json!([{"dirty": false, "commit": null}])).is_ok());
     assert!(read(1, json!([{"dirty": false, "commit": null}])).is_err());
-    for format in [0, 3] {
+    for format in [0, 3, 4] {
         assert!(read(format, json!([])).is_err());
+    }
+    let dir = laft_test::tempdir();
+    let path = dir.path().join("buildinfo.json");
+    let inputs = laft_core::Blake3Hash::of(b"recipe").to_string();
+    for (format, ok) in [(2, false), (3, true), (4, false)] {
+        let info = json!({"format": format, "outputs": [], "recipe_repos": [],
+            "recipe_inputs": inputs});
+        std::fs::write(&path, info.to_string()).expect("writable");
+        assert_eq!(Buildinfo::read(&path).is_ok(), ok, "format {format}");
     }
     for format in [1, 2] {
         for invalid in [

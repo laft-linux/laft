@@ -260,6 +260,8 @@ fn a_c_package_builds_in_the_sandbox_into_reproducible_packages() {
     assert_eq!(buildinfo, outcome.buildinfo);
     assert_eq!(buildinfo.file_name(), "hello-1.0-r1.buildinfo.json");
     assert_eq!(buildinfo.build_key, outcome.stored.record.key);
+    assert!(recipe.recipe_inputs.is_some());
+    assert_eq!(buildinfo.recipe_inputs, recipe.recipe_inputs);
     assert!(!buildinfo.bootstrap);
     assert_eq!(
         buildinfo.env.get("SOURCE_DATE_EPOCH").map(String::as_str),

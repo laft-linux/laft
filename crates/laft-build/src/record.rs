@@ -8,7 +8,7 @@
 //! content, sets are sorted bytewise, and a field of any prelude struct or
 //! build style whose value equals its default in the prelude is left out,
 //! so a default belongs to `laft-build` and not to the recipe. The BLAKE3
-//! of its canonical JSON is the recipe inputs.
+//! of its canonical JSON is the recipe inputs, which buildinfo records.
 
 use std::collections::BTreeMap;
 use std::path::Path;

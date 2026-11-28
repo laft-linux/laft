@@ -94,6 +94,7 @@ fn write_package_file(meta: &Meta, out: &Path) -> (PathBuf, PathBuf, laft_core::
         },
         build_key: Blake3Hash::of(b"key"),
         plan_hash: Blake3Hash::of(b"plan"),
+        recipe_inputs: Some(Blake3Hash::of(b"recipe")),
         recipe_repos: Vec::new(),
         sources: Vec::new(),
         vendors: Vec::new(),
@@ -345,6 +346,9 @@ fn local_publication_preserves_unknown_dirty_and_bootstrap_provenance() {
         let mut info: serde_json::Value =
             serde_json::from_slice(&fs::read(&buildinfo).expect("readable")).expect("valid JSON");
         info["format"] = format.into();
+        if let Some(info) = info.as_object_mut() {
+            info.remove("recipe_inputs");
+        }
         info["recipe_repos"] = repos;
         info["bootstrap"] = bootstrap.into();
         let bytes = serde_json::to_vec(&info).expect("serializable");

@@ -16,6 +16,7 @@ fn ripgrep() -> Buildinfo {
     let mut r = recipe("ripgrep:static");
     r.version = "14.1.1".parse().expect("a version");
     r.toolchain_epoch = 1;
+    r.recipe_inputs = Some(Blake3Hash::of(b"recipe"));
     r.sources = vec![Source {
         label: "main".into(),
         fetch: Fetch::Url {
@@ -78,13 +79,22 @@ fn bootstrap_builds_say_so_and_others_do_not() {
     assert!(String::from_utf8_lossy(&info.to_json()).contains("\"bootstrap\":true"));
 }
 
+/// The JSON of [`ripgrep`] without recipe inputs, in `format`.
+fn legacy(format: u32) -> String {
+    let mut info = ripgrep();
+    info.recipe_inputs = None;
+    let json = String::from_utf8(info.to_json()).expect("UTF-8");
+    assert!(json.contains("\"format\":2"), "{json}");
+    json.replacen("\"format\":2", &format!("\"format\":{format}"), 1)
+}
+
 #[test]
 fn other_formats_and_unknown_fields_are_refused() {
     let json = String::from_utf8(ripgrep().to_json()).expect("UTF-8");
-    let newer = json.replacen("\"format\":2", "\"format\":3", 1);
+    let newer = json.replacen("\"format\":3", "\"format\":4", 1);
     assert!(matches!(
         Buildinfo::from_json(newer.as_bytes()),
-        Err(BuildinfoError::Format(3))
+        Err(BuildinfoError::Format(4))
     ));
     let extra = json.replacen("{", "{\"extra\":1,", 1);
     assert!(matches!(
@@ -104,15 +114,36 @@ fn build_comparison_ignores_the_host_but_rejects_changed_outputs() {
 }
 
 #[test]
-fn legacy_buildinfos_keep_their_string_commits_and_write_the_current_format() {
-    let json = String::from_utf8(ripgrep().to_json()).unwrap();
-    let legacy = json.replacen("\"format\":2", "\"format\":1", 1);
-    let info = Buildinfo::from_json(legacy.as_bytes()).unwrap();
+fn legacy_buildinfos_keep_their_string_commits_and_write_format_2() {
+    let info = Buildinfo::from_json(legacy(1).as_bytes()).unwrap();
     assert_eq!(info.format, 1);
     assert_eq!(info.recipe_repos[0].commit.as_deref(), Some("4be1"));
+    assert_eq!(info.recipe_inputs, None);
     let current = Buildinfo::from_json(&info.to_json()).unwrap();
-    assert_eq!(current.format, BUILDINFO_FORMAT);
+    assert_eq!(current.format, 2);
     assert_eq!(current.recipe_repos, info.recipe_repos);
+}
+
+#[test]
+fn format_3_and_only_format_3_records_the_recipe_inputs() {
+    let info = ripgrep();
+    let json = String::from_utf8(info.to_json()).unwrap();
+    assert!(json.contains("\"format\":3"), "{json}");
+    let read = Buildinfo::from_json(json.as_bytes()).unwrap();
+    assert_eq!(read.recipe_inputs, Some(Blake3Hash::of(b"recipe")));
+    let two = Buildinfo::from_json(legacy(2).as_bytes()).unwrap();
+    assert_eq!(two.format, 2);
+    assert_eq!(two.recipe_inputs, None);
+    let without = legacy(3);
+    assert!(matches!(
+        Buildinfo::from_json(without.as_bytes()),
+        Err(BuildinfoError::Json(_))
+    ));
+    let early = json.replacen("\"format\":3", "\"format\":2", 1);
+    assert!(matches!(
+        Buildinfo::from_json(early.as_bytes()),
+        Err(BuildinfoError::Json(_))
+    ));
 }
 
 #[test]
@@ -123,7 +154,11 @@ fn unknown_commits_are_explicit_nulls_in_the_current_format() {
     let json = String::from_utf8(info.to_json()).unwrap();
     assert!(json.contains("\"commit\":null"));
     assert_eq!(Buildinfo::from_json(json.as_bytes()).unwrap(), info);
-    let legacy = json.replacen("\"format\":2", "\"format\":1", 1);
+    info.recipe_inputs = None;
+    let legacy =
+        String::from_utf8(info.to_json())
+            .unwrap()
+            .replacen("\"format\":2", "\"format\":1", 1);
     assert!(matches!(
         Buildinfo::from_json(legacy.as_bytes()),
         Err(BuildinfoError::Json(_))

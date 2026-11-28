@@ -69,8 +69,12 @@ impl Package {
 /// itself is copied into the repository byte for byte.
 #[derive(Debug, Deserialize)]
 pub(crate) struct Buildinfo {
-    /// The buildinfo format version, either 1 or [`Buildinfo::FORMAT`].
+    /// The buildinfo format version, from 1 to [`Buildinfo::FORMAT`].
     pub(crate) format: u32,
+    /// What the recipe itself contributed to the build, which format 3
+    /// always records and the older formats never do.
+    #[serde(default)]
+    pub(crate) recipe_inputs: Option<Blake3Hash>,
     /// The packages the build produced.
     pub(crate) outputs: Vec<Output>,
     /// The recipe repositories the build used.
@@ -100,9 +104,12 @@ pub(crate) struct RecipeRepo {
 
 impl Buildinfo {
     /// The newest buildinfo format version this tool reads.
-    pub(crate) const FORMAT: u32 = 2;
+    pub(crate) const FORMAT: u32 = 3;
 
-    /// Parses format 1 or format 2 buildinfo from `path`.
+    /// The first format that records the recipe inputs.
+    const WITH_RECIPE_INPUTS: u32 = 3;
+
+    /// Parses buildinfo of format 1 to [`Buildinfo::FORMAT`] from `path`.
     pub(crate) fn read(path: &Path) -> Result<Self> {
         let bytes = std::fs::read(path).map_err(io(path))?;
         Self::from_json(&bytes).map_err(|error| Error::new(format!("{}: {error}", path.display())))
@@ -112,15 +119,20 @@ impl Buildinfo {
     pub(crate) fn from_json(bytes: &[u8]) -> Result<Self> {
         let info: Self = serde_json::from_slice(bytes)
             .map_err(|e| Error::new(format!("not a buildinfo file: {e}")))?;
-        if !matches!(info.format, 1 | Self::FORMAT) {
+        if !(1..=Self::FORMAT).contains(&info.format) {
             return Err(Error::new(format!(
-                "buildinfo format {} is not supported, only formats 1 and {}",
+                "buildinfo format {} is not supported, only formats 1 to {}",
                 info.format,
                 Self::FORMAT
             )));
         }
         if info.format == 1 && info.recipe_repos.iter().any(|repo| repo.commit.is_none()) {
             return Err(Error::new("format 1 repository commits must be strings"));
+        }
+        if (info.format >= Self::WITH_RECIPE_INPUTS) != info.recipe_inputs.is_some() {
+            return Err(Error::new(
+                "formats 3 and later record the recipe inputs, and older formats do not",
+            ));
         }
         Ok(info)
     }

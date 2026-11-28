@@ -105,3 +105,24 @@ fn what_the_recipe_writes_changes_the_recipe_inputs() {
         "the content of a named file counts"
     );
 }
+
+#[test]
+fn the_buildinfo_of_a_recipe_carries_its_recipe_inputs() {
+    let repos = Repos::open(&[support::core()]).expect("the repository opens");
+    let recipe = support::evaluate(&repos, "zlib").remove(0);
+    let info = laft_build::Buildinfo::for_recipe(
+        &recipe,
+        Blake3Hash::of(b"key"),
+        laft_build::BuildinfoHost {
+            laft_build: "0.1.0".into(),
+            kernel: "6.17.5".into(),
+            jobs: 1,
+            started: "2026-10-28T10:00:00Z".parse().expect("a timestamp"),
+            finished: "2026-10-28T10:03:12Z".parse().expect("a timestamp"),
+        },
+    );
+    assert_eq!(info.recipe_inputs, recipe.recipe_inputs);
+    assert_eq!(info.format, laft_build::BUILDINFO_FORMAT);
+    let read = laft_build::Buildinfo::from_json(&info.to_json()).expect("it reads back");
+    assert_eq!(read.recipe_inputs, recipe.recipe_inputs);
+}
