@@ -115,8 +115,9 @@ impl Recipes {
 ///
 /// # Errors
 ///
-/// Fails when the index names no snapshot, or when no directory above
-/// `file` holds an archive of the size and hash the index records.
+/// Fails when the index names no snapshot, when no directory above
+/// `file` holds its archive, or when the nearest one holds an archive of
+/// another size or hash than the index records.
 fn archive(index: &Index, file: &Path) -> Result<PathBuf> {
     let Some(snapshot) = &index.recipes else {
         return Err(Error::new(format!(
@@ -125,20 +126,29 @@ fn archive(index: &Index, file: &Path) -> Result<PathBuf> {
             file.display()
         )));
     };
-    file.ancestors()
-        .skip(1)
-        .map(|dir| dir.join(&snapshot.file))
-        .find(|path| {
-            std::fs::read(path).is_ok_and(|bytes| {
-                bytes.len() as u64 == snapshot.size && Blake3Hash::of(&bytes) == snapshot.blake3
-            })
-        })
-        .ok_or_else(|| {
-            Error::new(format!(
-                "the recipe snapshot {} of {} is not next to its index {}",
-                snapshot.file,
-                index.repo,
-                file.display()
-            ))
-        })
+    let mut differs = None;
+    for path in file.ancestors().skip(1).map(|dir| dir.join(&snapshot.file)) {
+        let Ok(metadata) = std::fs::metadata(&path) else {
+            continue;
+        };
+        let matches = metadata.len() == snapshot.size
+            && std::fs::read(&path).is_ok_and(|bytes| Blake3Hash::of(&bytes) == snapshot.blake3);
+        if matches {
+            return Ok(path);
+        }
+        differs.get_or_insert(path);
+    }
+    Err(Error::new(match differs {
+        Some(path) => format!(
+            "the recipe snapshot {} of {} does not match the size and hash its index records",
+            path.display(),
+            index.repo
+        ),
+        None => format!(
+            "the recipe snapshot {} of {} is not next to its index {}",
+            snapshot.file,
+            index.repo,
+            file.display()
+        ),
+    }))
 }

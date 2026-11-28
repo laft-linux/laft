@@ -1535,3 +1535,54 @@ fn an_overlay_index_carries_the_options_of_the_recipes_it_merges_into() {
         .collect();
     assert_eq!(options, ["docs", "tool"]);
 }
+
+#[test]
+fn a_base_snapshot_that_differs_from_its_index_is_reported_as_such() {
+    let dir = laft_test::tempdir();
+    let key = keygen(dir.path(), "online");
+    let now = at(0);
+    let base = optioned_base(dir.path(), &key, &now);
+    for entry in fs::read_dir(dir.path().join("core/recipes")).unwrap() {
+        let path = entry.unwrap().path();
+        let mut bytes = fs::read(&path).unwrap();
+        let last = bytes.len() - 1;
+        bytes[last] ^= 0xff;
+        fs::write(&path, bytes).unwrap();
+    }
+    let recipes = dir.path().join("mine-src");
+    fs::create_dir_all(recipes.join("recipes/hello")).unwrap();
+    fs::write(
+        recipes.join("recipes.stav"),
+        "recipe_repo mine {\n  extends = [\"core\"]\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        recipes.join("recipes/hello/package.stav"),
+        "package hello {\n  version = force(\"2.0\")\n}\n",
+    )
+    .unwrap();
+    let out = dir.path().join("mine-out");
+    pkg("mine-tool", "1.0")
+        .file("usr/bin/mine-tool", "hi")
+        .write(&out);
+    let mine = dir.path().join("mine");
+    let (_, stderr) = fails(&[
+        "index",
+        "--repo",
+        s(&mine),
+        "--name",
+        "mine",
+        "--channel",
+        "current",
+        "--recipes",
+        s(&recipes),
+        "--with-index",
+        s(&base),
+        "--now",
+        &now,
+        "--key",
+        s(&key),
+        s(&out),
+    ]);
+    assert!(stderr.contains("does not match"), "{stderr}");
+}
