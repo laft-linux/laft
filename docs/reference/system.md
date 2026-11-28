@@ -139,6 +139,7 @@ A package repository. Block label: the repository name.
 | `key` | `Str where nonEmpty` |  | The root public key: the base64 line of a minisign public key. |
 | `keys` | `List<Str>` | `[]` | More accepted root keys, used while a root key is replaced. |
 | `channel` | `Channel` | `current` | The channel to follow. |
+| `profile` | `Option<Str where matches(r"[a-z0-9][a-z0-9_.-]*")>` |  | The profile of the channel to follow, below profiles/. Without one, the client follows the default index of the channel. |
 | `priority` | `Int` | `0` | Higher wins when several repositories offer a package. |
 | `enable` | `Bool` | `true` | Whether the repository is used. |
 | `allow_http` | `Bool` | `false` | Permit http:// URLs. |
