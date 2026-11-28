@@ -314,6 +314,11 @@ const TEXTS: &[(&str, &str, &str)] = &[
         "Rename the overlay, using lowercase letters, digits and `-`.",
     ),
     (
+        "C1709",
+        "An overlay has a recipe for a name that belongs to a repository the overlay does not extend, so the recipe takes no part.",
+        "Add that repository to the overlay's `extends`, or remove the recipe from the overlay.",
+    ),
+    (
         "S001",
         "No candidate matches a request.",
         "Check the name, version prefix and variant with `laft search`, or sync the indexes.",
@@ -362,6 +367,11 @@ const TEXTS: &[(&str, &str, &str)] = &[
         "S010",
         "An installed package was yanked and nothing else satisfies what needs it.",
         "Wait for a fixed package or pin another version.",
+    ),
+    (
+        "S016",
+        "A build or an overlay needs the recipe snapshot of a repository whose index carries none.",
+        "Use a repository that publishes recipe snapshots, or remove it from the overlay's `extends`.",
     ),
     (
         "W001",

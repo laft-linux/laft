@@ -87,6 +87,7 @@ Stav checks types, refinements, required fields and references. Before root eval
 | `C1704` | An overlay's `url` is not an `https://` or `file://` URL. | Publish the overlay over `https://`, or use `file://` for a local copy. |
 | `C1705` | An overlay's `key` is not a minisign public key. | Paste the base64 line of the overlay repository's `.pub` file. |
 | `C1706` | An overlay name is not a package name, or a `repo` block has the same name. Builds record overlays and repositories by name, so the two must differ. | Rename the overlay, using lowercase letters, digits and `-`. |
+| `C1709` | (warning) An overlay has a recipe for a name that belongs to a repository the overlay does not extend, so the recipe takes no part. | Add that repository to the overlay's `extends`, or remove the recipe from the overlay. |
 
 ## Resolution
 
@@ -104,6 +105,7 @@ The resolver reports why it could not choose the packages of a view, with the ch
 | `S008` | Several repositories of the same, highest priority list a package. | Give the repositories different priorities. |
 | `S009` | The resolver gave up after too many passes. | Request more packages explicitly to narrow the search. |
 | `S010` | An installed package was yanked and nothing else satisfies what needs it. | Wait for a fixed package or pin another version. |
+| `S016` | A build or an overlay needs the recipe snapshot of a repository whose index carries none. | Use a repository that publishes recipe snapshots, or remove it from the overlay's `extends`. |
 | `W001` | A requested package was renamed, and the request now selects the package that replaces it. | Update the configuration to the new name. |
 | `W002` | An installed package is in no repository any more and is kept. | Remove the request or find a replacement. |
 | `W003` | An installed version was yanked, so the resolution moves to another one. | Nothing to do. The reason is shown with the warning. |

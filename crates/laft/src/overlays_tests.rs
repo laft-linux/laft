@@ -1,0 +1,224 @@
+use super::*;
+use std::fs;
+
+fn name(text: &str) -> Name {
+    text.parse().expect("a name")
+}
+
+fn overlay(overlay: &str, extends: &[&str], names: &[&str]) -> Overlay {
+    Overlay {
+        name: name(overlay),
+        path: PathBuf::from(format!("/etc/laft/overlays/{overlay}")),
+        extends: extends.iter().map(|n| name(n)).collect(),
+        names: names.iter().map(|n| name(n)).collect(),
+    }
+}
+
+fn owners(pairs: &[(&str, &str)]) -> BTreeMap<Name, Name> {
+    pairs.iter().map(|(n, r)| (name(n), name(r))).collect()
+}
+
+#[test]
+fn an_overlay_contributes_to_the_names_of_the_repositories_it_extends() {
+    let overlays = [overlay("mine", &["core"], &["hello", "tool"])];
+    let (names, ignored) = contributors(&overlays, &owners(&[("hello", "core")]));
+    assert!(ignored.is_empty());
+    assert_eq!(
+        names[&name("hello")],
+        Contributors {
+            owner: Some(name("core")),
+            overlays: vec![name("mine")],
+        }
+    );
+    assert_eq!(
+        names[&name("tool")],
+        Contributors {
+            owner: None,
+            overlays: vec![name("mine")],
+        }
+    );
+}
+
+#[test]
+fn a_file_for_a_name_of_a_repository_the_overlay_does_not_extend_takes_no_part() {
+    let overlays = [
+        overlay("first", &["core"], &["hello"]),
+        overlay("second", &["extra"], &["hello"]),
+    ];
+    let (names, ignored) = contributors(&overlays, &owners(&[("hello", "extra")]));
+    assert_eq!(names[&name("hello")].overlays, vec![name("second")]);
+    assert_eq!(
+        ignored,
+        vec![Ignored {
+            overlay: name("first"),
+            name: name("hello"),
+            owner: name("extra"),
+        }]
+    );
+}
+
+#[test]
+fn a_name_only_ignored_files_touch_is_not_overlaid() {
+    let overlays = [overlay("mine", &["core"], &["hello"])];
+    let (names, ignored) = contributors(&overlays, &owners(&[("hello", "extra")]));
+    assert!(names.is_empty());
+    assert_eq!(ignored.len(), 1);
+}
+
+#[test]
+fn overlays_contribute_in_the_order_they_are_given() {
+    let overlays = [
+        overlay("zeta", &["core"], &["hello"]),
+        overlay("alpha", &["core"], &["hello"]),
+    ];
+    let (names, _) = contributors(&overlays, &owners(&[("hello", "core")]));
+    assert_eq!(
+        names[&name("hello")].overlays,
+        vec![name("zeta"), name("alpha")]
+    );
+}
+
+#[test]
+fn enabled_path_overlays_apply_in_order_then_by_name() {
+    let dir = laft_test::tempdir();
+    let mut config = BTreeMap::new();
+    for (overlay, order) in [("b", 1), ("a", 1), ("c", 0)] {
+        let path = write_repo(dir.path(), overlay, "\"core\"", &[]);
+        config.insert(
+            name(overlay),
+            laft_config::Overlay {
+                source: OverlaySource::Path(path),
+                order,
+                enable: true,
+            },
+        );
+    }
+    let off = write_repo(dir.path(), "off", "\"core\"", &[]);
+    config.insert(
+        name("off"),
+        laft_config::Overlay {
+            source: OverlaySource::Path(off),
+            order: 0,
+            enable: false,
+        },
+    );
+    let names: Vec<String> = path_overlays(&config)
+        .expect("the overlays open")
+        .iter()
+        .map(|o| o.name.to_string())
+        .collect();
+    assert_eq!(names, ["c", "a", "b"]);
+}
+
+/// Writes the recipe repository `repo` below `dir`, extending `extends`,
+/// with the recipes `files` of `(name, body)`.
+fn write_repo(dir: &Path, repo: &str, extends: &str, files: &[(&str, &str)]) -> PathBuf {
+    let root = dir.join(repo);
+    fs::create_dir_all(&root).expect("writable");
+    fs::write(
+        root.join("recipes.stav"),
+        format!("recipe_repo {repo} {{\n  extends = [{extends}]\n}}\n"),
+    )
+    .expect("writable");
+    for (recipe, body) in files {
+        let path = root.join("recipes").join(recipe).join("package.stav");
+        fs::create_dir_all(path.parent().expect("a parent")).expect("writable");
+        fs::write(path, body).expect("writable");
+    }
+    root
+}
+
+const HELLO: &str = r#"package hello {
+  version = "1.0"
+  summary = "Say hello"
+  license = [MIT]
+  source main {
+    url    = ["https://example.org/hello-#{self.version}.tar.gz"]
+    sha256 = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+  }
+  patches = [./base.patch]
+  build custom {}
+}
+"#;
+
+/// A base repository whose descriptor says `core`, with `hello`.
+fn base(dir: &Path) -> PathBuf {
+    let root = write_repo(dir, "core", "", &[("hello", HELLO)]);
+    fs::write(root.join("recipes/hello/base.patch"), "--- a\n+++ b\n").expect("writable");
+    root
+}
+
+#[test]
+fn a_version_bump_reaches_every_url_built_from_it() {
+    let dir = laft_test::tempdir();
+    let mine = write_repo(
+        dir.path(),
+        "mine",
+        "\"main\"",
+        &[(
+            "hello",
+            "package hello {\n  version = force(\"2.0\")\n  source main { sha256 = force(\"sha256:2222222222222222222222222222222222222222222222222222222222222222\") }\n}\n",
+        )],
+    );
+    let repos = [(name("main"), base(dir.path())), (name("mine"), mine)];
+    let evaluation = merged(&repos, &name("hello"), &BTreeMap::new()).expect("the overlay merges");
+    let recipe = &evaluation.recipes[0];
+    assert_eq!(recipe.version.as_str(), "2.0");
+    let laft_build::Fetch::Url { urls, .. } = &recipe.sources[0].fetch;
+    assert_eq!(urls, &["https://example.org/hello-2.0.tar.gz"]);
+    let contributing: Vec<&str> = recipe.repos.iter().map(|r| r.as_str()).collect();
+    assert_eq!(contributing, ["main", "mine"]);
+}
+
+#[test]
+fn an_overlay_that_adds_a_patch_keeps_the_base_patches() {
+    let dir = laft_test::tempdir();
+    let mine = write_repo(
+        dir.path(),
+        "mine",
+        "\"core\"",
+        &[("hello", "package hello {\n  patches = [./mine.patch]\n}\n")],
+    );
+    fs::write(mine.join("recipes/hello/mine.patch"), "--- a\n+++ b\n").expect("writable");
+    let repos = [(name("core"), base(dir.path())), (name("mine"), mine)];
+    let evaluation = merged(&repos, &name("hello"), &BTreeMap::new()).expect("the overlay merges");
+    let patches: Vec<&str> = evaluation.recipes[0]
+        .patches
+        .iter()
+        .map(|p| p.path.as_str())
+        .collect();
+    assert_eq!(
+        patches,
+        [
+            "/build/recipes/core/hello/base.patch",
+            "/build/recipes/mine/hello/mine.patch"
+        ]
+    );
+}
+
+#[test]
+fn an_override_without_force_is_reported_at_the_overlay_file() {
+    let dir = laft_test::tempdir();
+    let mine = write_repo(
+        dir.path(),
+        "mine",
+        "\"core\"",
+        &[("hello", "package hello {\n  version = \"2.0\"\n}\n")],
+    );
+    let repos = [
+        (name("core"), base(dir.path())),
+        (name("mine"), mine.clone()),
+    ];
+    let failure = merged(&repos, &name("hello"), &BTreeMap::new()).expect_err("a conflict");
+    let report = failure.report.expect("a report with locations");
+    let text = report.to_string();
+    assert!(
+        text.contains(
+            &mine
+                .join("recipes/hello/package.stav")
+                .display()
+                .to_string()
+        ),
+        "{text}"
+    );
+}

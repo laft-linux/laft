@@ -39,7 +39,7 @@ These exist and have unit or namespace tests, but have not yet been tested on a 
 
 <span class="planned">planned</span> **Git sources.** The recipe schema has `git`, `commit` and `submodules` for sources fetched from a git repository at one commit, but `laft-build` refuses such a source until it can make a reproducible tarball of the checkout. Recipes use release tarballs meanwhile.
 
-<span class="planned">planned</span> **System overlays.** The configuration accepts `overlay` blocks that name a recipe overlay, but `laft apply` does not build packages from them yet.
+<span class="planned">planned</span> **System overlays.** The configuration accepts `overlay` blocks that name a recipe overlay. `laft check`, `laft plan` and `laft apply` merge each path overlay into the recipe snapshots of the repositories it extends and report what does not merge, but `laft apply` does not build packages from them yet, and options that only an overlay declares keep their defaults.
 
 <span class="planned">planned</span> **User views.** Views that users declare and manage for themselves.
 

@@ -52,6 +52,7 @@ mod install;
 mod lang;
 mod live;
 mod local;
+mod overlays;
 mod plan;
 mod query;
 mod repo;

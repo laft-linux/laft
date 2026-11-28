@@ -1272,7 +1272,7 @@ fn verified(path: &Path, snapshot: &laft_index::RecipeSnapshot) -> bool {
 
 /// The directory the unpacked snapshot `blake3` lives in, below the
 /// recipe cache.
-fn snapshot_dir(env: &Env, blake3: &Blake3Hash) -> PathBuf {
+pub(crate) fn snapshot_dir(env: &Env, blake3: &Blake3Hash) -> PathBuf {
     env.path("/laft/cache/recipes").join(blake3.to_string())
 }
 
