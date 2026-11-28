@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime};
 use laft_config::{IndexOptions, LoadOptions, Loaded, PkgError, Repo, SystemConfig};
 use laft_core::{Blake3Hash, Name, PkgRef, Timestamp};
 use laft_fetch::{Config as FetchConfig, Fetcher, Mirrors, Source, SyncRequest};
-use laft_index::{AcceptedIndex, Index, IndexRecord, IndexState, MAX_INDEX_SIZE};
+use laft_index::{AcceptedIndex, Index, IndexRecord, IndexState, MAX_INDEX_SIZE, Records};
 use laft_pkg::Arch;
 use laft_store::{Error as StoreError, Lock, Root};
 use serde_json::json;
@@ -378,6 +378,19 @@ impl Env {
         Fetcher::new(config)
     }
 
+    /// The records of the accepted indexes of URL overlays.
+    pub(crate) fn overlay_state(&self) -> IndexState {
+        IndexState::of(self.path("/laft/state/index"), Records::Overlays)
+    }
+
+    /// The fetcher of the indexes of URL overlays, which caches them below
+    /// `/laft/cache/overlay`, apart from the indexes of the repositories.
+    fn overlay_fetcher(&self) -> Fetcher {
+        let mut config = FetchConfig::new(self.path("/laft/cache/overlay"));
+        config.offline = self.offline;
+        Fetcher::new(config)
+    }
+
     /// The option declarations and profile values the cached indexes
     /// publish, as the first guess a load type checks the configuration
     /// against.
@@ -470,52 +483,38 @@ impl Env {
         wanted: &dyn Fn(&Name) -> bool,
     ) -> Result<Vec<RepoIndex>, Failure> {
         let repo_sync = "run `laft repo sync` as root";
-        self.synced(
-            repos,
-            mode,
-            lock,
-            wanted,
-            &self.index_state(),
-            ("repo", repo_sync),
-        )
+        let sync = (self.fetcher(), self.index_state());
+        self.synced(repos, mode, lock, wanted, &sync, ("repo", repo_sync))
     }
 
     /// The indexes of the repositories of the URL overlays `overlays`, by
-    /// overlay name, synced as `mode` says under `lock`. Their records are
-    /// kept under the prefix `overlay.`, apart from those of the `repo`
-    /// blocks.
+    /// overlay name, synced as `mode` says under `lock`. Their records and
+    /// cached indexes are kept apart from those of the `repo` blocks.
     pub(crate) fn overlay_indexes(
         &self,
         overlays: &BTreeMap<Name, Repo>,
         mode: SyncMode,
         lock: Option<&Lock>,
     ) -> Result<Vec<RepoIndex>, Failure> {
-        let state = IndexState::with_prefix(self.path("/laft/state/index"), "overlay.");
         let refresh = "run `laft check --refresh` as root";
-        self.synced(
-            overlays,
-            mode,
-            lock,
-            &|_| true,
-            &state,
-            ("overlay", refresh),
-        )
+        let sync = (self.overlay_fetcher(), self.overlay_state());
+        self.synced(overlays, mode, lock, &|_| true, &sync, ("overlay", refresh))
     }
 
     /// Syncs the enabled repositories of `repos` that `wanted` selects
-    /// against the records of `state`. `kind` names them in messages, with
-    /// the hint for one that was never synced.
+    /// with the fetcher and against the records of `sync`. `kind` names
+    /// them in messages, with the hint for one that was never synced.
     fn synced(
         &self,
         repos: &BTreeMap<Name, Repo>,
         mode: SyncMode,
         lock: Option<&Lock>,
         wanted: &dyn Fn(&Name) -> bool,
-        state: &IndexState,
+        sync: &(Fetcher, IndexState),
         kind: (&str, &str),
     ) -> Result<Vec<RepoIndex>, Failure> {
         let (kind, hint) = kind;
-        let fetcher = self.fetcher();
+        let (fetcher, state) = sync;
         let mut out = Vec::new();
         let now = Timestamp::now();
         for (name, repo) in repos.iter().filter(|(n, r)| r.enable && wanted(n)) {

@@ -889,7 +889,7 @@ fn record_beyond_canonical_json_is_an_error_rather_than_a_panic() {
 fn prefixed_records_are_kept_apart_from_the_repository_records() {
     let client = Client::new();
     let dir = client._dir.path().join("state/index");
-    let overlays = IndexState::with_prefix(&dir, "overlay.");
+    let overlays = IndexState::of(&dir, Records::Overlays);
     let trust = overlays
         .accept_keys(&client.repo, KeysFetch::NotFound)
         .expect("direct mode");

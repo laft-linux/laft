@@ -174,24 +174,42 @@ struct IndexRecords {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IndexState {
     dir: PathBuf,
-    prefix: String,
+    records: Records,
+}
+
+/// Whose index records a state directory keeps, which decides the names
+/// of their files, so that the two kinds never share a record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Records {
+    /// The repositories of the configuration, as `<name>.json` and
+    /// `<name>.keys.json`.
+    Repositories,
+    /// The repositories of URL overlays, as `overlay.<name>.json` and
+    /// `overlay.<name>.keys.json`.
+    Overlays,
 }
 
 impl IndexState {
     /// The records in `dir`, which is created when the first record is
     /// written.
     pub fn new(dir: impl Into<PathBuf>) -> Self {
-        Self::with_prefix(dir, "")
+        Self::of(dir, Records::Repositories)
     }
 
-    /// The records in `dir` whose file names start with `prefix`, such as
-    /// `overlay.` for repositories that are not configured as `repo`
-    /// blocks, so that they never share a record with a repository of
-    /// the same name.
-    pub fn with_prefix(dir: impl Into<PathBuf>, prefix: impl Into<String>) -> Self {
+    /// The `records` in `dir`, which is created when the first record is
+    /// written.
+    pub fn of(dir: impl Into<PathBuf>, records: Records) -> Self {
         Self {
             dir: dir.into(),
-            prefix: prefix.into(),
+            records,
+        }
+    }
+
+    /// The start of the file name of every record.
+    fn prefix(&self) -> &'static str {
+        match self.records {
+            Records::Repositories => "",
+            Records::Overlays => "overlay.",
         }
     }
 
@@ -567,11 +585,11 @@ impl IndexState {
     }
 
     fn keys_path(&self, repo: &Name) -> PathBuf {
-        self.dir.join(format!("{}{repo}.keys.json", self.prefix))
+        self.dir.join(format!("{}{repo}.keys.json", self.prefix()))
     }
 
     fn index_path(&self, repo: &Name) -> PathBuf {
-        self.dir.join(format!("{}{repo}.json", self.prefix))
+        self.dir.join(format!("{}{repo}.json", self.prefix()))
     }
 
     fn write_index_records(&self, repo: &Name, mut records: Vec<IndexRecord>) -> Result<(), Error> {

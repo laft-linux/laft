@@ -166,6 +166,9 @@ fn a_url_overlay_contributes_its_recipes_but_never_its_packages() {
     let state = fx.root().join("laft/state/index");
     assert!(state.join("overlay.friends.json").is_file());
     assert!(!state.join("friends.json").exists());
+    let cache = fx.root().join("laft/cache");
+    assert!(cache.join("overlay/index/friends").is_dir());
+    assert!(!cache.join("index/friends").exists());
     let list = fx.laft(&["repo", "list"]).expect(0);
     assert!(!list.stdout.contains("friends"), "{}", list.stdout);
     let config = fx.root().join("etc/laft/system.stav");

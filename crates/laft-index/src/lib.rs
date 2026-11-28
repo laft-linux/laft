@@ -67,7 +67,9 @@ pub use index::{
 };
 pub use key::{KeyId, PublicKey, Signature};
 pub use keys::{Keys, OnlineKey};
-pub use state::{AcceptedIndex, IndexRecord, IndexState, KeysFetch, KeysRecord, Repo, Trust};
+pub use state::{
+    AcceptedIndex, IndexRecord, IndexState, KeysFetch, KeysRecord, Records, Repo, Trust,
+};
 
 /// The largest integer that canonical JSON represents exactly.
 const MAX_SAFE_INTEGER: u64 = 1 << 53;
