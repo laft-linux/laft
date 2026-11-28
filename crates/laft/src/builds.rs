@@ -467,105 +467,12 @@ impl<'a> Run<'a> {
     }
 
     /// Fetches the snapshot of `source` and unpacks it into the recipe
-    /// cache, unless that already happened. The archive goes into a
-    /// sibling staging tree that is renamed into place, so an unpack
-    /// that is interrupted leaves no tree a later run takes for
-    /// complete.
+    /// cache, unless that already happened, and counts what it
+    /// downloaded.
     fn unpack(&mut self, source: &SnapshotSource) -> Result<(), Failure> {
-        let dir = snapshot_dir(self.env, &source.snapshot.blake3);
-        if dir.join("recipes").is_dir() {
-            return Ok(());
-        }
-        let staging = dir.with_file_name(format!(
-            "{}.part",
-            dir.file_name().and_then(|n| n.to_str()).unwrap_or_default()
-        ));
-        let _ = fs::remove_dir_all(&staging);
-        let archive = self.fetch(source)?;
-        if let Err(e) = laft_build::unpack_normalized_tarball(&archive, &staging) {
-            let _ = fs::remove_dir_all(&staging);
-            return Err(Failure::new(
-                exit::FAILURE,
-                format!("{}: {e}", dir.display()),
-            ));
-        }
-        if let Err(e) = fs::rename(&staging, &dir) {
-            let _ = fs::remove_dir_all(&staging);
-            if !dir.join("recipes").is_dir() {
-                return Err(Failure::new(
-                    exit::FAILURE,
-                    format!("{}: {e}", dir.display()),
-                ));
-            }
-        }
-        readable_by_build_account(&dir)?;
-        self.built.bytes += source.snapshot.size;
+        self.built.bytes +=
+            unpack_snapshot(self.env, self.indexes, &source.repo, &source.snapshot)?;
         Ok(())
-    }
-
-    /// The downloaded, hash-checked snapshot archive of `source`.
-    fn fetch(&self, source: &SnapshotSource) -> Result<PathBuf, Failure> {
-        let cache = self
-            .env
-            .path("/laft/cache/recipes")
-            .join(format!("{}.tar.zst", source.snapshot.blake3));
-        if verified(&cache, source) {
-            return Ok(cache);
-        }
-        let index = self
-            .indexes
-            .iter()
-            .find(|index| index.name == source.repo)
-            .ok_or_else(|| {
-                Failure::new(
-                    exit::FAILURE,
-                    format!(
-                        "repo {} is not enabled, but a build needs its recipe snapshot",
-                        source.repo
-                    ),
-                )
-            })?;
-        let _ = fs::remove_file(&cache);
-        let mut failures = Vec::new();
-        for base in index.mirrors.bases() {
-            let url = format!(
-                "{}/{}",
-                base.as_str().trim_end_matches('/'),
-                source.snapshot.file
-            );
-            let fetched = self.env.fetcher().fetch(
-                base,
-                &source.snapshot.file,
-                laft_fetch::ObjectKind::Index,
-                &mut |_| {},
-            );
-            let bytes = match fetched {
-                Ok(bytes) => bytes,
-                Err(error) => {
-                    failures.push(format!("{url}: {error}"));
-                    continue;
-                }
-            };
-            if bytes.len() as u64 != source.snapshot.size
-                || Blake3Hash::of(&bytes) != source.snapshot.blake3
-            {
-                failures.push(format!("{url} does not match the hash the index records"));
-                continue;
-            }
-            write_new(&cache, &bytes)?;
-            return Ok(cache);
-        }
-        let mut message = String::new();
-        for failure in failures {
-            message.push_str(&format!("\n  {failure}"));
-        }
-        Err(Failure::new(
-            exit::NETWORK,
-            format!(
-                "the recipe snapshot of repo {} cannot be fetched:{}",
-                source.repo, message
-            ),
-        ))
     }
 
     /// Builds the requests whose snapshot is `blake3` with the values of
@@ -1252,11 +1159,114 @@ fn held(entries: &[view::StoreEntry], need: &Need) -> bool {
     }
 }
 
-/// Whether `path` has the size and hash the snapshot names.
-fn verified(path: &Path, source: &SnapshotSource) -> bool {
+/// Fetches the recipe snapshot `snapshot` of the repository `repo` and
+/// unpacks it into the recipe cache, unless that already happened, and
+/// returns the bytes it downloaded. The archive goes into a sibling
+/// staging tree that is renamed into place, so an unpack that is
+/// interrupted leaves no tree a later run takes for complete.
+///
+/// # Errors
+///
+/// Fails when `repo` has no index among `indexes`, when no mirror serves
+/// an archive with the size and hash the index records, or when the
+/// archive cannot be unpacked.
+pub(crate) fn unpack_snapshot(
+    env: &Env,
+    indexes: &[RepoIndex],
+    repo: &Name,
+    snapshot: &laft_index::RecipeSnapshot,
+) -> Result<u64, Failure> {
+    let dir = snapshot_dir(env, &snapshot.blake3);
+    if dir.join("recipes").is_dir() {
+        return Ok(0);
+    }
+    let staging = dir.with_file_name(format!(
+        "{}.part",
+        dir.file_name().and_then(|n| n.to_str()).unwrap_or_default()
+    ));
+    let _ = fs::remove_dir_all(&staging);
+    let archive = fetch_snapshot(env, indexes, repo, snapshot)?;
+    if let Err(e) = laft_build::unpack_normalized_tarball(&archive, &staging) {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(Failure::new(
+            exit::FAILURE,
+            format!("{}: {e}", dir.display()),
+        ));
+    }
+    if let Err(e) = fs::rename(&staging, &dir) {
+        let _ = fs::remove_dir_all(&staging);
+        if !dir.join("recipes").is_dir() {
+            return Err(Failure::new(
+                exit::FAILURE,
+                format!("{}: {e}", dir.display()),
+            ));
+        }
+    }
+    readable_by_build_account(&dir)?;
+    Ok(snapshot.size)
+}
+
+/// The downloaded, hash-checked archive of the recipe snapshot
+/// `snapshot` of the repository `repo`.
+fn fetch_snapshot(
+    env: &Env,
+    indexes: &[RepoIndex],
+    repo: &Name,
+    snapshot: &laft_index::RecipeSnapshot,
+) -> Result<PathBuf, Failure> {
+    let cache = env
+        .path("/laft/cache/recipes")
+        .join(format!("{}.tar.zst", snapshot.blake3));
+    if verified(&cache, snapshot) {
+        return Ok(cache);
+    }
+    let index = indexes
+        .iter()
+        .find(|index| index.name == *repo)
+        .ok_or_else(|| {
+            Failure::new(
+                exit::FAILURE,
+                format!("repo {repo} is not enabled, but a build needs its recipe snapshot"),
+            )
+        })?;
+    let _ = fs::remove_file(&cache);
+    let mut failures = Vec::new();
+    for base in index.mirrors.bases() {
+        let url = format!("{}/{}", base.as_str().trim_end_matches('/'), snapshot.file);
+        let fetched = env.fetcher().fetch(
+            base,
+            &snapshot.file,
+            laft_fetch::ObjectKind::Index,
+            &mut |_| {},
+        );
+        let bytes = match fetched {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                failures.push(format!("{url}: {error}"));
+                continue;
+            }
+        };
+        if bytes.len() as u64 != snapshot.size || Blake3Hash::of(&bytes) != snapshot.blake3 {
+            failures.push(format!("{url} does not match the hash the index records"));
+            continue;
+        }
+        write_new(&cache, &bytes)?;
+        return Ok(cache);
+    }
+    let mut message = String::new();
+    for failure in failures {
+        message.push_str(&format!("\n  {failure}"));
+    }
+    Err(Failure::new(
+        exit::NETWORK,
+        format!("the recipe snapshot of repo {repo} cannot be fetched:{message}"),
+    ))
+}
+
+/// Whether `path` has the size and hash `snapshot` names.
+fn verified(path: &Path, snapshot: &laft_index::RecipeSnapshot) -> bool {
     fs::read(path).is_ok_and(|bytes| {
-        bytes.len() as u64 == source.snapshot.size
-            && Blake3Hash::of(&bytes) == source.snapshot.blake3
+        bytes.len() as u64 == snapshot.size && Blake3Hash::of(&bytes) == snapshot.blake3
     })
 }
 

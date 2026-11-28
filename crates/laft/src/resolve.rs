@@ -117,6 +117,29 @@ pub(crate) struct SnapshotSource {
 /// variant.
 pub(crate) type SnapshotMap = BTreeMap<(Name, Variant), SnapshotSource>;
 
+/// The repository that owns each package name: the highest priority
+/// that lists it, ties by the greater repository name. The implicit local
+/// repository never owns a name.
+pub(crate) fn owners(indexes: &[RepoIndex]) -> BTreeMap<&Name, &RepoIndex> {
+    let mut by_priority: Vec<&RepoIndex> = indexes
+        .iter()
+        .filter(|repo| repo.name.as_str() != "local")
+        .collect();
+    by_priority.sort_by_key(|repo| {
+        (
+            std::cmp::Reverse(repo.repo.priority),
+            std::cmp::Reverse(repo.name.clone()),
+        )
+    });
+    let mut owner = BTreeMap::new();
+    for repo in by_priority {
+        for entry in &repo.accepted.index.packages {
+            owner.entry(&entry.meta.name).or_insert(repo);
+        }
+    }
+    owner
+}
+
 /// Only a repository that publishes a snapshot contributes. The buildable
 /// of a name comes from the repository that owns it: the highest
 /// priority that lists the name, ties by the greater repository name, as
@@ -130,32 +153,16 @@ pub(crate) type SnapshotMap = BTreeMap<(Name, Variant), SnapshotSource>;
 /// snapshot that would build it, which [`crate::builds`] fetches and
 /// unpacks.
 pub(crate) fn buildables(indexes: &[RepoIndex]) -> (Vec<Buildable>, SnapshotMap) {
-    let mut by_priority: Vec<&RepoIndex> = indexes.iter().collect();
-    by_priority.sort_by_key(|repo| {
-        (
-            std::cmp::Reverse(repo.repo.priority),
-            std::cmp::Reverse(repo.name.clone()),
-        )
-    });
-    let mut owner: BTreeMap<&laft_core::Name, &RepoIndex> = BTreeMap::new();
+    let owner = owners(indexes);
     let mut newest: BTreeMap<(Name, Variant), (&laft_index::IndexEntry, &RepoIndex)> =
         BTreeMap::new();
-    for repo in &by_priority {
-        // The local repository never owns a name and never builds one.
-        if repo.name.as_str() == "local" {
-            continue;
-        }
+    for repo in indexes {
         for entry in &repo.accepted.index.packages {
-            match owner.entry(&entry.meta.name) {
-                std::collections::btree_map::Entry::Vacant(slot) => {
-                    slot.insert(repo);
-                }
-                std::collections::btree_map::Entry::Occupied(slot)
-                    if slot.get().name != repo.name =>
-                {
-                    continue;
-                }
-                std::collections::btree_map::Entry::Occupied(_) => {}
+            if owner
+                .get(&entry.meta.name)
+                .is_none_or(|o| o.name != repo.name)
+            {
+                continue;
             }
             // The owner builds the name only when it publishes a snapshot.
             if repo.accepted.index.recipes.is_none() {

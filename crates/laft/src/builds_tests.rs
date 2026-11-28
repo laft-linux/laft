@@ -611,9 +611,9 @@ fn a_cached_snapshot_is_used_only_when_its_hash_matches() {
         variant: Variant::default(),
         defaults: BTreeMap::new(),
     };
-    assert!(verified(&path, &source));
+    assert!(verified(&path, &source.snapshot));
     fs::write(&path, b"other bytes___").expect("writable");
-    assert!(!verified(&path, &source));
+    assert!(!verified(&path, &source.snapshot));
 }
 
 #[test]
