@@ -884,3 +884,33 @@ fn record_beyond_canonical_json_is_an_error_rather_than_a_panic() {
         |k| matches!(k, ErrorKind::CorruptState { .. }),
     );
 }
+
+#[test]
+fn prefixed_records_are_kept_apart_from_the_repository_records() {
+    let client = Client::new();
+    let dir = client._dir.path().join("state/index");
+    let overlays = IndexState::with_prefix(&dir, "overlay.");
+    let trust = overlays
+        .accept_keys(&client.repo, KeysFetch::NotFound)
+        .expect("direct mode");
+    let signed = client.root.sign_index(&index(T0));
+    let accepted = overlays
+        .accept_index(
+            &client.repo,
+            &trust,
+            &signed.bytes,
+            &signed.signature,
+            now(),
+            false,
+        )
+        .expect("signed by the root key");
+    assert_eq!(
+        overlays.index_records(&client.repo.name).expect("records"),
+        [accepted.record]
+    );
+    assert!(
+        dir.join(format!("overlay.{}.json", client.repo.name))
+            .is_file()
+    );
+    assert!(client.generation().is_none());
+}

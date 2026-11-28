@@ -174,13 +174,25 @@ struct IndexRecords {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IndexState {
     dir: PathBuf,
+    prefix: String,
 }
 
 impl IndexState {
     /// The records in `dir`, which is created when the first record is
     /// written.
     pub fn new(dir: impl Into<PathBuf>) -> Self {
-        Self { dir: dir.into() }
+        Self::with_prefix(dir, "")
+    }
+
+    /// The records in `dir` whose file names start with `prefix`, such as
+    /// `overlay.` for repositories that are not configured as `repo`
+    /// blocks, so that they never share a record with a repository of
+    /// the same name.
+    pub fn with_prefix(dir: impl Into<PathBuf>, prefix: impl Into<String>) -> Self {
+        Self {
+            dir: dir.into(),
+            prefix: prefix.into(),
+        }
     }
 
     /// The accepted `keys.json` record of `repo`, if any.
@@ -555,11 +567,11 @@ impl IndexState {
     }
 
     fn keys_path(&self, repo: &Name) -> PathBuf {
-        self.dir.join(format!("{repo}.keys.json"))
+        self.dir.join(format!("{}{repo}.keys.json", self.prefix))
     }
 
     fn index_path(&self, repo: &Name) -> PathBuf {
-        self.dir.join(format!("{repo}.json"))
+        self.dir.join(format!("{}{repo}.json", self.prefix))
     }
 
     fn write_index_records(&self, repo: &Name, mut records: Vec<IndexRecord>) -> Result<(), Error> {
