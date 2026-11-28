@@ -150,7 +150,7 @@ pub(crate) struct Input<'a> {
     pub(crate) bases: &'a [Index],
     /// The recipe repository the packages were built from, for the checks
     /// that read recipes.
-    pub(crate) recipes: Option<&'a laft_build::Repos>,
+    pub(crate) recipes: Option<&'a crate::recipes::Recipes>,
     /// Whether packages from bootstrap builds are allowed.
     pub(crate) allow_bootstrap: bool,
     /// Whether dirty or unknown recipe provenance is allowed.
@@ -985,8 +985,8 @@ fn option_constraints(input: &Input<'_>, findings: &mut Vec<Finding>) {
                 None
             };
             let recipe_decls = match input.recipes {
-                Some(repos) if index_decls.is_none() && base_decls.is_none() => {
-                    match repos.options(target) {
+                Some(recipes) if index_decls.is_none() && base_decls.is_none() => {
+                    match recipes.repos.options(target) {
                         Ok(decls) => decls.map(|decls| decls.declarations),
                         Err(e) => {
                             findings.push(
@@ -1004,7 +1004,7 @@ fn option_constraints(input: &Input<'_>, findings: &mut Vec<Finding>) {
             };
             let Some(decls) = index_decls.or(base_decls).or(recipe_decls.as_deref()) else {
                 let why = match input.recipes {
-                    Some(repos) if repos.packages().any(|name| name == target) => {
+                    Some(recipes) if recipes.repos.packages().any(|name| name == target) => {
                         format!("{target} declares no options")
                     }
                     Some(_) => format!("no repository defines the package {target}"),
@@ -1047,8 +1047,8 @@ fn option_constraints(input: &Input<'_>, findings: &mut Vec<Finding>) {
 /// KR013: every publish set and profile names recipes with options,
 /// options they declare and tags they have.
 fn publish_blocks(input: &Input<'_>, findings: &mut Vec<Finding>) {
-    let repos = input.recipes.expect("the check runs with recipes");
-    for repo in repos.repos() {
+    let recipes = input.recipes.expect("the check runs with recipes");
+    if let Some(repo) = recipes.repos.repos().last() {
         for set in repo.publish.values() {
             let what = format!(
                 "the publish set {} for {} of repository {}",
@@ -1077,7 +1077,7 @@ fn option_set(
     recipe: &Name,
     set: &BTreeMap<String, laft_build::OptionText>,
 ) {
-    let repos = input.recipes.expect("the check runs with recipes");
+    let repos = &input.recipes.expect("the check runs with recipes").repos;
     let kr013 = |message: String| finding("KR013", Level::Error, message).detail(what.to_owned());
     let declared = match repos.options(recipe) {
         Ok(declared) => declared,
@@ -1137,8 +1137,9 @@ const KR012_COMBINATIONS: usize = 64;
 /// is empty, because it builds nothing for this architecture, has no plan
 /// to compare and is skipped with a note.
 fn option_effect(input: &Input<'_>, findings: &mut Vec<Finding>) {
-    let repos = input.recipes.expect("the check runs with recipes");
-    for name in repos.packages() {
+    let recipes = input.recipes.expect("the check runs with recipes");
+    let repos = &recipes.repos;
+    for name in &recipes.names {
         let decls = match repos.options(name) {
             Ok(Some(decls)) => decls,
             Ok(None) => continue,

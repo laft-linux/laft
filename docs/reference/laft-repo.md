@@ -4,7 +4,9 @@
 
 ## Recipe snapshots
 
-`--recipes <DIR>` on `index` and `check` names the recipe repository the packages were built from. `index` publishes it as the recipe snapshot of the new generation. The repository is opened on its own, under the label of its `recipe_repo` block. When its `recipes.stav` extends other repositories, as an overlay does, pass the index of each of them with `--with-index`. Without it, both commands refuse the repository and name the missing base.
+`--recipes <DIR>` on `index` and `check` names the recipe repository the packages were built from. `index` publishes it as the recipe snapshot of the new generation. The repository is opened under the label of its `recipe_repo` block.
+
+When its `recipes.stav` extends other repositories, as an overlay does, pass the index of each of them with `--with-index`. Without it, both commands refuse the repository and name the missing base. The recipe snapshot of each base is the archive its index names, `recipes/<hash>.tar.zst`, found in the nearest directory above the index file that holds it, so pass the index from inside the base repository or a published copy of it. The archive must have the size and hash the index records. The overlay's recipes then merge into the base recipes as a system merges them, so the index of the overlay records the option declarations of the merged recipes, including those of the overlay's own `options.stav`, and the option checks evaluate the merged recipes. A base snapshot that extends other repositories itself is refused, and so are two bases that both have a recipe the overlay changes.
 
 ## Build provenance policy
 

@@ -34,7 +34,7 @@ pub(crate) struct Request<'a> {
     pub(crate) bases: &'a [Index],
     /// The recipe repository the packages were built from, for the recipe
     /// snapshot of the index and the checks that read recipes.
-    pub(crate) recipes: Option<&'a laft_build::Repos>,
+    pub(crate) recipes: Option<&'a crate::recipes::Recipes>,
     /// The directory of the recipe repository, for the snapshot archive.
     pub(crate) recipes_dir: Option<&'a std::path::Path>,
     /// Whether packages from bootstrap builds are allowed.
@@ -92,19 +92,19 @@ pub(crate) fn run(request: &Request<'_>) -> Result<Outcome> {
     let inputs = Inputs::read(request.inputs)?;
     let mut index = previous.clone().unwrap_or_else(|| empty(name, channel));
     if let Some(profile) = &channel.profile {
-        let repos = request.recipes.expect("a profile channel has recipes");
-        index.profile = Some(member(repos, profile)?);
+        let recipes = request.recipes.expect("a profile channel has recipes");
+        index.profile = Some(member(&recipes.repos, profile)?);
     }
     if let Some(source) = request.recipes_dir {
         index.recipes = Some(snapshot::write(repo, source)?);
     } else {
         index.recipes = None;
     }
-    if let Some(repos) = request.recipes {
+    if let Some(recipes) = request.recipes {
         let mut declared = HashSet::new();
-        for name in repos.packages() {
+        for name in &recipes.names {
             declared.insert(name.clone());
-            match repos.options(name) {
+            match recipes.repos.options(name) {
                 Ok(Some(options)) => {
                     index.options.insert(name.clone(), options.declarations);
                 }
@@ -265,9 +265,8 @@ pub(crate) fn run(request: &Request<'_>) -> Result<Outcome> {
 fn member(repos: &laft_build::Repos, name: &Name) -> Result<ProfileMember> {
     let profile = repos
         .repos()
-        .iter()
-        .rev()
-        .find_map(|repo| repo.profiles.get(name.as_str()))
+        .last()
+        .and_then(|repo| repo.profiles.get(name.as_str()))
         .ok_or_else(|| Error::new(format!("no recipe repository declares the profile {name}")))?;
     let values = profile
         .package

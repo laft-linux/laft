@@ -1359,6 +1359,15 @@ fn an_overlay_snapshot_extends_only_the_repositories_of_its_base_indexes() {
     pkg("hello", "1.0")
         .file("usr/bin/hello", "hi")
         .write(&core_out);
+    let core_src = dir.path().join("core-src");
+    fs::create_dir_all(core_src.join("recipes/hello")).unwrap();
+    fs::write(core_src.join("recipes.stav"), "recipe_repo core {}\n").unwrap();
+    fs::write(
+        core_src.join("recipes/hello/package.stav"),
+        "package hello {\n  version = \"1.0\"\n  summary = \"Hello\"\n  license = [MIT]\n  \
+         empty = true\n  build custom {}\n}\n",
+    )
+    .unwrap();
     let core = dir.path().join("core");
     ok(&[
         "index",
@@ -1368,6 +1377,8 @@ fn an_overlay_snapshot_extends_only_the_repositories_of_its_base_indexes() {
         "core",
         "--channel",
         "current",
+        "--recipes",
+        s(&core_src),
         "--now",
         &now,
         "--key",
@@ -1424,4 +1435,103 @@ fn an_overlay_snapshot_extends_only_the_repositories_of_its_base_indexes() {
         written.recipes.is_some(),
         "the overlay index names its snapshot"
     );
+}
+
+/// Indexes `hello` into a base repository `core` whose recipe declares the
+/// option `tool`, with its recipe snapshot, and returns the path of its
+/// index.
+fn optioned_base(dir: &Path, key: &Path, now: &str) -> PathBuf {
+    let recipes = dir.join("core-src");
+    fs::create_dir_all(recipes.join("recipes/hello")).expect("writable");
+    fs::write(recipes.join("recipes.stav"), "recipe_repo core {}\n").expect("writable");
+    fs::write(
+        recipes.join("recipes/hello/options.stav"),
+        "struct Options {\n  ## Build the tool.\n  tool: Bool = true\n}\n",
+    )
+    .expect("writable");
+    fs::write(
+        recipes.join("recipes/hello/package.stav"),
+        "import \"laft/options\" as opt\n\npackage hello {\n  version = \"1.0\"\n  \
+         summary = if opt.tool { \"with the tool\" } else { \"without\" }\n  license = [MIT]\n  \
+         empty = true\n  build custom {}\n}\n",
+    )
+    .expect("writable");
+    let out = dir.join("core-out");
+    pkg("hello", "1.0")
+        .option("tool", laft_core::OptionValue::Bool(true))
+        .file("usr/bin/hello", "hi")
+        .write(&out);
+    let core = dir.join("core");
+    ok(&[
+        "index",
+        "--repo",
+        s(&core),
+        "--name",
+        "core",
+        "--channel",
+        "current",
+        "--recipes",
+        s(&recipes),
+        "--now",
+        now,
+        "--key",
+        s(key),
+        s(&out),
+    ]);
+    core.join("channels/current/x86_64-v3/index.json.zst")
+}
+
+#[test]
+fn an_overlay_index_carries_the_options_of_the_recipes_it_merges_into() {
+    let dir = laft_test::tempdir();
+    let key = keygen(dir.path(), "online");
+    let now = at(0);
+    let base = optioned_base(dir.path(), &key, &now);
+    let recipes = dir.path().join("mine-src");
+    fs::create_dir_all(recipes.join("recipes/hello")).unwrap();
+    fs::write(
+        recipes.join("recipes.stav"),
+        "recipe_repo mine {\n  extends = [\"core\"]\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        recipes.join("recipes/hello/package.stav"),
+        "package hello {\n  version = force(\"2.0\")\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        recipes.join("recipes/hello/options.stav"),
+        "struct Options {\n  ## Build the documentation.\n  docs: Bool = false\n}\n",
+    )
+    .unwrap();
+    let out = dir.path().join("mine-out");
+    pkg("mine-tool", "1.0")
+        .file("usr/bin/mine-tool", "hi")
+        .write(&out);
+    let mine = dir.path().join("mine");
+    ok(&[
+        "index",
+        "--repo",
+        s(&mine),
+        "--name",
+        "mine",
+        "--channel",
+        "current",
+        "--recipes",
+        s(&recipes),
+        "--with-index",
+        s(&base),
+        "--now",
+        &now,
+        "--key",
+        s(&key),
+        s(&out),
+    ]);
+    let written = read_index(&mine, "current");
+    let hello: laft_core::Name = "hello".parse().unwrap();
+    let options: Vec<&str> = written.options[&hello]
+        .iter()
+        .map(|decl| decl.name.as_str())
+        .collect();
+    assert_eq!(options, ["docs", "tool"]);
 }
