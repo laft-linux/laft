@@ -181,11 +181,11 @@ The same as `laft rescue`, with the mounted system given as `DIR`.
 
 | Command | Meaning |
 |---|---|
-| `laft repo sync [NAMES]...` | Sync indexes now. Every enabled repository by default. Explicit names must be configured and enabled, or the command exits with status 2 before syncing any repository. |
+| `laft repo sync [NAMES]...` | Sync indexes now. Every enabled repository by default, then every enabled URL overlay, whose index is kept apart from those of the repositories and never offers packages. Explicit names must be configured and enabled repositories or URL overlays, or the command exits with status 2 before syncing anything. |
 | `laft repo list` | List the configured repositories. |
 | `laft repo serve [--listen <ADDR>]` | Serve the local repository, the packages this machine built, read-only over HTTP, until the process is stopped. `ADDR` is an address like `127.0.0.1:7979`, which is the default. |
 | `laft repo key <REPOSITORY>` | Print the public key of the local repository, generating the key when no local build has made one yet. It takes the lock, so it needs root. Only `local` has a key on the machine, and any other name exits with status 2. |
-| `laft repo reset <NAME>` | Forget the accepted index and keys of a repository. |
+| `laft repo reset <NAME>` | Forget the accepted index and keys of a repository, or of a URL overlay when the configuration has one of that name. |
 | `laft view list` | List the views besides the system view. |
 | `laft view show <NAME>` | Show a view. |
 | `laft view build [NAMES]...` | Rebuild views with the system view pinned. Every view by default. Takes the options of `apply` except `--allow-unsafe-permissions`. |

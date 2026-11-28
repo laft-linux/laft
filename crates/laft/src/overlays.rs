@@ -264,7 +264,7 @@ fn open(name: &Name, path: &Path) -> Result<Overlay, Failure> {
 
 /// The repositories of the enabled URL overlays of `configured`, by
 /// overlay name, each following the `current` channel.
-fn url_repos(
+pub(crate) fn url_repos(
     configured: &BTreeMap<Name, laft_config::Overlay>,
 ) -> BTreeMap<Name, laft_config::Repo> {
     configured

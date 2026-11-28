@@ -370,3 +370,24 @@ fn an_overlay_cannot_merge_into_a_repository_whose_snapshot_is_an_overlay() {
     assert!(run.stderr.contains("repo friends"), "{}", run.stderr);
     assert!(run.stderr.contains("extends core"), "{}", run.stderr);
 }
+
+#[test]
+fn repo_sync_and_repo_reset_cover_url_overlays() {
+    let fx = fixture!(pkg("hello", "1.0"));
+    fx.configure("", "");
+    fx.laft(&["repo", "sync"]).expect(0);
+    url_overlay(&fx);
+    let state = fx.root().join("laft/state/index/overlay.friends.json");
+    let sync = fx.laft(&["repo", "sync"]).expect(0);
+    assert!(
+        sync.stdout.contains("overlay friends  generation"),
+        "{}",
+        sync.stdout
+    );
+    assert!(state.is_file());
+    fx.laft(&["repo", "sync", "friends"]).expect(0);
+    let reset = fx.laft(&["repo", "reset", "friends", "-y"]).expect(0);
+    assert!(!state.exists(), "{}", reset.stderr);
+    assert!(fx.root().join("laft/state/index/core.json").is_file());
+    fx.laft(&["repo", "sync", "nothing"]).expect(2);
+}

@@ -496,7 +496,7 @@ impl Env {
         mode: SyncMode,
         lock: Option<&Lock>,
     ) -> Result<Vec<RepoIndex>, Failure> {
-        let refresh = "run `laft check --refresh` as root";
+        let refresh = "run `laft repo sync` as root";
         let sync = (self.overlay_fetcher(), self.overlay_state());
         self.synced(overlays, mode, lock, &|_| true, &sync, ("overlay", refresh))
     }

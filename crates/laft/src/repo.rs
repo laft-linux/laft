@@ -26,35 +26,52 @@ pub(crate) fn sync(env: &Env, wanted: &[String]) -> Result<u8, Failure> {
     env.require_write("repo sync")?;
     env.ui.start("repo sync");
     let loaded = env.load(&|_| Ok(()))?;
+    let mut overlays = crate::overlays::url_repos(&loaded.config.overlays);
     if let Some(unknown) = wanted
         .iter()
-        .find(|n| !loaded.config.repos.contains_key(*n))
+        .find(|n| !loaded.config.repos.contains_key(*n) && !overlays.contains_key(*n))
     {
         return Err(Failure::new(
             exit::USAGE,
-            format!("no repository {unknown} is configured"),
+            format!("no repository or enabled URL overlay {unknown} is configured"),
         ));
     }
-    if let Some(disabled) = wanted.iter().find(|n| !loaded.config.repos[*n].enable) {
+    if let Some(disabled) = wanted
+        .iter()
+        .find(|n| loaded.config.repos.get(*n).is_some_and(|repo| !repo.enable))
+    {
         return Err(Failure::new(
             exit::USAGE,
             format!("repository {disabled} is disabled"),
         ));
     }
     let lock = env.lock("repo sync")?;
-    let synced = env.indexes_of(&loaded.config.repos, SyncMode::Always, Some(&lock), &|n| {
-        wanted.is_empty() || wanted.contains(n)
-    })?;
-    let repos: Vec<_> = synced
-        .iter()
-        .map(|r| json!({"repo": r.name, "generation": r.accepted.record.generation}))
-        .collect();
-    env.ui.event(json!({"event": "result", "repos": repos}));
+    let picked = |name: &Name| wanted.is_empty() || wanted.contains(name);
+    let synced = env.indexes_of(&loaded.config.repos, SyncMode::Always, Some(&lock), &picked)?;
+    overlays.retain(|name, _| picked(name));
+    let overlays = env.overlay_indexes(&overlays, SyncMode::Always, Some(&lock))?;
+    let generations = |indexes: &[crate::env::RepoIndex]| -> Vec<serde_json::Value> {
+        indexes
+            .iter()
+            .map(|r| json!({"repo": r.name, "generation": r.accepted.record.generation}))
+            .collect()
+    };
+    env.ui.event(json!({
+        "event": "result",
+        "repos": generations(&synced),
+        "overlays": generations(&overlays),
+    }));
     if !env.ui.json {
         for repo in &synced {
             env.ui.out(format!(
                 "{}  generation {}",
                 repo.name, repo.accepted.record.generation
+            ));
+        }
+        for overlay in &overlays {
+            env.ui.out(format!(
+                "overlay {}  generation {}",
+                overlay.name, overlay.accepted.record.generation
             ));
         }
     }
@@ -196,15 +213,31 @@ pub(crate) fn reset(env: &Env, name: &str) -> Result<u8, Failure> {
         .map_err(|e| Failure::new(exit::USAGE, format!("{name}: {e}")))?;
     env.require_write("repo reset")?;
     env.ui.start("repo reset");
+    let overlay = env.load(&|_| Ok(())).is_ok_and(|loaded| {
+        loaded
+            .config
+            .overlays
+            .get(&name)
+            .is_some_and(|o| matches!(o.source, laft_config::OverlaySource::Url { .. }))
+    });
+    let subject = if overlay {
+        format!("overlay {name}")
+    } else {
+        name.to_string()
+    };
     env.ui.note(format!(
-        "repo reset forgets the accepted index and keys of {name}, so the next sync trusts what it finds like a first sync"
+        "repo reset forgets the accepted index and keys of {subject}, so the next sync trusts what it finds like a first sync"
     ));
     env.ui.confirm("proceed?")?;
     let _lock = env.lock("repo reset")?;
-    env.index_state().reset(&name)?;
+    if overlay {
+        env.overlay_state().reset(&name)?;
+    } else {
+        env.index_state().reset(&name)?;
+    }
     env.ui
-        .event(json!({"event": "result", "repo": name, "reset": true}));
-    env.ui.note(format!("done        {name} was reset"));
+        .event(json!({"event": "result", "repo": name, "overlay": overlay, "reset": true}));
+    env.ui.note(format!("done        {subject} was reset"));
     Ok(0)
 }
 
