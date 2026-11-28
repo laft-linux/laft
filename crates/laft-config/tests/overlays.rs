@@ -196,3 +196,25 @@ fn an_overlay_key_must_be_a_minisign_public_key() {
     assert_eq!(codes, ["C1705"]);
     assert_eq!(at, r#""nope""#);
 }
+
+#[test]
+fn an_overlay_that_extends_a_disabled_repository_is_rejected() {
+    let body = format!(
+        "system {{\n{DISKS}\n  repo extra {{ url = \"https://x.example\", key = \"{KEY}\", enable = false }}\n  \
+         overlay mine {{ path = ./overlays/mine }}\n}}\n"
+    );
+    let dir = config_dir(&[
+        ("system.stav", &body),
+        (
+            "overlays/mine/recipes.stav",
+            "recipe_repo mine {\n  extends = [\"core\", \"extra\"]\n}\n",
+        ),
+    ]);
+    let report = load(dir.path()).expect_err("extra is disabled");
+    assert_eq!(codes(&report), ["C1702"]);
+    let message = &report.iter().next().expect("one error").diagnostic.message;
+    assert!(
+        message.contains("extra") && message.contains("disabled"),
+        "{message}"
+    );
+}

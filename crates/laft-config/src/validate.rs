@@ -1,6 +1,6 @@
 //! The checks that follow evaluation, and the assembly of the result.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -555,7 +555,7 @@ fn check_view_members(cx: &Cx<'_>, etc: &EtcConfig, found: &mut Vec<FileDiagnost
 
 /// Checks that every enabled path overlay passes the permission checks of
 /// the configuration (`C1304`) and is a recipe repository (`C1703`) that
-/// extends only repositories of `repo` blocks (`C1702`). The recipe
+/// extends only repositories of enabled `repo` blocks (`C1702`). The recipe
 /// repository is read only when every file of it is trusted.
 fn check_overlays(
     cx: &Cx<'_>,
@@ -564,9 +564,12 @@ fn check_overlays(
     trust: &Trust,
     found: &mut Vec<FileDiagnostic>,
 ) {
-    let declared: BTreeSet<&str> = entries(cx, &["system", "repos"])
+    let enabled: BTreeMap<&str, bool> = entries(cx, &["system", "repos"])
         .iter()
-        .map(|(label, _)| label.as_str())
+        .map(|(label, repo)| {
+            let enable = !matches!(repo.get("enable"), Some(Value::Bool(false)));
+            (label.as_str(), enable)
+        })
         .collect();
     for (name, overlay) in overlays {
         let OverlaySource::Path(dir) = &overlay.source else {
@@ -620,16 +623,25 @@ fn check_overlays(
                 continue;
             }
         };
-        for base in extends.iter().filter(|b| !declared.contains(b.as_str())) {
+        for base in &extends {
+            let (problem, fix) = match enabled.get(base.as_str()) {
+                Some(true) => continue,
+                Some(false) => (
+                    "whose repo block is disabled",
+                    format!("enable repo {base}"),
+                ),
+                None => (
+                    "which no repo block declares",
+                    format!("declare `repo {base} {{ ... }}`"),
+                ),
+            };
             found.push(helped(
                 cx.error(
                     "C1702",
                     &at,
-                    format!("overlay {name} extends {base}, which no repo block declares"),
+                    format!("overlay {name} extends {base}, {problem}"),
                 ),
-                format!(
-                    "declare `repo {base} {{ ... }}`, or change extends in {shown}/recipes.stav"
-                ),
+                format!("{fix}, or change extends in {shown}/recipes.stav"),
             ));
         }
     }
