@@ -2,6 +2,10 @@
 
 `laft-repo` maintains signed package repositories. The commands below operate on a local repository directory. Use `laft-repo publish <REPO> <TARGET>` to copy the result to a static serving directory.
 
+## Recipe snapshots
+
+`--recipes <DIR>` on `index` and `check` names the recipe repository the packages were built from. `index` publishes it as the recipe snapshot of the new generation. The repository is opened on its own, under the label of its `recipe_repo` block. When its `recipes.stav` extends other repositories, as an overlay does, pass the index of each of them with `--with-index`. Without it, both commands refuse the repository and name the missing base.
+
 ## Build provenance policy
 
 `laft-repo index` validates incoming packages before publishing a new index generation. `laft-repo check` validates an existing channel. Both require readable buildinfo naming the package's store id, and both reject dirty, unknown or bootstrap provenance by default.

@@ -125,10 +125,7 @@ fn run(command: Command, now: Timestamp) -> Result<bool> {
             let recipes = check
                 .recipes
                 .as_deref()
-                .map(|dir| {
-                    laft_build::Repos::open(std::slice::from_ref(&dir))
-                        .map_err(|e| Error::new(format!("{}: {e}", dir.display())))
-                })
+                .map(|dir| open_recipes(dir, &bases))
                 .transpose()?;
             let outcome = index::run(&index::Request {
                 repo: &repo,
@@ -469,10 +466,7 @@ fn check_channel(repo: &Repository, channel: &Channel, args: &cli::CheckArgs) ->
     let recipes = args
         .recipes
         .as_deref()
-        .map(|dir| {
-            laft_build::Repos::open(std::slice::from_ref(&dir))
-                .map_err(|e| Error::new(format!("{}: {e}", dir.display())))
-        })
+        .map(|dir| open_recipes(dir, &bases))
         .transpose()?;
     Ok(check::check(&check::Input {
         repo,
@@ -491,6 +485,26 @@ fn check_channel(repo: &Repository, channel: &Channel, args: &cli::CheckArgs) ->
 fn read_index(path: &Path) -> Result<Index> {
     let bytes = std::fs::read(path).map_err(io(path))?;
     Index::decode(&bytes).map_err(|e| Error::new(format!("{}: {e}", path.display())))
+}
+
+/// Opens the recipe repository `dir` on its own, under the label of its
+/// `recipe_repo` block, after checking that every repository it extends
+/// is the repository of one of the base indexes `bases`.
+fn open_recipes(dir: &Path, bases: &[Index]) -> Result<laft_build::Repos> {
+    let failure = |e: laft_build::Error| Error::new(format!("{}: {e}", dir.display()));
+    let repo = laft_build::RecipeRepo::open(dir).map_err(failure)?;
+    if let Some(base) = repo
+        .extends
+        .iter()
+        .find(|base| !bases.iter().any(|index| index.repo == **base))
+    {
+        return Err(Error::new(format!(
+            "{}: recipe repository {} extends {base}, so pass the index of {base} with --with-index",
+            dir.display(),
+            repo.name
+        )));
+    }
+    laft_build::Repos::open_as(&[(repo.name, dir.to_path_buf())]).map_err(failure)
 }
 
 fn read_indexes(paths: &[PathBuf]) -> Result<Vec<Index>> {

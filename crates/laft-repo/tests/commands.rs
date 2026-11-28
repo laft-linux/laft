@@ -1349,3 +1349,79 @@ fn publish_refuses_an_unsigned_index_and_a_rollback() {
     let (_, stderr) = fails(&["publish", s(&repo), s(&target)]);
     assert!(stderr.contains("newer"), "{stderr}");
 }
+
+#[test]
+fn an_overlay_snapshot_extends_only_the_repositories_of_its_base_indexes() {
+    let dir = laft_test::tempdir();
+    let key = keygen(dir.path(), "online");
+    let now = at(0);
+    let core_out = dir.path().join("core-out");
+    pkg("hello", "1.0")
+        .file("usr/bin/hello", "hi")
+        .write(&core_out);
+    let core = dir.path().join("core");
+    ok(&[
+        "index",
+        "--repo",
+        s(&core),
+        "--name",
+        "core",
+        "--channel",
+        "current",
+        "--now",
+        &now,
+        "--key",
+        s(&key),
+        s(&core_out),
+    ]);
+    let recipes = dir.path().join("mine-src");
+    fs::create_dir_all(recipes.join("recipes/hello")).unwrap();
+    fs::write(
+        recipes.join("recipes.stav"),
+        "recipe_repo mine {\n  extends = [\"core\"]\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        recipes.join("recipes/hello/package.stav"),
+        "package hello {\n  version = force(\"2.0\")\n}\n",
+    )
+    .unwrap();
+    let out = dir.path().join("mine-out");
+    pkg("mine-tool", "1.0")
+        .file("usr/bin/mine-tool", "hi")
+        .write(&out);
+    let mine = dir.path().join("mine");
+    let base = core.join("channels/current/x86_64-v3/index.json.zst");
+    let index = |with_base: bool| {
+        let mut args = vec![
+            "index",
+            "--repo",
+            s(&mine),
+            "--name",
+            "mine",
+            "--channel",
+            "current",
+            "--recipes",
+            s(&recipes),
+        ];
+        if with_base {
+            args.extend(["--with-index", s(&base)]);
+        }
+        args.extend(["--now", &now, "--key", s(&key), s(&out)]);
+        args.iter()
+            .map(|a| (*a).to_owned())
+            .collect::<Vec<String>>()
+    };
+    let without: Vec<String> = index(false);
+    let without: Vec<&str> = without.iter().map(String::as_str).collect();
+    let (_, stderr) = fails(&without);
+    assert!(stderr.contains("extends core"), "{stderr}");
+    let with: Vec<String> = index(true);
+    let with: Vec<&str> = with.iter().map(String::as_str).collect();
+    ok(&with);
+    let written = read_index(&mine, "current");
+    assert!(
+        written.recipes.is_some(),
+        "the overlay index names its snapshot"
+    );
+}
