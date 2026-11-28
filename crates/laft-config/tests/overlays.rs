@@ -5,6 +5,7 @@ mod support;
 use std::path::PathBuf;
 
 use laft_config::OverlaySource;
+use laft_core::Name;
 use stav::AttrPath;
 use support::{DISKS, codes, config_dir, load, load_body, pointed_at};
 
@@ -15,6 +16,10 @@ const KEY: &str = "RWSO9Zvh1ju0E6MO5PDnzQFYnptNxsLpLdwYSfm5Cs4Jc+14umRuka1M";
 fn rejected(body: &str) -> (Vec<&'static str>, String) {
     let report = load_body(body).expect_err("the configuration is invalid");
     (codes(&report), pointed_at(&report, 0).to_owned())
+}
+
+fn name(text: &str) -> Name {
+    text.parse().expect("a valid name")
 }
 
 #[test]
@@ -43,7 +48,7 @@ fn an_overlay_from_a_url_carries_its_key() {
         r#"overlay friends {{ url = "https://overlays.example.org/friends", key = "{KEY}", order = 2 }}"#
     );
     let loaded = load_body(&body).expect("a URL overlay with a key is valid");
-    let friends = &loaded.config.overlays["friends"];
+    let friends = &loaded.config.overlays[&name("friends")];
     assert_eq!(
         friends.source,
         OverlaySource::Url {
@@ -101,7 +106,7 @@ fn a_path_overlay_that_extends_a_declared_repository_loads() {
         "recipe_repo mine {\n  extends = [\"core\"]\n}\n",
     )])
     .expect("core is declared by the base part");
-    let mine = &loaded.config.overlays["mine"];
+    let mine = &loaded.config.overlays[&name("mine")];
     let OverlaySource::Path(dir) = &mine.source else {
         panic!("a path overlay");
     };
@@ -157,7 +162,7 @@ fn a_disabled_overlay_is_not_read() {
     );
     let dir = config_dir(&[("system.stav", &body)]);
     let loaded = load(dir.path()).expect("a disabled overlay may be missing");
-    assert!(!loaded.config.overlays["mine"].enable);
+    assert!(!loaded.config.overlays[&name("mine")].enable);
 }
 
 #[test]
@@ -166,4 +171,10 @@ fn a_key_on_a_path_overlay_is_rejected() {
     let (codes, at) = rejected(&body);
     assert_eq!(codes, ["C1701"]);
     assert_eq!(at, format!("\"{KEY}\""));
+}
+
+#[test]
+fn overlay_names_must_be_package_names() {
+    let body = format!(r#"overlay "My_Overlay" {{ url = "https://x.example", key = "{KEY}" }}"#);
+    assert_eq!(rejected(&body).0, ["C1706"]);
 }

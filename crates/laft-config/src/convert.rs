@@ -594,14 +594,22 @@ struct OverlayFields {
     enable: bool,
 }
 
-/// Converts the overlays, after recording every overlay that does not set
-/// exactly one of `path` and `url`, or sets exactly one of `url` and `key`
-/// (`C1701`).
-pub(crate) fn overlays(cx: &Cx<'_>, found: &mut Vec<FileDiagnostic>) -> BTreeMap<String, Overlay> {
+/// Converts the overlays, after recording every overlay name that is not
+/// a package name (`C1706`), and every overlay that does not set exactly
+/// one of `path` and `url`, or sets only one of `url` and `key` (`C1701`).
+pub(crate) fn overlays(cx: &Cx<'_>, found: &mut Vec<FileDiagnostic>) -> BTreeMap<Name, Overlay> {
     let mut out = BTreeMap::new();
     for (name, _) in entries(cx, &["system", "overlays"]) {
         let path = ["system", "overlays", name];
         let Some(fields) = cx.get::<OverlayFields>(&path, found) else {
+            continue;
+        };
+        let Ok(label) = name.parse::<Name>() else {
+            found.push(cx.error(
+                "C1706",
+                &path,
+                format!("`{name}` cannot name an overlay: it must be a package name"),
+            ));
             continue;
         };
         let source = match (fields.path, fields.url, fields.key) {
@@ -657,7 +665,7 @@ pub(crate) fn overlays(cx: &Cx<'_>, found: &mut Vec<FileDiagnostic>) -> BTreeMap
             order: fields.order,
             enable: fields.enable,
         };
-        out.insert(name.clone(), overlay);
+        out.insert(label, overlay);
     }
     out
 }

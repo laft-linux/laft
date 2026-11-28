@@ -559,7 +559,7 @@ fn check_view_members(cx: &Cx<'_>, etc: &EtcConfig, found: &mut Vec<FileDiagnost
 /// repository is read only when every file of it is trusted.
 fn check_overlays(
     cx: &Cx<'_>,
-    overlays: &BTreeMap<String, Overlay>,
+    overlays: &BTreeMap<Name, Overlay>,
     recipe_repo: &dyn Fn(&Path) -> Result<Vec<Name>, String>,
     trust: &Trust,
     found: &mut Vec<FileDiagnostic>,
@@ -575,7 +575,7 @@ fn check_overlays(
         if !overlay.enable {
             continue;
         }
-        let at = ["system", "overlays", name, "path"];
+        let at = ["system", "overlays", name.as_str(), "path"];
         let shown = dir.display();
         let problem = match fs::metadata(dir) {
             Ok(metadata) if metadata.is_dir() => None,

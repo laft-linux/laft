@@ -299,6 +299,11 @@ const TEXTS: &[(&str, &str, &str)] = &[
         "Point `path` at the overlay's directory in the configuration directory, and give it a recipes.stav.",
     ),
     (
+        "C1706",
+        "An overlay name is not a package name.",
+        "Use lowercase letters, digits and `-`.",
+    ),
+    (
         "S001",
         "No candidate matches a request.",
         "Check the name, version prefix and variant with `laft search`, or sync the indexes.",

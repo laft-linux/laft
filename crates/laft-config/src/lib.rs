@@ -79,6 +79,7 @@
 //! | `C1701` | overlay without exactly one of `path` and `url`, or with only one of `url` and `key` |
 //! | `C1702` | overlay that extends a repository no `repo` block declares |
 //! | `C1703` | overlay path that does not exist, cannot be read or is not a recipe repository |
+//! | `C1706` | overlay name that is not a package name |
 
 #![forbid(unsafe_code)]
 
@@ -162,7 +163,7 @@ pub struct SystemConfig {
     /// The package repositories, by name.
     pub repos: BTreeMap<Name, Repo>,
     /// The recipe overlays, by name.
-    pub overlays: BTreeMap<String, Overlay>,
+    pub overlays: BTreeMap<Name, Overlay>,
 }
 
 /// The option declarations and profile values the enabled repositories
