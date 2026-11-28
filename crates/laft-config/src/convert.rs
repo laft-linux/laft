@@ -606,14 +606,13 @@ pub(crate) fn overlays(cx: &Cx<'_>, found: &mut Vec<FileDiagnostic>) -> BTreeMap
         let Some(fields) = cx.get::<OverlayFields>(&path, found) else {
             continue;
         };
-        let Ok(label) = name.parse::<Name>() else {
+        let label = name.parse::<Name>().map_err(|_| {
             found.push(cx.error(
                 "C1706",
                 &path,
                 format!("`{name}` cannot name an overlay: it must be a package name"),
             ));
-            continue;
-        };
+        });
         let source = match (fields.path, fields.url, fields.key) {
             (Some(dir), None, None) => OverlaySource::Path(dir),
             (Some(_), None, Some(_)) => {
@@ -684,6 +683,9 @@ pub(crate) fn overlays(cx: &Cx<'_>, found: &mut Vec<FileDiagnostic>) -> BTreeMap
                 ));
                 continue;
             }
+        };
+        let Ok(label) = label else {
+            continue;
         };
         let overlay = Overlay {
             source,

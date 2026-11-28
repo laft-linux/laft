@@ -273,3 +273,9 @@ fn an_unreadable_directory_inside_an_overlay_is_rejected_by_name() {
     let message = &first(&report).message;
     assert!(message.contains(&locked.display().to_string()), "{message}");
 }
+
+#[test]
+fn a_bad_overlay_name_does_not_hide_the_other_errors_of_its_block() {
+    let (codes, _) = rejected(r#"overlay "My_Overlay" { order = 1 }"#);
+    assert_eq!(codes, ["C1706", "C1701"]);
+}
