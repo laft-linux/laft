@@ -282,3 +282,38 @@ fn a_url_overlay_without_recipes_is_cached_like_any_other() {
     fx.laft(&["check", "--refresh"]).expect(0);
     fx.laft(&["check"]).expect(0);
 }
+
+#[test]
+fn a_repository_without_a_recipe_snapshot_cannot_take_an_overlay() {
+    let fx = fixture!(pkg("hello", "1.0"));
+    fx.configure("", "");
+    fx.laft(&["repo", "sync"]).expect(0);
+    overlay(
+        &fx.root(),
+        "\"core\"",
+        &[("hello", "package hello {\n  version = force(\"2.0\")\n}\n")],
+    );
+    fx.configure("", "  overlay mine { path = ./overlays/mine }");
+    let run = fx.laft(&["check", "--refresh"]).expect(1);
+    assert!(run.stderr.contains("S016"), "{}", run.stderr);
+    assert!(run.stderr.contains("repo core"), "{}", run.stderr);
+}
+
+#[test]
+fn a_url_overlay_without_a_recipe_snapshot_is_named_as_the_overlay() {
+    let fx = fixture!(pkg("hello", "1.0"));
+    fx.configure("", "");
+    fx.laft(&["repo", "sync"]).expect(0);
+    let url = fx.publish_as("friends", vec![pkg("gadget", "1.0")], None);
+    fx.configure(
+        "",
+        &format!(
+            "  overlay friends {{ url = \"{url}\", key = \"{}\" }}",
+            fx.public_key()
+        ),
+    );
+    let run = fx.laft(&["check", "--refresh"]).expect(1);
+    assert!(run.stderr.contains("S016"), "{}", run.stderr);
+    assert!(run.stderr.contains("overlay friends"), "{}", run.stderr);
+    assert!(!run.stderr.contains("repo friends"), "{}", run.stderr);
+}

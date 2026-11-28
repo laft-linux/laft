@@ -470,8 +470,13 @@ impl<'a> Run<'a> {
     /// cache, unless that already happened, and counts what it
     /// downloaded.
     fn unpack(&mut self, source: &SnapshotSource) -> Result<(), Failure> {
-        self.built.bytes +=
-            unpack_snapshot(self.env, self.indexes, &source.repo, &source.snapshot)?;
+        self.built.bytes += unpack_snapshot(
+            self.env,
+            self.indexes,
+            &source.repo,
+            &source.snapshot,
+            &format!("repo {}", source.repo),
+        )?;
         Ok(())
     }
 
@@ -1161,7 +1166,8 @@ fn held(entries: &[view::StoreEntry], need: &Need) -> bool {
 
 /// Fetches the recipe snapshot `snapshot` of the repository `repo` and
 /// unpacks it into the recipe cache, unless that already happened, and
-/// returns the bytes it downloaded. The archive goes into a sibling
+/// returns the bytes it downloaded. `subject` names the repository in
+/// messages, such as `repo core`. The archive goes into a sibling
 /// staging tree that is renamed into place, so an unpack that is
 /// interrupted leaves no tree a later run takes for complete.
 ///
@@ -1175,6 +1181,7 @@ pub(crate) fn unpack_snapshot(
     indexes: &[RepoIndex],
     repo: &Name,
     snapshot: &laft_index::RecipeSnapshot,
+    subject: &str,
 ) -> Result<u64, Failure> {
     let dir = snapshot_dir(env, &snapshot.blake3);
     if dir.is_dir() {
@@ -1185,7 +1192,7 @@ pub(crate) fn unpack_snapshot(
         dir.file_name().and_then(|n| n.to_str()).unwrap_or_default()
     ));
     let _ = fs::remove_dir_all(&staging);
-    let archive = fetch_snapshot(env, indexes, repo, snapshot)?;
+    let archive = fetch_snapshot(env, indexes, repo, snapshot, subject)?;
     if let Err(e) = laft_build::unpack_normalized_tarball(&archive, &staging) {
         let _ = fs::remove_dir_all(&staging);
         return Err(Failure::new(
@@ -1207,12 +1214,14 @@ pub(crate) fn unpack_snapshot(
 }
 
 /// The downloaded, hash-checked archive of the recipe snapshot
-/// `snapshot` of the repository `repo`.
+/// `snapshot` of the repository `repo`, which `subject` names in
+/// messages.
 fn fetch_snapshot(
     env: &Env,
     indexes: &[RepoIndex],
     repo: &Name,
     snapshot: &laft_index::RecipeSnapshot,
+    subject: &str,
 ) -> Result<PathBuf, Failure> {
     let cache = env
         .path("/laft/cache/recipes")
@@ -1226,7 +1235,7 @@ fn fetch_snapshot(
         .ok_or_else(|| {
             Failure::new(
                 exit::FAILURE,
-                format!("repo {repo} is not enabled, but a build needs its recipe snapshot"),
+                format!("{subject} is not enabled, but its recipe snapshot is needed"),
             )
         })?;
     let _ = fs::remove_file(&cache);
@@ -1259,7 +1268,7 @@ fn fetch_snapshot(
     }
     Err(Failure::new(
         exit::NETWORK,
-        format!("the recipe snapshot of repo {repo} cannot be fetched:{message}"),
+        format!("the recipe snapshot of {subject} cannot be fetched:{message}"),
     ))
 }
 

@@ -105,7 +105,7 @@ The resolver reports why it could not choose the packages of a view, with the ch
 | `S008` | Several repositories of the same, highest priority list a package. | Give the repositories different priorities. |
 | `S009` | The resolver gave up after too many passes. | Request more packages explicitly to narrow the search. |
 | `S010` | An installed package was yanked and nothing else satisfies what needs it. | Wait for a fixed package or pin another version. |
-| `S016` | A build or an overlay needs the recipe snapshot of a repository whose index carries none. | Use a repository that publishes recipe snapshots, or remove it from the overlay's `extends`. |
+| `S016` | The index of a repository that owns an overlaid name, or of a URL overlay, carries no recipe snapshot, so the overlay cannot be merged. | Publish the repository with `laft-repo index --recipes`, or remove the overlay's recipe for that name. |
 | `W001` | A requested package was renamed, and the request now selects the package that replaces it. | Update the configuration to the new name. |
 | `W002` | An installed package is in no repository any more and is kept. | Remove the request or find a replacement. |
 | `W003` | An installed version was yanked, so the resolution moves to another one. | Nothing to do. The reason is shown with the warning. |

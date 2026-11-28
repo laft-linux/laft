@@ -91,7 +91,13 @@ pub(crate) fn evaluate(
     if !urls.is_empty() {
         let synced = env.overlay_indexes(&urls, mode, lock)?;
         for index in &synced {
-            let path = snapshot(env, &synced, index, fetch)?;
+            let path = snapshot(
+                env,
+                &synced,
+                index,
+                fetch,
+                &format!("overlay {}", index.name),
+            )?;
             let overlay = open(&index.name, &path)?;
             check_extends(&overlay, &loaded.config.repos)?;
             opened.push((loaded.config.overlays[&index.name].order, overlay));
@@ -125,7 +131,11 @@ pub(crate) fn evaluate(
     for (name, who) in names {
         let mut repos = Vec::new();
         if let Some(owner) = &who.owner {
-            repos.push((owner.clone(), snapshot(env, indexes, owning[&name], fetch)?));
+            let subject = format!("repo {owner}");
+            repos.push((
+                owner.clone(),
+                snapshot(env, indexes, owning[&name], fetch, &subject)?,
+            ));
         }
         repos.extend(
             who.overlays
@@ -298,33 +308,30 @@ pub(crate) fn contributors(
 }
 
 /// The unpacked recipe snapshot of the index `owner` among `indexes`,
-/// fetched first when `fetch` is set.
+/// fetched first when `fetch` is set. `subject` names the repository or
+/// overlay in messages, such as `repo core` or `overlay friends`.
 fn snapshot(
     env: &Env,
     indexes: &[RepoIndex],
     owner: &RepoIndex,
     fetch: bool,
+    subject: &str,
 ) -> Result<PathBuf, Failure> {
     let Some(snapshot) = &owner.accepted.index.recipes else {
         return Err(Failure::new(
             exit::FAILURE,
-            format!(
-                "an overlay extends repo {}, whose index has no recipe snapshot",
-                owner.name
-            ),
+            format!("{subject}: its index has no recipe snapshot, which merging overlays needs"),
         )
-        .code("S016"));
+        .code("S016")
+        .hint("publish the repository with `laft-repo index --recipes`"));
     };
     let dir = builds::snapshot_dir(env, &snapshot.blake3);
     if fetch {
-        builds::unpack_snapshot(env, indexes, &owner.name, snapshot)?;
+        builds::unpack_snapshot(env, indexes, &owner.name, snapshot, subject)?;
     } else if !dir.is_dir() {
         return Err(Failure::new(
             exit::FAILURE,
-            format!(
-                "the recipe snapshot of repo {} that an overlay extends is not in the cache",
-                owner.name
-            ),
+            format!("the recipe snapshot of {subject} is not in the cache"),
         )
         .hint("`laft check --refresh`, `laft plan --refresh` or `laft apply` as root fetches it"));
     }

@@ -370,8 +370,8 @@ const TEXTS: &[(&str, &str, &str)] = &[
     ),
     (
         "S016",
-        "A build or an overlay needs the recipe snapshot of a repository whose index carries none.",
-        "Use a repository that publishes recipe snapshots, or remove it from the overlay's `extends`.",
+        "The index of a repository that owns an overlaid name, or of a URL overlay, carries no recipe snapshot, so the overlay cannot be merged.",
+        "Publish the repository with `laft-repo index --recipes`, or remove the overlay's recipe for that name.",
     ),
     (
         "W001",
