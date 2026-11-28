@@ -1,7 +1,7 @@
-# std/desktop: desktop profiles.
+# std/desktop: desktop parts.
 import "std/services" as services
 
-## Wayland compositors with a supported profile.
+## Wayland compositors that have a desktop part.
 type Compositor = sway | niri | river
 
 ## The package of a compositor.
