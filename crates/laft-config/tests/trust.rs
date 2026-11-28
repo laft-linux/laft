@@ -956,15 +956,23 @@ fn a_group_writable_overlay_file_is_refused_and_the_override_warns() {
             }
             mode(&file, 0o664);
             let expected = format!("{} is writable by group \"other\"", file.display());
-            let report = strict_load(dir.path()).expect_err("a group-writable overlay file");
+            let read = std::cell::Cell::new(false);
+            let reader = |_: &Path| {
+                read.set(true);
+                Ok(Vec::new())
+            };
+            let report =
+                laft_config::load(dir.path(), &any_package, &reader, &IndexOptions::default())
+                    .expect_err("a group-writable overlay file");
             assert!(
                 permissions(&report, Severity::Error).contains(&expected),
                 "{report}"
             );
+            assert!(!read.get(), "an untrusted overlay is never read");
             let loaded = laft_config::load_with_options(
                 dir.path(),
                 &any_package,
-                &|_| Ok(Vec::new()),
+                &reader,
                 &IndexOptions::default(),
                 support::fixture_options(),
             )
@@ -974,6 +982,7 @@ fn a_group_writable_overlay_file_is_refused_and_the_override_warns() {
                 "{}",
                 loaded.warnings
             );
+            assert!(read.get(), "the override reads the overlay");
         },
     );
 }
