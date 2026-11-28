@@ -365,6 +365,16 @@ impl<'a> Universe<'a> {
         self.names.get(name)
     }
 
+    /// The repositories that own the package name `name`, sorted: of the
+    /// repositories other than the local ones that list it, as a package
+    /// or as withdrawn, those with the highest priority. More than one
+    /// means the name is ambiguous, which a resolution that needs it
+    /// reports as `S008`. A name that only the local repository lists is
+    /// owned by it, and a name that no repository lists has no owner.
+    pub fn owners(&self, name: &str) -> &[&'a Name] {
+        self.owner(name).map_or(&[], |owner| owner.repos.as_slice())
+    }
+
     pub(crate) fn providers(&self, key: Key<'a>) -> &[&'a Name] {
         self.provides.get(&key).map_or(&[], Vec::as_slice)
     }
@@ -379,3 +389,7 @@ impl<'a> Universe<'a> {
         self.decls.get(name).copied()
     }
 }
+
+#[cfg(test)]
+#[path = "universe_tests.rs"]
+mod tests;
