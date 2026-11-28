@@ -228,7 +228,7 @@ fn a_url_overlay_that_extends_a_base_merges_into_its_recipe() {
         "package hello {\n  version = force(\"2.0\")\n}\n",
     )
     .expect("writable");
-    let url = fx.publish_overlay("friends", vec![pkg("gadget", "1.0")], &friends);
+    let url = fx.publish_overlay("friends", vec![pkg("gadget", "1.0")], &friends, "core");
     let overlay = format!(
         "  overlay friends {{ url = \"{url}\", key = \"{}\" }}",
         fx.public_key()
@@ -346,7 +346,7 @@ fn an_overlay_cannot_merge_into_a_repository_whose_snapshot_is_an_overlay() {
         "recipe_repo friends {\n  extends = [\"core\"]\n}\n",
     )
     .expect("writable");
-    let url = fx.publish_overlay("friends", vec![pkg("gadget", "1.0")], &friends);
+    let url = fx.publish_overlay("friends", vec![pkg("gadget", "1.0")], &friends, "core");
     let repo = format!(
         "  repo friends {{ url = \"{url}\", key = \"{}\" }}",
         fx.public_key()
@@ -390,4 +390,139 @@ fn repo_sync_and_repo_reset_cover_url_overlays() {
     assert!(!state.exists(), "{}", reset.stderr);
     assert!(fx.root().join("laft/state/index/core.json").is_file());
     fx.laft(&["repo", "sync", "nothing"]).expect(2);
+}
+
+/// A path overlay that bumps `hello` over a published `core` with a
+/// recipe snapshot.
+fn bumped(fx: &support::Fixture) {
+    fx.publish_with_recipes(
+        vec![pkg("hello", "1.0")],
+        Some(&recipes(fx.dir(), "core", &["hello"])),
+    );
+    fx.configure("", "");
+    fx.laft(&["repo", "sync"]).expect(0);
+    overlay(
+        &fx.root(),
+        "\"core\"",
+        &[("hello", "package hello {\n  version = force(\"2.0\")\n}\n")],
+    );
+    fx.configure("", "  overlay mine { path = ./overlays/mine }");
+}
+
+#[test]
+fn plan_and_apply_merge_the_overlays_too() {
+    let fx = fixture!(pkg("hello", "1.0"));
+    bumped(&fx);
+    fx.laft(&["check", "--refresh"]).expect(0);
+    let plan = fx.laft(&["plan"]).expect(0);
+    assert!(
+        plan.stderr.contains("hello 2.0  mine over core"),
+        "{}",
+        plan.stderr
+    );
+    let apply = fx.laft(&["apply", "-y"]).expect(0);
+    assert!(
+        apply.stderr.contains("hello 2.0  mine over core"),
+        "{}",
+        apply.stderr
+    );
+}
+
+#[test]
+fn an_older_url_overlay_index_is_refused_and_the_newer_record_stays() {
+    let fx = fixture!(pkg("hello", "1.0"));
+    fx.configure("", "");
+    fx.laft(&["repo", "sync"]).expect(0);
+    url_overlay(&fx);
+    fx.laft(&["check", "--refresh"]).expect(0);
+    let www = fx.dir().join("www-friends");
+    let older = fx.dir().join("www-friends-older");
+    copy_tree(&www, &older);
+    url_overlay(&fx);
+    fx.laft(&["check", "--refresh"]).expect(0);
+    let record = fx.root().join("laft/state/index/overlay.friends.json");
+    let newer = fs::read(&record).expect("the record");
+    fs::remove_dir_all(&www).expect("removable");
+    copy_tree(&older, &www);
+    let run = fx.laft(&["check", "--refresh"]);
+    assert_eq!(
+        fs::read(&record).expect("the record"),
+        newer,
+        "{}",
+        run.stderr
+    );
+    assert!(run.stderr.contains("generation"), "{}", run.stderr);
+}
+
+#[test]
+fn a_url_overlay_signed_by_another_key_is_refused() {
+    let fx = fixture!(pkg("hello", "1.0"));
+    fx.configure("", "");
+    fx.laft(&["repo", "sync"]).expect(0);
+    let url = fx.publish_as(
+        "friends",
+        vec![pkg("gadget", "1.0")],
+        Some(&recipes(fx.dir(), "friends", &["tool"])),
+    );
+    fx.configure(
+        "",
+        &format!(
+            "  overlay friends {{ url = \"{url}\", key = \"RWSO9Zvh1ju0E6MO5PDnzQFYnptNxsLpLdwYSfm5Cs4Jc+14umRuka1M\" }}"
+        ),
+    );
+    let run = fx.laft(&["check", "--refresh"]);
+    assert_ne!(run.code, 0, "{}", run.stderr);
+    assert!(!run.stderr.contains("overlaying"), "{}", run.stderr);
+    assert!(
+        !fx.root()
+            .join("laft/state/index/overlay.friends.json")
+            .exists()
+    );
+}
+
+#[test]
+fn a_url_overlay_that_extends_an_unconfigured_repository_is_refused() {
+    let fx = fixture!(pkg("hello", "1.0"));
+    fx.publish_as(
+        "extra",
+        vec![pkg("tool", "1.0")],
+        Some(&recipes(fx.dir(), "extra", &["tool"])),
+    );
+    fx.configure("", "");
+    fx.laft(&["repo", "sync"]).expect(0);
+    let friends = recipes(fx.dir(), "friends", &[]);
+    fs::write(
+        friends.join("recipes.stav"),
+        "recipe_repo friends {\n  extends = [\"extra\"]\n}\n",
+    )
+    .expect("writable");
+    let url = fx.publish_overlay("friends", vec![pkg("gadget", "1.0")], &friends, "extra");
+    fx.configure(
+        "",
+        &format!(
+            "  overlay friends {{ url = \"{url}\", key = \"{}\" }}",
+            fx.public_key()
+        ),
+    );
+    let run = fx.laft(&["check", "--refresh"]).expect(11);
+    assert!(run.stderr.contains("C1702"), "{}", run.stderr);
+    assert!(
+        run.stderr.contains("friends extends extra"),
+        "{}",
+        run.stderr
+    );
+}
+
+/// Copies the tree `from` to `to`.
+fn copy_tree(from: &Path, to: &Path) {
+    fs::create_dir_all(to).expect("writable");
+    for entry in fs::read_dir(from).expect("readable") {
+        let entry = entry.expect("an entry");
+        let target = to.join(entry.file_name());
+        if entry.file_type().expect("a type").is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), target).expect("copyable");
+        }
+    }
 }

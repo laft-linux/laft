@@ -454,15 +454,28 @@ impl Fixture {
     }
 
     /// As [`Self::publish_as`], for an overlay repository whose recipes
-    /// `recipes` extend the repository `core`, whose current index is
-    /// passed as the base. Returns the `file://` URL of the published copy.
-    pub(crate) fn publish_overlay(&self, name: &str, packages: Vec<Pkg>, recipes: &Path) -> String {
+    /// `recipes` extend the repository `base` of the fixture, whose current
+    /// index is passed as the base. Returns the `file://` URL of the
+    /// published copy.
+    pub(crate) fn publish_overlay(
+        &self,
+        name: &str,
+        packages: Vec<Pkg>,
+        recipes: &Path,
+        base: &str,
+    ) -> String {
         let repo = self.dir.path().join(format!("repo-{name}"));
         let www = self.dir.path().join(format!("www-{name}"));
+        let base_repo = if base == "core" {
+            "repo".to_owned()
+        } else {
+            format!("repo-{base}")
+        };
         let base = self
             .dir
             .path()
-            .join("repo/channels/current/x86_64-v3/index.json.zst");
+            .join(base_repo)
+            .join("channels/current/x86_64-v3/index.json.zst");
         self.index_generation(&repo, name, packages, Some(recipes), Some(&base));
         repo_tool(&["publish", s(&repo), s(&www)]);
         format!("file://{}", www.display())
