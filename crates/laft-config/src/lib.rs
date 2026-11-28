@@ -406,9 +406,11 @@ pub enum OverlaySource {
 /// included only from inside `root_dir`, and never from its `secrets/`
 /// directory. Every package reference is passed to `packages`, which
 /// resolves it against an index snapshot. `recipe_repo` reads the recipe
-/// repository of every enabled path overlay and returns the names of the
-/// repositories it extends, or why the directory is not a recipe
-/// repository. Then the configuration is validated and converted. Every
+/// repository of every enabled path overlay that passed the permission
+/// checks, or whose unsafe permissions the options allow, and returns the
+/// names of the repositories it extends, or why the directory is not a
+/// recipe repository. It is never called for an overlay that was
+/// refused. Then the configuration is validated and converted. Every
 /// reported problem points at the source it is about.
 ///
 /// # Errors
