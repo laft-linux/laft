@@ -124,19 +124,21 @@ pub(crate) fn evaluate(
         .iter()
         .map(|o| (&o.name, o.path.as_path()))
         .collect();
+    let mut bases: BTreeMap<Name, PathBuf> = BTreeMap::new();
     let mut out = BTreeMap::new();
     for (name, who) in names {
         let mut repos = Vec::new();
         if let Some(owner) = &who.owner {
-            let index = indexes
-                .iter()
-                .find(|index| index.name == *owner)
-                .ok_or_else(|| Failure::general(format!("repo {owner} has no index")))?;
-            let subject = format!("repo {owner}");
-            repos.push((
-                owner.clone(),
-                snapshot(env, indexes, index, fetch, &subject)?,
-            ));
+            if !bases.contains_key(owner) {
+                let index = indexes
+                    .iter()
+                    .find(|index| index.name == *owner)
+                    .ok_or_else(|| Failure::general(format!("repo {owner} has no index")))?;
+                let dir = snapshot(env, indexes, index, fetch, &format!("repo {owner}"))?;
+                check_base(owner, &dir)?;
+                bases.insert(owner.clone(), dir);
+            }
+            repos.push((owner.clone(), bases[owner].clone()));
         }
         repos.extend(
             who.overlays
@@ -346,6 +348,37 @@ pub(crate) fn contributors(
         }
     }
     (names, ignored)
+}
+
+/// Checks that the recipe snapshot of the repository `owner` at `dir`
+/// holds complete recipes, not the files of an overlay of other
+/// repositories, which an overlay cannot merge into.
+///
+/// # Errors
+///
+/// Fails when the snapshot cannot be opened, and with `C1711` when its
+/// `recipes.stav` extends other repositories.
+fn check_base(owner: &Name, dir: &Path) -> Result<(), Failure> {
+    let repos = Repos::open_as(&[(owner.clone(), dir.to_path_buf())]).map_err(|e| {
+        Failure::new(
+            exit::FAILURE,
+            format!("repo {owner}: {}", e.to_string().trim_end()),
+        )
+    })?;
+    let extends = &repos.repos()[0].extends;
+    if extends.is_empty() {
+        return Ok(());
+    }
+    let list: Vec<&str> = extends.iter().map(Name::as_str).collect();
+    Err(Failure::new(
+        exit::CONFIG,
+        format!(
+            "repo {owner}: its recipe snapshot extends {}, so it holds the files of an overlay \
+             rather than complete recipes, and an overlay cannot merge into another overlay",
+            list.join(", ")
+        ),
+    )
+    .code("C1711"))
 }
 
 /// The unpacked recipe snapshot of the index `owner` among `indexes`,

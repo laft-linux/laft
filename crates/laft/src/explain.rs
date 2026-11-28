@@ -319,6 +319,11 @@ const TEXTS: &[(&str, &str, &str)] = &[
         "Add that repository to the overlay's `extends`, or remove the recipe from the overlay.",
     ),
     (
+        "C1711",
+        "An overlay extends a repository whose recipe snapshot is itself an overlay of other repositories. Its files are not complete recipes, and an overlay cannot merge into another overlay.",
+        "Overlay a repository that publishes complete recipes, or move the recipe into a standalone overlay.",
+    ),
+    (
         "S001",
         "No candidate matches a request.",
         "Check the name, version prefix and variant with `laft search`, or sync the indexes.",

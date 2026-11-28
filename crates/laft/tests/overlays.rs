@@ -350,3 +350,41 @@ fn an_overlaid_name_that_two_repositories_tie_for_is_ambiguous() {
     assert!(run.stderr.contains("core and extra"), "{}", run.stderr);
     assert!(!run.stderr.contains("C1709"), "{}", run.stderr);
 }
+
+#[test]
+fn an_overlay_cannot_merge_into_a_repository_whose_snapshot_is_an_overlay() {
+    let fx = fixture!(pkg("hello", "1.0"));
+    fx.publish_with_recipes(
+        vec![pkg("hello", "1.0")],
+        Some(&recipes(fx.dir(), "core", &["hello"])),
+    );
+    let friends = recipes(fx.dir(), "friends", &["gadget"]);
+    fs::write(
+        friends.join("recipes.stav"),
+        "recipe_repo friends {\n  extends = [\"core\"]\n}\n",
+    )
+    .expect("writable");
+    let url = fx.publish_overlay("friends", vec![pkg("gadget", "1.0")], &friends);
+    let repo = format!(
+        "  repo friends {{ url = \"{url}\", key = \"{}\" }}",
+        fx.public_key()
+    );
+    fx.configure("", &repo);
+    fx.laft(&["repo", "sync"]).expect(0);
+    overlay(
+        &fx.root(),
+        "\"friends\"",
+        &[(
+            "gadget",
+            "package gadget {\n  version = force(\"2.0\")\n}\n",
+        )],
+    );
+    fx.configure(
+        "",
+        &format!("{repo}\n  overlay mine {{ path = ./overlays/mine }}"),
+    );
+    let run = fx.laft(&["check", "--refresh"]).expect(11);
+    assert!(run.stderr.contains("C1711"), "{}", run.stderr);
+    assert!(run.stderr.contains("repo friends"), "{}", run.stderr);
+    assert!(run.stderr.contains("extends core"), "{}", run.stderr);
+}

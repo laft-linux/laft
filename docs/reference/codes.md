@@ -88,6 +88,7 @@ Stav checks types, refinements, required fields and references. Before root eval
 | `C1705` | An overlay's `key` is not a minisign public key. | Paste the base64 line of the overlay repository's `.pub` file. |
 | `C1706` | An overlay name is not a package name, or a `repo` block has the same name. Builds record overlays and repositories by name, so the two must differ. | Rename the overlay, using lowercase letters, digits and `-`. |
 | `C1709` | (warning) An overlay has a recipe for a name that belongs to a repository the overlay does not extend, so the recipe takes no part. | Add that repository to the overlay's `extends`, or remove the recipe from the overlay. |
+| `C1711` | An overlay extends a repository whose recipe snapshot is itself an overlay of other repositories. Its files are not complete recipes, and an overlay cannot merge into another overlay. | Overlay a repository that publishes complete recipes, or move the recipe into a standalone overlay. |
 
 ## Resolution
 
