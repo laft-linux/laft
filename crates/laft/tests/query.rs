@@ -460,6 +460,7 @@ fn check_reads_the_recipe_repository_of_a_path_overlay() {
     fx.laft(&["repo", "sync"]).expect(0);
     fx.configure("", "  overlay mine { path = ./overlays/mine }");
     let absent = fx.laft(&["check"]).expect(11);
+    assert!(absent.stderr.contains("C1703"), "{}", absent.stderr);
     assert!(
         absent.stderr.contains("does not exist"),
         "{}",

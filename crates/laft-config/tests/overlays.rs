@@ -287,3 +287,10 @@ fn an_overlay_may_not_share_its_name_with_a_repository() {
     assert_eq!(codes(&report), ["C1706"]);
     assert!(first(&report).message.contains("core"), "{report}");
 }
+
+#[test]
+fn a_disabled_overlay_still_has_a_valid_url() {
+    let body =
+        format!(r#"overlay mine {{ url = "http://x.example", key = "{KEY}", enable = false }}"#);
+    assert_eq!(rejected(&body).0, ["C1704"]);
+}
