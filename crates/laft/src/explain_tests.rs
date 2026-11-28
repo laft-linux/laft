@@ -49,7 +49,7 @@ fn configuration_trust_explains_ownership_ancestors_and_the_temporary_override()
 
 #[test]
 fn every_overlay_code_is_explained() {
-    for code in ["C1701", "C1702", "C1703", "C1706"] {
+    for code in ["C1701", "C1702", "C1703", "C1704", "C1705", "C1706"] {
         assert!(explain(code).is_some(), "{code}");
     }
 }

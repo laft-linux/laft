@@ -84,6 +84,8 @@ Stav checks types, refinements, required fields and references. Before root eval
 | `C1701` | An overlay sets both or neither of `path` and `url`, sets `url` without `key`, or sets `key` without `url`. | Keep `path` for a recipe repository in the configuration directory, or set `url` and `key` for a published one. |
 | `C1702` | A path overlay extends a repository that no `repo` block of the configuration declares. | Declare the repository with a `repo` block, or change `extends` in the overlay's `recipes.stav`. |
 | `C1703` | An overlay's `path` does not exist, cannot be read, or is not a recipe repository: a directory whose `recipes.stav` declares one `recipe_repo` block. | Point `path` at the overlay's directory in the configuration directory, and give it a `recipes.stav`. |
+| `C1704` | An overlay's `url` is not an `https://` or `file://` URL. | Publish the overlay over `https://`, or use `file://` for a local copy. |
+| `C1705` | An overlay's `key` is not a minisign public key. | Paste the base64 line of the overlay repository's `.pub` file. |
 | `C1706` | An overlay name is not a package name. | Use lowercase letters, digits and `-`. |
 
 ## Resolution

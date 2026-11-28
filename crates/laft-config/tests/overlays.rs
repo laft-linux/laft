@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 use laft_config::OverlaySource;
 use laft_core::Name;
+use laft_index::PublicKey;
 use stav::AttrPath;
 use support::{DISKS, codes, config_dir, load, load_body, pointed_at};
 
@@ -53,7 +54,7 @@ fn an_overlay_from_a_url_carries_its_key() {
         friends.source,
         OverlaySource::Url {
             url: "https://overlays.example.org/friends".to_owned(),
-            key: KEY.to_owned(),
+            key: KEY.parse::<PublicKey>().expect("a public key"),
         }
     );
     assert_eq!(friends.order, 2);
@@ -177,4 +178,21 @@ fn a_key_on_a_path_overlay_is_rejected() {
 fn overlay_names_must_be_package_names() {
     let body = format!(r#"overlay "My_Overlay" {{ url = "https://x.example", key = "{KEY}" }}"#);
     assert_eq!(rejected(&body).0, ["C1706"]);
+}
+
+#[test]
+fn an_overlay_url_must_use_https_or_file() {
+    for url in ["http://x.example", "ftp://x.example"] {
+        let body = format!(r#"overlay mine {{ url = "{url}", key = "{KEY}" }}"#);
+        assert_eq!(rejected(&body), (vec!["C1704"], format!("\"{url}\"")));
+    }
+    let body = format!(r#"overlay mine {{ url = "file:///srv/friends", key = "{KEY}" }}"#);
+    assert!(load_body(&body).is_ok());
+}
+
+#[test]
+fn an_overlay_key_must_be_a_minisign_public_key() {
+    let (codes, at) = rejected(r#"overlay mine { url = "https://x.example", key = "nope" }"#);
+    assert_eq!(codes, ["C1705"]);
+    assert_eq!(at, r#""nope""#);
 }

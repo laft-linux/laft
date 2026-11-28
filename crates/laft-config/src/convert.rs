@@ -595,8 +595,10 @@ struct OverlayFields {
 }
 
 /// Converts the overlays, after recording every overlay name that is not
-/// a package name (`C1706`), and every overlay that does not set exactly
-/// one of `path` and `url`, or sets only one of `url` and `key` (`C1701`).
+/// a package name (`C1706`), every overlay that does not set exactly one
+/// of `path` and `url`, or sets only one of `url` and `key` (`C1701`),
+/// every URL that is not `https://` or `file://` (`C1704`) and every key
+/// that is not a minisign public key (`C1705`).
 pub(crate) fn overlays(cx: &Cx<'_>, found: &mut Vec<FileDiagnostic>) -> BTreeMap<Name, Overlay> {
     let mut out = BTreeMap::new();
     for (name, _) in entries(cx, &["system", "overlays"]) {
@@ -625,7 +627,30 @@ pub(crate) fn overlays(cx: &Cx<'_>, found: &mut Vec<FileDiagnostic>) -> BTreeMap
                 ));
                 continue;
             }
-            (None, Some(url), Some(key)) => OverlaySource::Url { url, key },
+            (None, Some(url), Some(key)) => {
+                let errors = found.len();
+                if !["https://", "file://"].iter().any(|s| url.starts_with(s)) {
+                    found.push(helped(
+                        cx.error(
+                            "C1704",
+                            &["system", "overlays", name, "url"],
+                            format!("overlay {name}: `{url}` is not an https:// or file:// URL"),
+                        ),
+                        "publish the overlay over https://, or use file:// for a local copy",
+                    ));
+                }
+                let key = key.parse::<PublicKey>().map_err(|e| {
+                    found.push(cx.error(
+                        "C1705",
+                        &["system", "overlays", name, "key"],
+                        format!("overlay {name}: {e}"),
+                    ));
+                });
+                match key {
+                    Ok(key) if found.len() == errors => OverlaySource::Url { url, key },
+                    _ => continue,
+                }
+            }
             (None, Some(_), None) => {
                 found.push(helped(
                     cx.error(

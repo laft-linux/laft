@@ -299,6 +299,16 @@ const TEXTS: &[(&str, &str, &str)] = &[
         "Point `path` at the overlay's directory in the configuration directory, and give it a recipes.stav.",
     ),
     (
+        "C1704",
+        "An overlay's `url` is not an `https://` or `file://` URL.",
+        "Publish the overlay over `https://`, or use `file://` for a local copy.",
+    ),
+    (
+        "C1705",
+        "An overlay's `key` is not a minisign public key.",
+        "Paste the base64 line of the overlay repository's `.pub` file.",
+    ),
+    (
         "C1706",
         "An overlay name is not a package name.",
         "Use lowercase letters, digits and `-`.",

@@ -206,8 +206,8 @@ struct Overlay {
   ## A recipe repository in the configuration directory, for example
   ## ./overlays/mine.
   path:   Option<Path>
-  ## The base URL of a repository whose signed index carries a recipe
-  ## snapshot.
+  ## The https:// or file:// base URL of a repository whose signed index
+  ## carries a recipe snapshot.
   url:    Option<Str>
   ## The root public key of url: the base64 line of a minisign public key.
   ## Required with url, and only allowed with it.
