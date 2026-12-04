@@ -15,11 +15,11 @@ fn missing_immutable_root_points_at_the_mutable_assignment() {
         },
     ));
     host.implicit_parts.clear();
-    let root = stav::RootSpec {
-        root_struct: "Root".to_owned(),
-        entries: vec![dir.path().join("system.stav")],
-        import_roots: vec![stav::ImportRoot::new(dir.path())],
-    };
+    let root = stav::RootSpec::new(
+        "Root",
+        vec![dir.path().join("system.stav")],
+        vec![stav::ImportRoot::new(dir.path())],
+    );
     let checked = stav::check(&host, &root).expect("the configuration type checks");
     let evaluated = checked
         .eval(&stav::Limits::default())

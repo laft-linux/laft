@@ -151,11 +151,11 @@ fn probe() -> Defaults {
 /// The probe recipes `source`, checked against the prelude.
 fn checked(source: String) -> stav::Checked {
     let host = host::with_loader(MemoryLoader::new().with_file("probe/package.stav", source));
-    let spec = RootSpec {
-        root_struct: "Recipes".to_owned(),
-        entries: vec!["probe/package.stav".into()],
-        import_roots: vec![ImportRoot::new("probe")],
-    };
+    let spec = RootSpec::new(
+        "Recipes",
+        vec!["probe/package.stav".into()],
+        vec![ImportRoot::new("probe")],
+    );
     stav::check(&host, &spec).expect("the probe recipes check against the prelude")
 }
 

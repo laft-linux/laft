@@ -15,11 +15,11 @@ fn fixtures() -> PathBuf {
 /// for `variant`.
 fn evaluated(root: &Path, name: &str, variant: Variant) -> Value {
     let host = host::host(vec![root.to_path_buf()], Scope::Package(name.to_owned()));
-    let spec = RootSpec {
-        root_struct: "Recipes".to_owned(),
-        entries: vec![root.join("recipes").join(name).join("package.stav")],
-        import_roots: vec![ImportRoot::new(root)],
-    };
+    let spec = RootSpec::new(
+        "Recipes",
+        vec![root.join("recipes").join(name).join("package.stav")],
+        vec![ImportRoot::new(root)],
+    );
     let checked = stav::check(&host, &spec).expect("the recipe checks");
     let evaluated = checked
         .eval_with(&Limits::default(), &Target::new(variant).values())

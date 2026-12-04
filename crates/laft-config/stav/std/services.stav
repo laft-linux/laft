@@ -40,7 +40,7 @@ fn dbus() -> Part<System> = part {
     exec         = default(["/usr/bin/dbus-daemon", "--system", "--nofork", "--nopidfile", "--print-address=3"])
     ready        = default(notify(fd = 3))
     runtime_dirs = [Dir { path = "dbus", owner = messagebus }]
-    packages     = [dbus]
+    packages     = [pkg("dbus")]
   }
 }
 
@@ -50,7 +50,7 @@ fn seatd() -> Part<System> = part {
     description = default("Seat management daemon")
     exec        = default(["/usr/bin/seatd", "-n", "3", "-g", "video"])
     ready       = default(notify(fd = 3))
-    packages    = [seatd]
+    packages    = [pkg("seatd")]
   }
 }
 
@@ -62,8 +62,8 @@ fn elogind() -> Part<System> = part {
   service elogind {
     description = default("Login and seat manager")
     exec        = default(["/usr/lib/elogind/elogind"])
-    after       = [dbus]
-    packages    = [elogind]
+    after       = ["dbus"]
+    packages    = [pkg("elogind")]
   }
 
   session { rundir = default(RundirOwner.elogind) }
@@ -83,9 +83,9 @@ fn dhcpcd() -> Part<System> = part {
     exec        = default(["/usr/bin/dhcpcd", "-B"])
     after       = [dhcpcd-loopback]
     state_dirs  = [Dir { path = "empty", owner = root, group = root },
-                   Dir { path = "dhcpcd", owner = dhcpcd, group = dhcpcd }]
-    runtime_dirs = [Dir { path = "dhcpcd", owner = dhcpcd, group = dhcpcd }]
-    packages    = [dhcpcd]
+                   Dir { path = "dhcpcd", owner = "dhcpcd", group = "dhcpcd" }]
+    runtime_dirs = [Dir { path = "dhcpcd", owner = "dhcpcd", group = "dhcpcd" }]
+    packages    = [pkg("dhcpcd")]
   }
 }
 
@@ -96,9 +96,9 @@ fn iwd() -> Part<System> = part {
   service iwd {
     description = default("Wireless daemon")
     exec        = default(["/usr/lib/iwd/iwd"])
-    after       = [dbus]
+    after       = ["dbus"]
     state_dirs  = [Dir { path = "iwd", mode = 0o700 }]
-    packages    = [iwd]
+    packages    = [pkg("iwd")]
   }
 }
 
@@ -120,6 +120,6 @@ fn nftables() -> Part<System> = part {
     kind        = default(oneshot)
     up          = default(["/usr/bin/nft", "-f", "/etc/nftables.conf"])
     down        = default(["/usr/bin/nft", "flush", "ruleset"])
-    packages    = [nftables]
+    packages    = [pkg("nftables")]
   }
 }

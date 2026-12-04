@@ -155,6 +155,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
         Command::Gc { sources_older_than } => return gc(&root, sources_older_than),
         Command::Seed { files } => return seed(&root, &files, json),
         Command::Compare { first, second } => return compare(&first, &second, json),
+        Command::Interface { name, install } => return interface(name.as_deref(), install),
         Command::Stage {
             file,
             target,
@@ -261,7 +262,8 @@ fn run(cli: Cli) -> Result<(), Failure> {
         Command::Gc { .. }
         | Command::Seed { .. }
         | Command::Stage { .. }
-        | Command::Compare { .. } => Ok(()),
+        | Command::Compare { .. }
+        | Command::Interface { .. } => Ok(()),
     }
 }
 
@@ -272,7 +274,8 @@ fn writer(command: &Command) -> Option<&'static str> {
         Command::Eval { .. }
         | Command::Plan { .. }
         | Command::Lint { .. }
-        | Command::Compare { .. } => None,
+        | Command::Compare { .. }
+        | Command::Interface { .. } => None,
         Command::Stage { dry_run: true, .. } | Command::Bootstrap { dry_run: true, .. } => None,
         Command::Build { .. } => Some("build"),
         Command::Fetch { .. } => Some("fetch"),
@@ -945,6 +948,59 @@ fn seed(root: &BuildRoot, files: &[PathBuf], json: bool) -> Result<(), Failure> 
         say(json!({ "seeded": report }));
     }
     Ok(())
+}
+
+/// Prints the host interface `name`, or installs every interface into
+/// the `stav/hosts` directory of the user's data directory.
+fn interface(name: Option<&str>, install: bool) -> Result<(), Failure> {
+    let interfaces = laft_build::interfaces().map_err(|e| Failure::Usage(e.to_string()))?;
+    if install {
+        let dir = hosts_dir()
+            .ok_or_else(|| Failure::Usage("no data directory: set XDG_DATA_HOME or HOME".into()))?;
+        for (name, text) in &interfaces {
+            let path = dir.join(format!("{name}.stav"));
+            write_atomically(&path, text).map_err(|e| {
+                Failure::Environment(format!("cannot write {}: {e}", path.display()))
+            })?;
+            say(path.display());
+        }
+        return Ok(());
+    }
+    let name = name.unwrap_or_default();
+    let (_, text) = interfaces.iter().find(|(n, _)| *n == name).ok_or_else(|| {
+        let names: Vec<&str> = interfaces.iter().map(|(n, _)| *n).collect();
+        Failure::Usage(format!(
+            "no interface {name}: the interfaces are {}",
+            names.join(", ")
+        ))
+    })?;
+    let _ = io::stdout().lock().write_all(text.as_bytes());
+    Ok(())
+}
+
+/// The directory into which the user installs host interfaces.
+fn hosts_dir() -> Option<PathBuf> {
+    let var = |name: &str| {
+        std::env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+    };
+    let data = var("XDG_DATA_HOME").or_else(|| var("HOME").map(|h| h.join(".local/share")))?;
+    Some(data.join("stav/hosts"))
+}
+
+/// Writes `text` to `path` through a temporary file beside it, so that a
+/// reader sees the old file or the new one.
+fn write_atomically(path: &Path, text: &str) -> io::Result<()> {
+    let dir = path.parent().unwrap_or(Path::new("."));
+    fs::create_dir_all(dir)?;
+    let temporary = dir.join(format!(
+        ".{}.{}",
+        path.file_name().unwrap_or_default().to_string_lossy(),
+        std::process::id()
+    ));
+    fs::write(&temporary, text)?;
+    fs::rename(&temporary, path)
 }
 
 /// Prints the packages whose store ids differ between the roots, one line

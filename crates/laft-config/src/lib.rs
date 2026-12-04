@@ -610,13 +610,38 @@ pub fn repos_with_options(root_dir: &Path, options: LoadOptions) -> Result<Repos
 /// assert!(schema.structs.iter().any(|s| s.name == "System"));
 /// ```
 pub fn schema(options: &IndexOptions) -> Result<stav::SchemaIndex, Report> {
-    let root = stav::RootSpec {
-        root_struct: "Root".to_owned(),
-        entries: Vec::new(),
-        import_roots: Vec::new(),
-    };
+    let root = stav::RootSpec::new("Root", Vec::new(), Vec::new());
     let module = options::module(options);
     Ok(stav::check(&host::host(Path::new("/"), &module), &root)?.schema())
+}
+
+/// The name under which the host interface of the system configuration is
+/// installed.
+pub const INTERFACE: &str = "laft/system";
+
+/// Returns the host interface of the system configuration, from which
+/// `stav check` and editors check configuration files without Laft. The
+/// `package` fields of `System` and `View` are opaque in it, because their
+/// types come from the repositories of one machine.
+///
+/// # Errors
+///
+/// Returns a [`stav::HostError`] when the std catalog cannot be written
+/// into an interface.
+///
+/// # Examples
+///
+/// ```
+/// let interface = laft_config::interface().expect("the interface is written");
+/// assert!(interface.contains("#! opaque System.package"));
+/// ```
+pub fn interface() -> Result<String, stav::HostError> {
+    let mut root = stav::RootSpec::new("Root", Vec::new(), Vec::new());
+    root.opaque = vec![
+        stav::FieldName::new("System", "package"),
+        stav::FieldName::new("View", "package"),
+    ];
+    host::interface_host().interface(&root)
 }
 
 /// Type checks and evaluates the file `entry` of the configuration
@@ -715,11 +740,11 @@ fn evaluate_host(
 ) -> Result<(Evaluation, trust::Trust), Report> {
     let loader = loader::DiskLoader::with_options(root_dir, options);
     host.loader = Box::new(loader.clone());
-    let root = stav::RootSpec {
-        root_struct: "Root".to_owned(),
-        entries: vec![entry.to_path_buf()],
-        import_roots: vec![stav::ImportRoot::new(root_dir)],
-    };
+    let root = stav::RootSpec::new(
+        "Root",
+        vec![entry.to_path_buf()],
+        vec![stav::ImportRoot::new(root_dir)],
+    );
     let checked = stav::check(&host, &root).map_err(|report| loader.trust.report(report))?;
     let literals = path_literals(root_dir, &checked, &loader);
     let report = loader

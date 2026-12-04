@@ -19,13 +19,8 @@ pub(crate) const RECIPE_FILE: &str = "package.stav";
 /// The file name of a repository descriptor.
 pub(crate) const DESCRIPTOR: &str = "recipes.stav";
 
-/// Returns the std module `std/<name>`.
-pub(crate) fn std_module(name: &str) -> Option<&'static str> {
-    match name {
-        "build" => Some(include_str!("../stav/std/build.stav")),
-        _ => None,
-    }
-}
+/// The modules of the std catalog, by name.
+const STD: [(&str, &str); 1] = [("build", include_str!("../stav/std/build.stav"))];
 
 /// Which files of a repository a root may read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,7 +62,13 @@ impl RepoLoader {
 
 impl Loader for RepoLoader {
     fn std_module(&self, name: &str) -> Option<Cow<'static, str>> {
-        std_module(name).map(Cow::Borrowed)
+        STD.iter()
+            .find(|(module, _)| *module == name)
+            .map(|(_, text)| Cow::Borrowed(*text))
+    }
+
+    fn std_names(&self) -> Vec<String> {
+        STD.iter().map(|(name, _)| (*name).to_owned()).collect()
     }
 
     /// Reads `rel` below one of the repositories. Symbolic links are

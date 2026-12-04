@@ -440,7 +440,7 @@ fn read_file(
                 "R072",
                 "options.stav holds no imports: the options read nothing else",
             )),
-            Item::Fn(_) | Item::Stmt(_) => found.push(problem_in(
+            Item::Fn(_) | Item::Opaque(_) | Item::Stmt(_) => found.push(problem_in(
                 file,
                 "R072",
                 "options.stav holds only sum types and the struct `Options`",

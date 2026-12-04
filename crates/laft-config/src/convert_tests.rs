@@ -52,11 +52,11 @@ fn a_location_inside_a_character_names_that_character() {
     let text = "# \u{e9}\nsystem {\n  fs \"/\" { device = \"UUID=1\", fstype = ext4 }\n  \
                 fs \"/boot\" { device = \"UUID=2\", fstype = vfat }\n}\n";
     fs::write(&entry, text).expect("the entry file can be written");
-    let root = RootSpec {
-        root_struct: "Root".to_owned(),
-        entries: vec![entry.clone()],
-        import_roots: vec![ImportRoot::new(dir.path())],
-    };
+    let root = RootSpec::new(
+        "Root",
+        vec![entry.clone()],
+        vec![ImportRoot::new(dir.path())],
+    );
     let module = crate::options::module(&crate::IndexOptions::default());
     let mut host = host::host(dir.path(), &module);
     host.loader = Box::new(crate::loader::DiskLoader::with_options(

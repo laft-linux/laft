@@ -120,7 +120,8 @@ pub(crate) enum Command {
     },
     /// Install Laft onto a target mounted at --root.
     Install {
-        /// Write a configuration and hardware.stav for the target instead.
+        /// Write a configuration, hardware.stav and stav.host for the target
+        /// instead.
         #[arg(long)]
         generate_config: bool,
     },
@@ -261,6 +262,14 @@ pub(crate) enum Command {
     Explain {
         /// The code, such as C0901 or S001.
         code: String,
+    },
+    /// Print the host interface laft/system, from which `stav check` and
+    /// editors check configuration files.
+    Interface {
+        /// Install it into $XDG_DATA_HOME/stav/hosts/, or
+        /// ~/.local/share/stav/hosts/, instead of printing it.
+        #[arg(long)]
+        install: bool,
     },
     /// Generate hardware.stav for this machine or the target at --root.
     Hardware {

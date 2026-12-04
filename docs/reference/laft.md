@@ -86,7 +86,7 @@ Switch to the parent of the active generation. `--boot` only makes it the defaul
 
 ### `laft install`
 
-Install Laft onto a target mounted at `--root`. The target may hold nothing but `boot/`, `lost+found/` and `etc/laft/`. `--generate-config` writes a starting `system.stav` and a `hardware.stav` for the target instead.
+Install Laft onto a target mounted at `--root`. The target may hold nothing but `boot/`, `lost+found/` and `etc/laft/`. `--generate-config` writes a starting `system.stav`, a `hardware.stav` for the target and a `stav.host` that names the host interface `laft/system` instead. It writes none of them when one exists. A configuration generated before `stav.host` existed gets one with `echo 'host = "laft/system"' > /etc/laft/stav.host`.
 
 ### `laft hardware`
 
@@ -215,6 +215,7 @@ The rendered runit scripts call hidden subcommands of `laft svc` (`exec`, `up`, 
 | `laft options [PREFIX] [--all]` | List configuration options, optionally only those below a path. The list comes from the schema alone, so no configuration is needed. A `Ref<...>` field names a declared item and is listed as one option. `--all` prints whole doc comments. |
 | `laft fmt [PATHS]... [--check] [--stdin]` | Format configuration files, every `.stav` file of the configuration by default. `--check` changes nothing and fails when a file would change. `--stdin` formats standard input to standard output. |
 | `laft explain <CODE>` | Explain a diagnostic code, such as `C0901` or `S001`. |
+| `laft interface [--install]` | Print the host interface `laft/system`, from which `stav check` and the Stav language server check configuration files without Laft. `--install` writes it into `$XDG_DATA_HOME/stav/hosts/`, or `~/.local/share/stav/hosts/`, and prints its path. |
 | `laft completions <SHELL>` | Print a shell completion script for `bash`, `zsh` or `fish`. |
 
 ### Configuration trust

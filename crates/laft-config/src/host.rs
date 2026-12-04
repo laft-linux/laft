@@ -31,6 +31,15 @@ pub(crate) fn host(root_dir: &Path, package_module: &str) -> Host {
     finish(host)
 }
 
+/// Returns the host that the host interface of the system configuration
+/// describes: the prelude without the package options, which come from the
+/// repositories of one machine, and the std catalog.
+pub(crate) fn interface_host() -> Host {
+    let mut host = Host::new(DiskLoader::new(Path::new("/")));
+    host.prelude.push(Source::new(PRELUDE_NAME, PRELUDE));
+    finish(host)
+}
+
 /// Returns the host of a system configuration in `root_dir` whose
 /// `package` fields accept any assignment, for reads that need the
 /// repositories of a configuration whose option declarations may be

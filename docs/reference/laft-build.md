@@ -123,6 +123,10 @@ Add package files that another build root made, such as the packages of a bootst
 
 List the packages whose store ids differ between two build roots, one line each, sorted by identity. A package that only one root holds is listed with that root's directory. The command only reads the two stores, prints nothing for the packages the roots agree on, and exits `0` whether or not it found differences. With `--json`, the differences go to standard output as a JSON array.
 
+### `laft-build interface [NAME] [--install]`
+
+Print the host interface `laft/recipe`, `laft/recipe-repo` or `laft/stage`. With them, `stav check` and the Stav language server check recipes, repository descriptors and stage files without `laft-build`, against the same prelude, std catalog and `laft/target` module. They type check but do not evaluate, so `lint` still runs the recipe checks. The `laft/options` module is not part of them, because each package declares its own options. `--install` writes all three into `$XDG_DATA_HOME/stav/hosts/`, or `~/.local/share/stav/hosts/`, and prints their paths. A `stav.host` file in a directory names the interface that its files are checked against.
+
 ### `laft-build gc`
 
 Remove working trees, staging files and old sources. `--sources-older-than <DAYS>` also removes cached sources not used for that many days.

@@ -673,3 +673,29 @@ fn a_set_reaches_a_package_whose_name_has_a_dot() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("nosuch"), "{stderr}");
 }
+
+#[test]
+fn the_interfaces_are_printed_by_name_and_installed_together() {
+    let dir = laft_test::tempdir();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_laft-build"))
+            .arg("--root")
+            .arg(dir.path().join("root"))
+            .args(args)
+            .env("XDG_DATA_HOME", dir.path().join("data"))
+            .output()
+            .expect("the binary runs")
+    };
+    let printed = run(&["interface", "laft/stage"]);
+    assert!(printed.status.success(), "{printed:?}");
+    let stage = String::from_utf8(printed.stdout).expect("UTF-8");
+    assert!(stage.contains("#! root StageFile\n"), "{stage}");
+    assert_eq!(run(&["interface", "laft/nothing"]).status.code(), Some(2));
+    assert!(run(&["interface", "--install"]).status.success());
+    for name in ["recipe", "recipe-repo", "stage"] {
+        let path = dir.path().join(format!("data/stav/hosts/laft/{name}.stav"));
+        assert!(path.is_file(), "{}", path.display());
+    }
+    let installed = dir.path().join("data/stav/hosts/laft/stage.stav");
+    assert_eq!(std::fs::read_to_string(installed).expect("readable"), stage);
+}

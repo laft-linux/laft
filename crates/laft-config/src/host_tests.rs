@@ -18,11 +18,7 @@ fn base_services() -> String {
     let dir = laft_test::tempdir();
     let entry = dir.path().join("system.stav");
     std::fs::write(&entry, "system { }\n").expect("the entry file can be written");
-    let root = stav::RootSpec {
-        root_struct: "Root".to_owned(),
-        entries: vec![entry],
-        import_roots: vec![stav::ImportRoot::new(dir.path())],
-    };
+    let root = stav::RootSpec::new("Root", vec![entry], vec![stav::ImportRoot::new(dir.path())]);
     let mut host = host(dir.path(), &empty_module());
     host.loader = Box::new(DiskLoader::with_options(
         dir.path(),

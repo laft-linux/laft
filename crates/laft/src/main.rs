@@ -224,6 +224,7 @@ fn run(env: &Env, global: &cli::Global, command: Command) -> Result<u8, Failure>
         }
         Command::Options { prefix, all } => lang::options(env, prefix.as_deref(), all),
         Command::Explain { code } => lang::explain(env, &code),
+        Command::Interface { install } => lang::interface(env, install),
         Command::Install { generate_config } => install::install(env, generate_config),
         Command::Activate { .. } => boot::activate(env),
         Command::Boot(BootCommand::List) => boot::list(env),

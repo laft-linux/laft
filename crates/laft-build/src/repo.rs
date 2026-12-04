@@ -381,14 +381,14 @@ impl Repos {
         if let Some(decls) = &declared {
             host.host_modules.push(decls.module());
         }
-        let spec = RootSpec {
-            root_struct: "Recipes".to_owned(),
-            entries: roots
+        let spec = RootSpec::new(
+            "Recipes",
+            roots
                 .iter()
                 .map(|r| r.join(RECIPES).join(name.as_str()).join(RECIPE_FILE))
                 .collect(),
-            import_roots: roots.iter().map(ImportRoot::new).collect(),
-        };
+            roots.iter().map(ImportRoot::new).collect(),
+        );
         let checked = stav::check(&host, &spec).map_err(|e| Error::Report(own_codes(&e)))?;
         let first = evaluate_variant(
             &checked,
@@ -571,11 +571,11 @@ struct OneVariant {
 /// Evaluates the descriptor of the repository at `path`.
 fn descriptor(path: &Path) -> Result<RecipeRepo, Error> {
     let host = host::host(vec![path.to_path_buf()], Scope::Descriptor);
-    let spec = RootSpec {
-        root_struct: "RecipeRepos".to_owned(),
-        entries: vec![path.join(DESCRIPTOR)],
-        import_roots: vec![ImportRoot::new(path)],
-    };
+    let spec = RootSpec::new(
+        "RecipeRepos",
+        vec![path.join(DESCRIPTOR)],
+        vec![ImportRoot::new(path)],
+    );
     let checked = stav::check(&host, &spec).map_err(|e| Error::Report(own_codes(&e)))?;
     let evaluated = checked.eval(&Limits::default()).map_err(|e| {
         Error::Report(checked.diagnostics(e.iter().chain(checked.warnings().iter()).cloned()))

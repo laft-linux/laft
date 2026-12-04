@@ -251,4 +251,6 @@ laft-build --recipes ~/laft-recipes eval gzip       # print the rendered recipe
 laft-build --recipes ~/laft-recipes fetch gzip      # download and verify sources
 ```
 
+An editor checks recipes as you type through the Stav language server, `stav lsp`, once `laft-build interface --install` has installed the host interfaces. Each directory of a recipe repository has a `stav.host` that names the interface its files are checked against: `laft/recipe-repo` beside `recipes.stav`, `laft/recipe` in `recipes/` and `common/`, and `laft/stage` beside stage files. `stav check` checks types only, and it may read any file of the repository, so the read limits of recipes, such as importing only from `common/`, are left to `lint`. A recipe that imports `laft/options` fails there with `E0701`, because each package declares its own options, and an `options.stav` is checked only as Stav, not as the declaration of options that `lint` checks.
+
 `lint` type checks every recipe and runs the recipe checks: the package name matches its directory, URLs are `https://` and pinned, paths stay inside the recipe, `env` keys are valid and do not override what the builder sets, and more. Each problem has an `R` code, listed in [Diagnostic codes](../reference/codes#recipes). Every field is in the [recipe reference](../reference/recipe).

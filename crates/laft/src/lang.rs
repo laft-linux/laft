@@ -345,6 +345,47 @@ pub(crate) fn explain(env: &Env, code: &str) -> Result<u8, Failure> {
     Ok(0)
 }
 
+/// Prints the host interface of the configuration, or installs it into
+/// the `stav/hosts` directory of the user's data directory.
+pub(crate) fn interface(env: &Env, install: bool) -> Result<u8, Failure> {
+    let text = laft_config::interface().map_err(|e| Failure::general(e.to_string()))?;
+    if !install {
+        if env.ui.json {
+            env.ui
+                .doc(json!({"name": laft_config::INTERFACE, "text": text}));
+        } else {
+            print_raw(&text);
+        }
+        return Ok(0);
+    }
+    let dir = hosts_dir()
+        .ok_or_else(|| Failure::new(exit::USAGE, "no data directory: set XDG_DATA_HOME or HOME"))?;
+    let path = dir.join(format!("{}.stav", laft_config::INTERFACE));
+    let written = if path.exists() {
+        crate::fsx::replace(&path, text.as_bytes())
+    } else {
+        crate::fsx::create_new(&path, text.as_bytes())
+    };
+    written.map_err(|e| Failure::general(format!("cannot write {}: {e}", path.display())))?;
+    if env.ui.json {
+        env.ui.doc(json!({"installed": path}));
+    } else {
+        env.ui.out(path.display().to_string());
+    }
+    Ok(0)
+}
+
+/// The directory into which the user installs host interfaces.
+fn hosts_dir() -> Option<PathBuf> {
+    let var = |name: &str| {
+        std::env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+    };
+    let data = var("XDG_DATA_HOME").or_else(|| var("HOME").map(|h| h.join(".local/share")))?;
+    Some(data.join("stav/hosts"))
+}
+
 #[cfg(test)]
 #[path = "lang_tests.rs"]
 mod tests;

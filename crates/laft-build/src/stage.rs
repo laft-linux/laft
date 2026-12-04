@@ -128,11 +128,7 @@ impl Stage {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         let host = host::host(vec![dir.clone()], Scope::Stage(name));
-        let spec = RootSpec {
-            root_struct: "StageFile".to_owned(),
-            entries: vec![file.clone()],
-            import_roots: vec![ImportRoot::new(&dir)],
-        };
+        let spec = RootSpec::new("StageFile", vec![file.clone()], vec![ImportRoot::new(&dir)]);
         let checked = stav::check(&host, &spec).map_err(|e| Error::Report(repo::own_codes(&e)))?;
         let evaluated = checked.eval(&Limits::default()).map_err(|e| {
             Error::Report(checked.diagnostics(e.iter().chain(checked.warnings().iter()).cloned()))

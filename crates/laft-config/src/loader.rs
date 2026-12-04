@@ -17,6 +17,12 @@ use crate::trust::Trust;
 /// which the configuration never reads.
 const SECRETS: &str = "secrets";
 
+/// The modules of the std catalog, by name.
+const STD: [(&str, &str); 2] = [
+    ("desktop", include_str!("../stav/std/desktop.stav")),
+    ("services", include_str!("../stav/std/services.stav")),
+];
+
 /// Serves the std catalog from the binary and every other file from the
 /// configuration directory.
 #[derive(Debug, Clone)]
@@ -128,11 +134,13 @@ impl DiskLoader {
 
 impl Loader for DiskLoader {
     fn std_module(&self, name: &str) -> Option<Cow<'static, str>> {
-        match name {
-            "services" => Some(Cow::Borrowed(include_str!("../stav/std/services.stav"))),
-            "desktop" => Some(Cow::Borrowed(include_str!("../stav/std/desktop.stav"))),
-            _ => None,
-        }
+        STD.iter()
+            .find(|(module, _)| *module == name)
+            .map(|(_, text)| Cow::Borrowed(*text))
+    }
+
+    fn std_names(&self) -> Vec<String> {
+        STD.iter().map(|(name, _)| (*name).to_owned()).collect()
     }
 
     /// Reads `rel` below `root`, which must be the configuration directory.

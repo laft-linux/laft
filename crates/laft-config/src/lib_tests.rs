@@ -18,11 +18,11 @@ fn invalid_relative_literal_is_rejected_by_the_literal_check_itself() {
     host.loader = Box::new(loader::DiskLoader::with_options(dir.path(), options));
     let checked = stav::check(
         &host,
-        &stav::RootSpec {
-            root_struct: "Root".to_owned(),
-            entries: vec![nested.join("system.stav")],
-            import_roots: vec![stav::ImportRoot::new(dir.path())],
-        },
+        &stav::RootSpec::new(
+            "Root",
+            vec![nested.join("system.stav")],
+            vec![stav::ImportRoot::new(dir.path())],
+        ),
     )
     .expect("the literal stays within the checker's broader import root");
     let loader = loader::DiskLoader::with_options(&nested, options);

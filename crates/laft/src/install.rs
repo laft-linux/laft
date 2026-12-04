@@ -154,15 +154,27 @@ pub(crate) fn install(env: &Env, generate_config: bool) -> Result<u8, Failure> {
     let root = env.root.path().to_path_buf();
     let config_dir = root.join("etc/laft");
     if generate_config {
+        let files = ["system.stav", "hardware.stav", "stav.host"].map(|name| config_dir.join(name));
+        if let Some(found) = files.iter().find(|path| path.exists()) {
+            return Err(Failure::general(format!(
+                "{} exists, and laft never overwrites it",
+                found.display()
+            )));
+        }
         write_new(&config_dir.join("system.stav"), TEMPLATE)?;
         write_new(
             &config_dir.join("hardware.stav"),
             &hardware_stav(&probe(env)),
         )?;
+        write_new(
+            &config_dir.join("stav.host"),
+            &format!("host = \"{}\"\n", laft_config::INTERFACE),
+        )?;
         env.ui.out(format!(
-            "wrote {} and {}",
+            "wrote {}, {} and {}",
             config_dir.join("system.stav").display(),
-            config_dir.join("hardware.stav").display()
+            config_dir.join("hardware.stav").display(),
+            config_dir.join("stav.host").display()
         ));
         return Ok(0);
     }

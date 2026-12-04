@@ -293,6 +293,8 @@ laft fmt                   # format every .stav file of the configuration
 laft plan                  # show what laft apply would change
 ```
 
+An editor checks the configuration as you type through the Stav language server, `stav lsp`, once the host interface of the configuration is installed with `laft interface --install`. `laft install --generate-config` writes `/etc/laft/stav.host`, which names that interface for every file of the configuration. The editor and `stav check` then report type errors with Laft's prelude and std catalog in scope, without evaluating anything. Package options are not checked there, because their types come from the repositories of one machine, and neither are Laft's read limits, such as never reading `secrets/`, so `laft check` remains the full check.
+
 `laft options` reads only the schema, so it works on any machine, with or without a configuration. A field such as `group`, whose type is `Ref<Group>`, names a declared group and has no options of its own:
 
 ```console

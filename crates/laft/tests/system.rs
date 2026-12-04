@@ -219,6 +219,8 @@ fn the_installer_generates_a_configuration_and_checks_its_target() {
     let config = fs::read_to_string(target.join("etc/laft/system.stav")).expect("written");
     assert!(config.contains("include \"./hardware.stav\""));
     assert!(target.join("etc/laft/hardware.stav").exists());
+    let host = fs::read_to_string(target.join("etc/laft/stav.host")).expect("written");
+    assert_eq!(host, "host = \"laft/system\"\n");
     run(&["--root", root, "install", "--generate-config"]).expect(1);
     run(&["--root", root, "hardware", "--write"]).expect(1);
     fs::remove_file(target.join("etc/laft/hardware.stav")).expect("removable");
@@ -304,4 +306,26 @@ fn gc_refuses_to_run_with_a_broken_configuration() {
         fx.root().join("laft/gens/1").exists(),
         "nothing was deleted"
     );
+}
+
+#[test]
+fn the_interface_is_printed_and_installed_into_the_data_directory() {
+    let dir = laft_test::tempdir();
+    let laft = |args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_laft"))
+            .args(args)
+            .env("XDG_DATA_HOME", dir.path())
+            .env_remove("LAFT_CONFIG")
+            .output()
+            .expect("laft runs")
+    };
+    let printed = laft(&["interface"]);
+    assert!(printed.status.success(), "{printed:?}");
+    let text = String::from_utf8(printed.stdout).expect("UTF-8");
+    assert!(text.starts_with("#! interface 1 stav "), "{text}");
+    let installed = laft(&["interface", "--install"]);
+    assert!(installed.status.success(), "{installed:?}");
+    let path = dir.path().join("stav/hosts/laft/system.stav");
+    assert_eq!(fs::read_to_string(&path).expect("installed"), text);
+    assert!(laft(&["interface", "--install"]).status.success());
 }

@@ -18,6 +18,42 @@ pub(crate) const PRELUDE_NAME: &str = "<prelude>/recipe.stav";
 /// The import path of the target module.
 pub(crate) const TARGET_MODULE: &str = "laft/target";
 
+/// The host interfaces of recipe repositories: the name under which each
+/// is installed, and the root struct of the files it checks.
+const INTERFACES: [(&str, &str); 3] = [
+    ("laft/recipe", "Recipes"),
+    ("laft/recipe-repo", "RecipeRepos"),
+    ("laft/stage", "StageFile"),
+];
+
+/// Returns the host interfaces of recipes, repository descriptors and
+/// stage files, each with the name under which it is installed. From
+/// them, `stav check` and editors check those files without Laft. The
+/// `laft/options` module is left out, because each package declares its
+/// own options.
+///
+/// # Errors
+///
+/// Returns a [`stav::HostError`] when the std catalog cannot be written
+/// into an interface.
+///
+/// # Examples
+///
+/// ```
+/// let interfaces = laft_build::interfaces().expect("the interfaces are written");
+/// assert!(interfaces.iter().any(|(name, _)| *name == "laft/recipe"));
+/// ```
+pub fn interfaces() -> Result<Vec<(&'static str, String)>, stav::HostError> {
+    let host = host(Vec::new(), Scope::Descriptor);
+    INTERFACES
+        .iter()
+        .map(|&(name, root)| {
+            let text = host.interface(&stav::RootSpec::new(root, Vec::new(), Vec::new()))?;
+            Ok((name, text))
+        })
+        .collect()
+}
+
 /// Returns the host for the repositories `roots`, reading what `scope`
 /// allows. The `laft/target` module holds the values of the `dynamic`
 /// target, and [`Target::values`] replaces them for one evaluation.

@@ -211,6 +211,18 @@ pub(crate) enum Command {
         #[arg(required = true)]
         files: Vec<PathBuf>,
     },
+    /// Print the host interface `laft/recipe`, `laft/recipe-repo` or
+    /// `laft/stage`, from which `stav check` and editors check recipes,
+    /// repository descriptors and stage files.
+    Interface {
+        /// The interface to print.
+        #[arg(required_unless_present = "install", value_name = "NAME")]
+        name: Option<String>,
+        /// Install every interface into `$XDG_DATA_HOME/stav/hosts/`, or
+        /// `~/.local/share/stav/hosts/`, instead of printing one.
+        #[arg(long, conflicts_with = "name")]
+        install: bool,
+    },
     /// List the packages whose store ids differ between two build roots.
     Compare {
         /// The first build root.
