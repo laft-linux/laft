@@ -131,7 +131,18 @@ impl Routed {
 }
 
 type Roots = Vec<(Name, PathBuf)>;
-type GroupKey = (Roots, BTreeMap<String, OptionValue>);
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct GroupKey {
+    roots: Roots,
+    values: BTreeMap<String, OptionValue>,
+    dependencies: BTreeMap<Name, DependencyOptions>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct DependencyOptions {
+    fixed: BTreeMap<String, OptionValue>,
+    preferred: BTreeMap<String, OptionValue>,
+}
 
 /// The snapshot routes and merged routes available for one build round.
 pub(crate) struct Sources<'a> {
@@ -348,7 +359,7 @@ pub(crate) fn run(
                 ))
                 .hint("add a repository that publishes it, or a recipe snapshot for it"));
             };
-            let here = (run.roots(source), request.values.clone());
+            let here = run.group_key(source, &request);
             if initial {
                 roots.insert(here.clone());
             }
@@ -466,6 +477,35 @@ struct Run<'a> {
 }
 
 impl<'a> Run<'a> {
+    fn group_key(&self, source: Source<'_>, request: &Request) -> GroupKey {
+        let dependencies = if self.options.dep_options == laft_config::DepOptions::Context {
+            Self::context_values(self.values, &request.view)
+                .into_iter()
+                .map(|(name, options)| {
+                    let fixed = options
+                        .fixed
+                        .into_iter()
+                        .map(|(option, setting)| (option, setting.value))
+                        .collect();
+                    (
+                        name,
+                        DependencyOptions {
+                            fixed,
+                            preferred: options.preferred,
+                        },
+                    )
+                })
+                .collect()
+        } else {
+            BTreeMap::new()
+        };
+        GroupKey {
+            roots: self.roots(source),
+            values: request.values.clone(),
+            dependencies,
+        }
+    }
+
     fn roots(&self, source: Source<'_>) -> Roots {
         match source {
             Source::Snapshot(source) => vec![(
@@ -607,15 +647,11 @@ impl<'a> Run<'a> {
         root: &BuildRoot,
         discover: bool,
     ) -> Result<GroupPlan, Failure> {
-        let scan = self.scan(&key.0, requests, root)?;
+        let scan = self.scan(&key.roots, requests, root)?;
         let names: BTreeSet<_> = scan.entries.iter().map(|e| e.meta.name.clone()).collect();
         let mut plan = GroupPlan::default();
         let mut in_views = std::collections::HashSet::new();
-        let context = requests
-            .iter()
-            .map(|r| r.request.view.as_str())
-            .min()
-            .unwrap_or("system");
+        let context = group_view(requests);
         for item in scan.graph.items() {
             let recipe = scan.graph.recipe(item).expect("a graph item has a recipe");
             let refs = view::requests(recipe, recipe.options.check, &names);
@@ -747,7 +783,7 @@ impl<'a> Run<'a> {
                         let offer = &offers[&(name.clone(), variant)];
                         if let Some(source) = offer.source {
                             let dependency = Request::of(&build, input.context);
-                            let before = (self.roots(source), dependency.values.clone());
+                            let before = self.group_key(source, &dependency);
                             if &before != input.key {
                                 plan.upstream.push((before, dependency));
                             } else if scan
@@ -811,7 +847,7 @@ impl<'a> Run<'a> {
         for _ in 0..LIMIT {
             let plan = self.group_plan(key, requests, root, false)?;
             if plan.imports.is_empty() {
-                return self.build(&key.0, requests, root);
+                return self.build(&key.roots, requests, root);
             }
             let mut fresh = false;
             for (id, (entry, mirrors)) in plan.imports {
@@ -997,7 +1033,7 @@ impl<'a> Run<'a> {
         let policy = self.group_admission(requests);
         let policy_file = self.admission_file(&policy)?;
         let admission = policy_file.as_ref().map(tempfile::NamedTempFile::path);
-        let arguments = self.build_arguments(roots, requests.iter(), root, admission, false);
+        let arguments = self.build_arguments(roots, requests, root, admission, &BTreeSet::new());
         let report = self.build_once(&arguments, &names)?;
         let mut pairs = self.reported(root, &report)?;
         let mut checked = BTreeSet::new();
@@ -1021,12 +1057,8 @@ impl<'a> Run<'a> {
                 stale_items.extend(requests.iter().map(Routed::item));
                 pairs.clear();
             }
-            let stale: Vec<_> = requests
-                .iter()
-                .filter(|r| stale_items.contains(&r.item()))
-                .collect();
-            let names = item_labels(stale.iter().copied());
-            let again = self.build_arguments(roots, stale.iter().copied(), root, admission, true);
+            let names = item_labels(requests.iter().filter(|r| stale_items.contains(&r.item())));
+            let again = self.build_arguments(roots, requests, root, admission, &stale_items);
             let report = self.build_once(&again, &names)?;
             for item in stale_items {
                 if !report.contains_key(&item.to_string()) {
@@ -1117,13 +1149,13 @@ impl<'a> Run<'a> {
         Ok(Some(file))
     }
 
-    fn build_arguments<'r>(
+    fn build_arguments(
         &self,
         roots: &Roots,
-        routed: impl Iterator<Item = &'r Routed>,
+        requests: &[Routed],
         root: &BuildRoot,
         admission: Option<&Path>,
-        rebuild: bool,
+        retry: &BTreeSet<laft_build::Item>,
     ) -> Vec<OsString> {
         let mut arguments = vec!["--json".into(), "--root".into(), root.path().into()];
         for (name, path) in roots {
@@ -1134,10 +1166,11 @@ impl<'a> Run<'a> {
         }
         let mut items = BTreeSet::new();
         let mut sets = BTreeSet::new();
-        let mut views = BTreeSet::new();
-        for r in routed {
-            items.insert(r.item());
-            views.insert(r.request.view.as_str());
+        for r in requests {
+            let item = r.item();
+            if retry.is_empty() || retry.contains(&item) {
+                items.insert(item);
+            }
             for (option, value) in &r.request.values {
                 sets.insert(format!("{}.{option}={value}", r.origin));
             }
@@ -1146,7 +1179,7 @@ impl<'a> Run<'a> {
             arguments.extend(["--set".into(), set.into()]);
         }
         arguments.extend(
-            Self::context_arguments(self.options.dep_options, self.values, &views)
+            Self::context_arguments(self.options.dep_options, self.values, group_view(requests))
                 .into_iter()
                 .map(OsString::from),
         );
@@ -1154,7 +1187,7 @@ impl<'a> Run<'a> {
         if let Some(file) = admission {
             arguments.extend(["--store-admission".into(), file.into()]);
         }
-        if rebuild {
+        if !retry.is_empty() {
             arguments.push("--rebuild".into());
         }
         arguments.extend(
@@ -1300,9 +1333,7 @@ impl<'a> Run<'a> {
             return view::OptionContext::new();
         }
         let mut options = view::OptionContext::new();
-        let mut views = BTreeSet::new();
         for routed in requests {
-            views.insert(routed.request.view.as_str());
             let entry = options.entry(routed.origin.clone()).or_default();
             for (option, value) in &routed.request.values {
                 entry.fixed.insert(
@@ -1314,7 +1345,7 @@ impl<'a> Run<'a> {
                 );
             }
         }
-        for (name, request) in Self::context_values(self.values, &views) {
+        for (name, request) in Self::context_values(self.values, group_view(requests)) {
             let entry = options.entry(name).or_default();
             entry.fixed.extend(request.fixed);
             entry.preferred.extend(request.preferred);
@@ -1324,33 +1355,28 @@ impl<'a> Run<'a> {
 
     fn context_values(
         values: &BTreeMap<Name, laft_config::OptionValues>,
-        views: &BTreeSet<&str>,
+        view: &str,
     ) -> view::OptionContext {
-        let mut context = view::OptionContext::new();
-        for values in views.iter().filter_map(|view| view_values(values, view)) {
-            for (name, request) in crate::resolve::option_request(values) {
-                let entry = context.entry(name).or_default();
-                entry.fixed.extend(request.fixed);
-                entry.preferred.extend(request.preferred);
-            }
-        }
-        context
+        let mut options =
+            view_values(values, view).map_or_else(BTreeMap::new, crate::resolve::option_request);
+        options.retain(|_, values| !values.fixed.is_empty() || !values.preferred.is_empty());
+        options
     }
 
-    /// The arguments that carry the option context of `views` to
-    /// `laft-build`, so that their build views resolve with the features
-    /// the views use. With `dep_options = defaults` no context is passed
+    /// The arguments that carry the target view's option context to
+    /// `laft-build`, so build dependencies resolve with the features
+    /// the target view uses. With `dep_options = defaults` no context is passed
     /// and the views resolve with the declared defaults instead.
     fn context_arguments(
         dep_options: laft_config::DepOptions,
         values: &BTreeMap<Name, laft_config::OptionValues>,
-        views: &BTreeSet<&str>,
+        view: &str,
     ) -> Vec<String> {
         if dep_options != laft_config::DepOptions::Context {
             return vec!["--dep-options".to_owned(), "defaults".to_owned()];
         }
         let mut out = Vec::new();
-        for (package, request) in Self::context_values(values, views) {
+        for (package, request) in Self::context_values(values, view) {
             for (option, setting) in request.fixed {
                 out.push("--option".to_owned());
                 out.push(format!("{package}.{option}={}", setting.value));
@@ -1548,6 +1574,16 @@ fn order(
         }
     }
     Ok(out)
+}
+
+/// Requests in a group agree on dependency options. Pick one view for
+/// diagnostics and to label requests discovered while planning the group.
+fn group_view(requests: &[Routed]) -> &str {
+    requests
+        .iter()
+        .map(|r| r.request.view.as_str())
+        .min()
+        .unwrap_or(crate::resolve::SYSTEM)
 }
 
 /// The option values of `view`. The initrd closure uses the system view's options.

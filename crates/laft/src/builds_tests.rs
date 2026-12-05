@@ -594,7 +594,7 @@ fn a_view_that_refuses_a_candidate_does_not_shadow_another_view() {
         .index_offers(
             &Need::View(reference.clone()),
             &view::ViewOptions {
-                values: Run::context_values(&values, &BTreeSet::from(["cli"])),
+                values: Run::context_values(&values, "cli"),
                 ..Default::default()
             },
         )
@@ -606,7 +606,7 @@ fn a_view_that_refuses_a_candidate_does_not_shadow_another_view() {
         .index_offers(
             &Need::View(reference.clone()),
             &view::ViewOptions {
-                values: Run::context_values(&values, &BTreeSet::from(["desk"])),
+                values: Run::context_values(&values, "desk"),
                 ..Default::default()
             },
         )
@@ -641,14 +641,13 @@ fn the_builds_carry_the_option_context_of_their_views() {
         },
     )]);
     for closure in [crate::resolve::SYSTEM, crate::resolve::INITRD] {
-        let views = BTreeSet::from([closure]);
-        let arguments = Run::context_arguments(laft_config::DepOptions::Context, &values, &views);
+        let arguments = Run::context_arguments(laft_config::DepOptions::Context, &values, closure);
         assert_eq!(
             arguments,
             ["--option", "gtk4.x11=false", "--prefer", "mesa.vulkan=amd"],
             "build dependency options for {closure}"
         );
-        let arguments = Run::context_arguments(laft_config::DepOptions::Defaults, &values, &views);
+        let arguments = Run::context_arguments(laft_config::DepOptions::Defaults, &values, closure);
         assert_eq!(arguments, ["--dep-options", "defaults"]);
     }
 }
@@ -673,14 +672,13 @@ fn the_seed_runs_against_the_build_root() {
 
 #[test]
 fn groups_build_after_the_groups_whose_packages_they_wait_for() {
-    let first = (
-        vec![("core".parse().unwrap(), PathBuf::from("zlib"))],
-        BTreeMap::new(),
-    );
-    let second = (
-        vec![("core".parse().unwrap(), PathBuf::from("mesa"))],
-        BTreeMap::new(),
-    );
+    let key = |name| GroupKey {
+        roots: vec![("core".parse().unwrap(), PathBuf::from(name))],
+        values: BTreeMap::new(),
+        dependencies: BTreeMap::new(),
+    };
+    let first = key("zlib");
+    let second = key("mesa");
     let groups = BTreeMap::from([(first.clone(), vec![]), (second.clone(), vec![])]);
     let mut waiting = BTreeMap::new();
     waiting.insert(second.clone(), BTreeSet::from([first.clone()]));
@@ -702,8 +700,13 @@ fn groups_of_one_snapshot_build_in_the_order_of_their_values() {
         reasons: Vec::new(),
     };
     let roots = vec![("core".parse().unwrap(), PathBuf::from("recipes"))];
-    let parent = (roots.clone(), request("zlib", false).values);
-    let child = (roots, request("mesa", true).values);
+    let key = |request: Request| GroupKey {
+        roots: roots.clone(),
+        values: request.values,
+        dependencies: BTreeMap::new(),
+    };
+    let parent = key(request("zlib", false));
+    let child = key(request("mesa", true));
     let groups = BTreeMap::from([(parent.clone(), vec![]), (child.clone(), vec![])]);
     let mut waiting = BTreeMap::new();
     waiting.insert(child.clone(), BTreeSet::from([parent.clone()]));
@@ -2422,7 +2425,7 @@ fn the_origins_fixed_options_reject_a_published_split_with_other_values() {
         seeded: BTreeSet::new(),
     };
     let options = view::ViewOptions {
-        values: Run::context_values(&values, &BTreeSet::from(["system"])),
+        values: Run::context_values(&values, "system"),
         ..Default::default()
     };
     let need = Need::View(reference.clone());
@@ -2582,9 +2585,9 @@ fn runner_admission_routes_a_masked_resident_to_its_merged_producer() {
         seeded: BTreeSet::new(),
     };
     let source = run.sources.get(&request.name, request.variant).unwrap();
-    let key = (run.roots(source), request.values.clone());
+    let key = run.group_key(source, &request);
     let requests = [run.route(source, request).unwrap()];
-    let scan = run.scan(&key.0, &requests, &root).unwrap();
+    let scan = run.scan(&key.roots, &requests, &root).unwrap();
     assert!(scan.entries.iter().all(|e| e.meta.name != name));
     assert!(
         run.index_offers(
@@ -2594,11 +2597,11 @@ fn runner_admission_routes_a_masked_resident_to_its_merged_producer() {
         .is_empty()
     );
     let GroupPlan { upstream, .. } = run.group_plan(&key, &requests, &root, true).unwrap();
-    let [((roots, _), dependency)] = upstream.as_slice() else {
+    let [(upstream, dependency)] = upstream.as_slice() else {
         panic!("the masked published shell must not satisfy the reference");
     };
     assert_eq!(dependency.name, name);
-    assert_eq!(roots, &vec![(overlay_name, overlay)]);
+    assert_eq!(upstream.roots, [(overlay_name, overlay)]);
 
     // Following a served repository named local does not make it the
     // local index. Even an allowed ID must not turn it into a seed source.
@@ -3096,4 +3099,253 @@ mod runtime_closure {
             );
         }
     }
+}
+
+struct SharedSnapshotRound {
+    env: Env,
+    repo: PathBuf,
+    snapshots: SnapshotMap,
+    indexes: [RepoIndex; 1],
+    requests: [Request; 2],
+    values: BTreeMap<Name, laft_config::OptionValues>,
+    expected: [StoreId; 2],
+}
+
+fn shared_snapshot_round(dir: &Path) -> SharedSnapshotRound {
+    let (_, hex) = source_tarball(dir);
+    let descriptor = format!(
+        "recipe_repo core {{\n  source_mirrors = [\"file://{}\"]\n}}\n",
+        dir.join("mirror").display()
+    );
+    let recipe = |name: &str| {
+        format!(
+            r#"package {name} {{
+  version = "1.0"
+  summary = "The {name} package"
+  license = [MIT]
+  build_deps = [greet]
+  source main {{
+    url = ["https://example.org/hello-1.0.tar.zst"]
+    sha256 = "sha256:{hex}"
+  }}
+  build custom {{}}
+  env = {{ LD_LIBRARY_PATH = "/usr/lib" }}
+  phases {{
+    install = "mkdir -p \"$DESTDIR/usr/share/{name}\" && printf {name} > \"$DESTDIR/usr/share/{name}/{name}.txt\""
+  }}
+}}
+"#
+        )
+    };
+    let bytes = archive_of(
+        dir,
+        &[
+            ("recipes.stav", descriptor.as_bytes()),
+            ("recipes/worker/package.stav", recipe("worker").as_bytes()),
+            ("recipes/server/package.stav", recipe("server").as_bytes()),
+        ],
+    );
+    let url = publish_snapshot(dir, &bytes);
+    let repo = dir.join("repo");
+    let mut snapshots = SnapshotMap::new();
+    let mut values = BTreeMap::new();
+    let requests =
+        [("worker", "cli", false), ("server", "desk", true)].map(|(name, view, tool)| {
+            let name: Name = name.parse().expect("a consumer name");
+            let mut source = source_of(&bytes);
+            source.name = name.clone();
+            source.origin = name.clone();
+            snapshots.insert((name.clone(), Variant::default()), source);
+            values.insert(
+                view.parse().expect("a view name"),
+                laft_config::OptionValues {
+                    fixed: BTreeMap::from([(
+                        "greet".parse().expect("a dependency name"),
+                        BTreeMap::from([(
+                            "tool".to_owned(),
+                            laft_config::FixedSetting {
+                                value: OptionValue::Bool(tool),
+                                origin: format!("the {view} test view"),
+                            },
+                        )]),
+                    )]),
+                    preferred: BTreeMap::new(),
+                },
+            );
+            Request {
+                name,
+                variant: Variant::default(),
+                values: BTreeMap::new(),
+                view: view.to_owned(),
+                reasons: Vec::new(),
+            }
+        });
+    let plain = publish_set(
+        &repo,
+        "greet",
+        "The greeting library without the tool",
+        &[("tool", OptionValue::FALSE)],
+    );
+    let with_tool = publish_set(
+        &repo,
+        "greet",
+        "The greeting library with the tool",
+        &[("tool", OptionValue::TRUE)],
+    );
+    let expected = [plain.id, with_tool.id];
+    assert_ne!(expected[0], expected[1]);
+    let mut index = index_of(&url, plain);
+    index.accepted.index.packages.push(with_tool);
+    index.accepted.index.recipes = Some(source_of(&bytes).snapshot);
+    SharedSnapshotRound {
+        env: env_of(dir),
+        repo,
+        snapshots,
+        indexes: [index],
+        requests,
+        values,
+        expected,
+    }
+}
+
+#[test]
+fn consumers_in_one_snapshot_keep_their_target_views_dependency_ids() {
+    let dir = laft_test::tempdir();
+    if !Path::new("/bin/sh").exists() {
+        println!("skipping: the host has no /bin/sh");
+        return;
+    }
+    let probe = dir.path().join("probe");
+    fs::create_dir_all(probe.join("build")).expect("writable");
+    fs::create_dir_all(probe.join("out")).expect("writable");
+    match laft_sandbox::Sandbox::new("/usr", probe.join("build"), probe.join("out"))
+        .command("/usr/bin/true")
+        .status()
+    {
+        Ok(status) if status.success() => {}
+        other => {
+            println!("skipping: the sandbox is unavailable: {other:?}");
+            return;
+        }
+    }
+    laft_build_exe();
+    let mut round = shared_snapshot_round(dir.path());
+    let packages = &mut round.indexes[0].accepted.index.packages;
+    let root = BuildRoot::new(round.env.path("/laft/build"));
+    for &name in laft_build::view::BUILD_BASE {
+        let files = match name {
+            "dash" => host_shell_files(),
+            "coreutils" => host_tool_files(&["mkdir", "printf"]),
+            _ => Vec::new(),
+        };
+        let refs: Vec<_> = files
+            .iter()
+            .map(|(path, bytes, mode)| (path.as_str(), bytes.as_slice(), *mode))
+            .collect();
+        let entry = publish_pkg(&round.repo, name, "The build view of the tests", &refs);
+        laft_build::seed(&root, &round.repo.join(&entry.file)).expect("the build base is seeded");
+        packages.push(entry);
+    }
+
+    run(
+        &round.env,
+        &round.requests,
+        Sources::snapshots(&round.snapshots),
+        &round.indexes,
+        &build_options(),
+        &round.values,
+        &Publication::default(),
+    )
+    .expect("both consumers build");
+
+    for (request, expected) in round.requests.iter().zip(round.expected) {
+        let sidecar = root
+            .out()
+            .join(format!("{}-1.0-r1.buildinfo.json", request.name));
+        let bytes = fs::read(&sidecar)
+            .unwrap_or_else(|error| panic!("cannot read {}: {error}", sidecar.display()));
+        let info = Buildinfo::from_json(&bytes).expect("the consumer buildinfo parses");
+        let selected: Vec<_> = info
+            .build_view
+            .iter()
+            .filter(|package| package.name.as_str() == "greet")
+            .map(|package| package.id)
+            .collect();
+        assert_eq!(
+            selected,
+            vec![expected],
+            "greet in the build view of {} for {}",
+            request.name,
+            request.view
+        );
+    }
+}
+
+#[test]
+fn requests_with_equivalent_dependency_options_build_together() {
+    coalescing_views(laft_config::DepOptions::Context);
+}
+
+#[test]
+fn defaults_groups_requests_without_considering_view_options() {
+    coalescing_views(laft_config::DepOptions::Defaults);
+}
+
+fn coalescing_views(dep_options: laft_config::DepOptions) {
+    let dir = laft_test::tempdir();
+    let Some(Round {
+        env,
+        snapshots,
+        indexes,
+        request,
+        hello,
+        ..
+    }) = round_of(dir.path())
+    else {
+        return;
+    };
+    let fixed = |origin: &str, x11: bool| laft_config::OptionValues {
+        fixed: BTreeMap::from([(
+            "gtk4".parse().unwrap(),
+            BTreeMap::from([(
+                "x11".to_owned(),
+                laft_config::FixedSetting {
+                    value: OptionValue::Bool(x11),
+                    origin: origin.to_owned(),
+                },
+            )]),
+        )]),
+        ..Default::default()
+    };
+    let mut named = fixed(
+        "tools.stav:3:5",
+        dep_options == laft_config::DepOptions::Defaults,
+    );
+    named
+        .preferred
+        .insert("mesa".parse().unwrap(), BTreeMap::new());
+    let values = BTreeMap::from([
+        (
+            crate::resolve::SYSTEM.parse().unwrap(),
+            fixed("system.stav:2:3", false),
+        ),
+        ("tools".parse().unwrap(), named),
+    ]);
+    let requests = [crate::resolve::SYSTEM, crate::resolve::INITRD, "tools"].map(|view| Request {
+        view: view.to_owned(),
+        ..request.clone()
+    });
+    let mut options = build_options();
+    options.dep_options = dep_options;
+    let built = run(
+        &env,
+        &requests,
+        Sources::snapshots(&snapshots),
+        &indexes,
+        &options,
+        &values,
+        &Publication::default(),
+    )
+    .expect("all views can use the same build");
+    assert_eq!(built.names, [hello]);
 }
