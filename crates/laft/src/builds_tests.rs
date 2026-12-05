@@ -640,14 +640,17 @@ fn the_builds_carry_the_option_context_of_their_views() {
             )]),
         },
     )]);
-    let views = BTreeSet::from(["system"]);
-    let arguments = Run::context_arguments(laft_config::DepOptions::Context, &values, &views);
-    assert_eq!(
-        arguments,
-        ["--option", "gtk4.x11=false", "--prefer", "mesa.vulkan=amd"]
-    );
-    let arguments = Run::context_arguments(laft_config::DepOptions::Defaults, &values, &views);
-    assert_eq!(arguments, ["--dep-options", "defaults"]);
+    for closure in [crate::resolve::SYSTEM, crate::resolve::INITRD] {
+        let views = BTreeSet::from([closure]);
+        let arguments = Run::context_arguments(laft_config::DepOptions::Context, &values, &views);
+        assert_eq!(
+            arguments,
+            ["--option", "gtk4.x11=false", "--prefer", "mesa.vulkan=amd"],
+            "build dependency options for {closure}"
+        );
+        let arguments = Run::context_arguments(laft_config::DepOptions::Defaults, &values, &views);
+        assert_eq!(arguments, ["--dep-options", "defaults"]);
+    }
 }
 
 #[test]

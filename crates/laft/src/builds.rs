@@ -1550,11 +1550,16 @@ fn order(
     Ok(out)
 }
 
-/// The option values of the view called `view`.
+/// The option values of `view`. The initrd closure uses the system view's options.
 fn view_values<'a>(
     values: &'a BTreeMap<Name, laft_config::OptionValues>,
     view: &str,
 ) -> Option<&'a laft_config::OptionValues> {
+    let view = if view == crate::resolve::INITRD {
+        crate::resolve::SYSTEM
+    } else {
+        view
+    };
     values.get(&view.parse::<Name>().ok()?)
 }
 
