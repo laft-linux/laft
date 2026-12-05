@@ -303,6 +303,7 @@ pub struct Schedule {
     order: Vec<Item>,
     position: BTreeMap<Item, usize>,
     next: usize,
+    use_published: BTreeSet<Item>,
     dirty: BTreeMap<Item, BTreeSet<Trigger>>,
     previous: BTreeMap<Item, BuildRecord>,
     link_dependents: BTreeMap<Item, BTreeSet<Item>>,
@@ -356,11 +357,17 @@ impl Schedule {
                 .collect(),
             order,
             next: 0,
+            use_published: use_published.clone(),
             dirty,
             previous,
             link_dependents,
             static_dependents,
         })
+    }
+
+    /// Items for which dependents use published packages instead of waiting.
+    pub(crate) fn use_published(&self) -> &BTreeSet<Item> {
+        &self.use_published
     }
 
     /// Every item of the run, in build order.

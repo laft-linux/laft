@@ -35,7 +35,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use laft_build::{BuildRoot, Builder, Buildinfo, Mode, Recipe, Repos, SourceCache, view};
+use laft_build::{BuildGraph, BuildRoot, Builder, Buildinfo, Mode, Repos, SourceCache, view};
 use laft_core::{Blake3Hash, Dep, Name, OptionConstraint, OptionValue, PkgRef, Provide, Variant};
 use laft_store::read_regular;
 use serde_json::Value;
@@ -362,6 +362,7 @@ enum Where {
 struct Scan {
     missing: Vec<PkgRef>,
     entries: Vec<view::StoreEntry>,
+    options: view::ViewOptions,
 }
 
 /// The state of one run.
@@ -501,6 +502,15 @@ impl<'a> Run<'a> {
         reference: &PkgRef,
         view: &str,
     ) -> Option<(&laft_index::IndexEntry, &RepoIndex)> {
+        self.candidate_matching(reference, view, |_| true)
+    }
+
+    fn candidate_matching(
+        &self,
+        reference: &PkgRef,
+        view: &str,
+        accepts: impl Fn(&laft_pkg::Meta) -> bool,
+    ) -> Option<(&laft_index::IndexEntry, &RepoIndex)> {
         fn rank<'a>(
             e: &'a laft_index::IndexEntry,
             index: &'a RepoIndex,
@@ -513,6 +523,7 @@ impl<'a> Run<'a> {
                 if entry.meta.name != *reference.name()
                     || entry.meta.variant != reference.variant()
                     || !self.admits_index(entry, index)
+                    || !accepts(&entry.meta)
                 {
                     continue;
                 }
@@ -552,6 +563,24 @@ impl<'a> Run<'a> {
         best
     }
 
+    fn group_admission(&self, requests: &[Routed]) -> view::StoreAdmission {
+        let mut admission = self.sources.admission.clone();
+        for routed in requests.iter().filter(|r| r.overlay_inputs.is_some()) {
+            for name in self
+                .sources
+                .overlays
+                .outputs_of(&routed.origin, routed.request.variant)
+            {
+                admission
+                    .producers
+                    .entry(name.clone())
+                    .or_default()
+                    .insert(routed.request.variant, routed.origin.clone());
+            }
+        }
+        admission
+    }
+
     /// The dependencies of `requests` that no recipe of the snapshot
     /// builds and no package in the store satisfies, together with the
     /// requests of the build views themselves, which the store must also
@@ -583,43 +612,60 @@ impl<'a> Run<'a> {
             recipes.push(recipe);
         }
         let mut builder = Builder::new(&repos, &cache, root, Mode::Store);
-        builder.admission = self.sources.admission.clone();
+        builder.admission = self.group_admission(requests);
+        builder.options.values = self.group_context(requests);
+        let options = builder.view_options().map_err(build_failure)?;
         let entries = builder.usable_entries().map_err(build_failure)?;
-        let (_, _, mut unsatisfied) = builder
-            .plan_open(
-                recipes.clone(),
-                &root.db(),
-                &BTreeSet::new(),
-                &BTreeSet::new(),
-            )
+        let (graph, _, mut unsatisfied) = builder
+            .plan_open(recipes, &root.db(), &BTreeSet::new(), &BTreeSet::new())
             .map_err(build_failure)?;
-        unsatisfied.extend(Self::view_requests(&entries, &recipes));
+        unsatisfied.extend(Self::view_requests(
+            &builder.admission,
+            &entries,
+            &graph,
+            &options,
+        ));
         let mut seen = BTreeSet::new();
         unsatisfied.retain(|reference| seen.insert(reference.to_string()));
         Ok(Scan {
             missing: unsatisfied,
             entries,
+            options,
         })
     }
 
-    /// The requests of the build views of `recipes` that no usable
-    /// package of the store satisfies. The view resolution of
-    /// `laft-build` asks for the same packages, so seeding them lets the
-    /// view assemble where an empty or partial store would fail with
-    /// `B050`.
-    fn view_requests(entries: &[view::StoreEntry], recipes: &[Recipe]) -> Vec<PkgRef> {
-        let held = |reference: &PkgRef| {
-            entries.iter().any(|entry| {
-                entry.meta.name == *reference.name()
-                    && entry.meta.variant == reference.variant()
-                    && reference.options().hold(&entry.meta.options)
-            })
+    /// Build view requests that neither a usable resident nor an authorized
+    /// producer that the build waits for can satisfy.
+    fn view_requests(
+        admission: &view::StoreAdmission,
+        entries: &[view::StoreEntry],
+        graph: &BuildGraph,
+        options: &view::ViewOptions,
+    ) -> Vec<PkgRef> {
+        let resident = |reference: &PkgRef| {
+            entries
+                .iter()
+                .any(|entry| holds_ref(&entry.meta, reference, &admission.owned, options))
         };
         let mut out = Vec::new();
-        for recipe in recipes {
-            let names: BTreeSet<Name> = entries.iter().map(|e| e.meta.name.clone()).collect();
+        let names: BTreeSet<Name> = entries.iter().map(|e| e.meta.name.clone()).collect();
+        for item in graph.items() {
+            let Some(recipe) = graph.recipe(item) else {
+                continue;
+            };
+            let producers: Vec<_> = graph
+                .deps(item)
+                .into_iter()
+                .flat_map(|deps| deps.all())
+                .filter(|dep| *dep != item)
+                .filter_map(|dep| graph.recipe(dep))
+                .collect();
             for reference in view::requests(recipe, recipe.options.check, &names) {
-                if !held(&reference) {
+                let produced = producers.iter().any(|recipe| {
+                    admission.supplies(&reference, recipe)
+                        && options.accepts(reference.name(), &recipe.option_values)
+                });
+                if !resident(&reference) && !produced {
                     out.push(reference);
                 }
             }
@@ -662,7 +708,11 @@ impl<'a> Run<'a> {
             }
         }
         for _ in 0..LIMIT {
-            let Scan { missing, entries } = self.scan(roots, requests, root)?;
+            let Scan {
+                missing,
+                entries,
+                options,
+            } = self.scan(roots, requests, root)?;
             if missing.is_empty() {
                 return self.build(roots, requests, root);
             }
@@ -680,10 +730,10 @@ impl<'a> Run<'a> {
                 if !seen.insert(need.key()) {
                     continue;
                 }
-                if held(&entries, &need) {
+                if held(&entries, &need, &self.sources.admission.owned, &options) {
                     continue;
                 }
-                let Some((entry, mirrors)) = self.need_entry(&need, &views)? else {
+                let Some((entry, mirrors)) = self.need_entry(&need, &views, &options)? else {
                     return Err(Failure::new(
                         exit::FAILURE,
                         format!("{need} is neither published nor built by any recipe snapshot"),
@@ -712,11 +762,15 @@ impl<'a> Run<'a> {
         &self,
         need: &Need,
         views: &[&str],
+        options: &view::ViewOptions,
     ) -> Result<Option<(laft_index::IndexEntry, laft_fetch::Mirrors)>, Failure> {
         let found = match need {
             Need::View(reference) => views.iter().find_map(|view| {
-                self.candidate(reference, view)
-                    .map(|(entry, index)| (entry.clone(), index.mirrors.clone()))
+                self.candidate_matching(reference, view, |meta| {
+                    !self.sources.admission.owned.contains(reference.name())
+                        || options.matches(reference, meta)
+                })
+                .map(|(entry, index)| (entry.clone(), index.mirrors.clone()))
             }),
             Need::Dep(dep) => self
                 .provider(dep)
@@ -804,8 +858,9 @@ impl<'a> Run<'a> {
         self.env
             .ui
             .phase("building", format!("{names} from {source}"));
-        let policy = self.admission_file()?;
-        let admission = policy.as_ref().map(tempfile::NamedTempFile::path);
+        let policy = self.group_admission(requests);
+        let policy_file = self.admission_file(&policy)?;
+        let admission = policy_file.as_ref().map(tempfile::NamedTempFile::path);
         let arguments = self.build_arguments(roots, requests.iter(), root, admission, false);
         let report = self.build_once(&arguments, &names)?;
         let mut pairs = self.reported(root, &report)?;
@@ -824,6 +879,12 @@ impl<'a> Run<'a> {
             }
         }
         if !stale_items.is_empty() {
+            // Retrying a merged group must also rebuild its own producers. A
+            // partial first report did not authorize their outputs for reuse.
+            if !policy.producers.is_empty() {
+                stale_items.extend(requests.iter().map(Routed::item));
+                pairs.clear();
+            }
             let stale: Vec<_> = requests
                 .iter()
                 .filter(|r| stale_items.contains(&r.item()))
@@ -878,7 +939,10 @@ impl<'a> Run<'a> {
         Ok(())
     }
 
-    fn admission_file(&self) -> Result<Option<tempfile::NamedTempFile>, Failure> {
+    fn admission_file(
+        &self,
+        policy: &view::StoreAdmission,
+    ) -> Result<Option<tempfile::NamedTempFile>, Failure> {
         if !self.sources.restricts_store() {
             return Ok(None);
         }
@@ -902,7 +966,7 @@ impl<'a> Run<'a> {
                 &"the policy directory must be owned by the caller and not writable by its group or others",
             ));
         }
-        let bytes = self.sources.admission.to_json().map_err(|e| failure(&e))?;
+        let bytes = policy.to_json().map_err(|e| failure(&e))?;
         let mut file = tempfile::Builder::new()
             .prefix(".build-admission-")
             .tempfile_in(&parent)
@@ -1095,6 +1159,48 @@ impl<'a> Run<'a> {
         Ok(Some(pairs))
     }
 
+    fn group_context(&self, requests: &[Routed]) -> view::OptionContext {
+        if self.options.dep_options != laft_config::DepOptions::Context {
+            return view::OptionContext::new();
+        }
+        let mut options = view::OptionContext::new();
+        let mut views = BTreeSet::new();
+        for routed in requests {
+            views.insert(routed.request.view.as_str());
+            let entry = options.entry(routed.origin.clone()).or_default();
+            for (option, value) in &routed.request.values {
+                entry.fixed.insert(
+                    option.clone(),
+                    laft_resolve::FixedValue {
+                        value: value.clone(),
+                        origin: "--set".to_owned(),
+                    },
+                );
+            }
+        }
+        for (name, request) in Self::context_values(self.values, &views) {
+            let entry = options.entry(name).or_default();
+            entry.fixed.extend(request.fixed);
+            entry.preferred.extend(request.preferred);
+        }
+        options
+    }
+
+    fn context_values(
+        values: &BTreeMap<Name, laft_config::OptionValues>,
+        views: &BTreeSet<&str>,
+    ) -> view::OptionContext {
+        let mut context = view::OptionContext::new();
+        for values in views.iter().filter_map(|view| view_values(values, view)) {
+            for (name, request) in crate::resolve::option_request(values) {
+                let entry = context.entry(name).or_default();
+                entry.fixed.extend(request.fixed);
+                entry.preferred.extend(request.preferred);
+            }
+        }
+        context
+    }
+
     /// The arguments that carry the option context of `views` to
     /// `laft-build`, so that their build views resolve with the features
     /// the views use. With `dep_options = defaults` no context is passed
@@ -1108,21 +1214,14 @@ impl<'a> Run<'a> {
             return vec!["--dep-options".to_owned(), "defaults".to_owned()];
         }
         let mut out = Vec::new();
-        for view in views {
-            let Some(values) = view_values(values, view) else {
-                continue;
-            };
-            for (package, options) in &values.fixed {
-                for (option, setting) in options {
-                    out.push("--option".to_owned());
-                    out.push(format!("{}.{}={}", package, option, setting.value));
-                }
+        for (package, request) in Self::context_values(values, views) {
+            for (option, setting) in request.fixed {
+                out.push("--option".to_owned());
+                out.push(format!("{package}.{option}={}", setting.value));
             }
-            for (package, options) in &values.preferred {
-                for (option, value) in options {
-                    out.push("--prefer".to_owned());
-                    out.push(format!("{}.{}={}", package, option, value));
-                }
+            for (option, value) in request.preferred {
+                out.push("--prefer".to_owned());
+                out.push(format!("{package}.{option}={value}"));
             }
         }
         out
@@ -1403,14 +1502,32 @@ fn satisfies(meta: &laft_pkg::Meta, dep: &Dep) -> bool {
 }
 
 /// Whether the usable packages `entries` hold what `need` asks for.
-fn held(entries: &[view::StoreEntry], need: &Need) -> bool {
+fn held(
+    entries: &[view::StoreEntry],
+    need: &Need,
+    owned: &BTreeSet<Name>,
+    options: &view::ViewOptions,
+) -> bool {
     match need {
-        Need::View(reference) => entries.iter().any(|entry| {
-            entry.meta.name == *reference.name()
-                && entry.meta.variant == reference.variant()
-                && reference.options().hold(&entry.meta.options)
-        }),
+        Need::View(reference) => entries
+            .iter()
+            .any(|entry| holds_ref(&entry.meta, reference, owned, options)),
         Need::Dep(dep) => entries.iter().any(|entry| satisfies(&entry.meta, dep)),
+    }
+}
+
+fn holds_ref(
+    meta: &laft_pkg::Meta,
+    reference: &PkgRef,
+    owned: &BTreeSet<Name>,
+    options: &view::ViewOptions,
+) -> bool {
+    if owned.contains(reference.name()) {
+        options.matches(reference, meta)
+    } else {
+        meta.name == *reference.name()
+            && meta.variant == reference.variant()
+            && reference.options().hold(&meta.options)
     }
 }
 

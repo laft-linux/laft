@@ -230,6 +230,7 @@ fn the_admission_file_controls_which_residents_can_satisfy_the_plan() {
             owned: BTreeSet::from(["greet".parse().unwrap()]),
             allowed: BTreeSet::from([entry.id]),
             hidden: BTreeSet::new(),
+            producers: BTreeMap::new(),
         }
         .to_json()
         .unwrap(),
@@ -237,4 +238,155 @@ fn the_admission_file_controls_which_residents_can_satisfy_the_plan() {
     .unwrap();
     let admitted = plan(true);
     assert!(admitted.status.success(), "{admitted:?}");
+}
+
+#[test]
+fn an_incidental_split_does_not_satisfy_an_owned_build_dependency() {
+    let dir = laft_test::tempdir();
+    let repo = support::write_repo(
+        &dir.path().join("core"),
+        "core",
+        "",
+        &[
+            (
+                "recipes/hello/package.stav",
+                &support::recipe(
+                    "hello",
+                    &format!("{SOURCE}  build_deps = [greet-extra]\n  build custom {{}}"),
+                ),
+            ),
+            (
+                "recipes/greet/package.stav",
+                &support::recipe(
+                    "greet",
+                    &format!(
+                        "{SOURCE}  build custom {{}}\n  subpackage extra {{ files = [\"x\"] }}"
+                    ),
+                ),
+            ),
+        ],
+    );
+    let root = BuildRoot::new(dir.path().join("root"));
+    let repos = Repos::open(&[repo]).unwrap();
+    let cache = SourceCache::new(root.sources(), Fetcher::new(Config::new(root.cache())));
+    let mut builder = Builder::new(&repos, &cache, &root, Mode::Store);
+    builder.admission.owned.insert(support::name("greet-extra"));
+    let none = BTreeSet::new();
+    let recipes = ["greet", "hello"]
+        .iter()
+        .flat_map(|name| support::evaluate(&repos, name))
+        .collect();
+    let (_, _, unsatisfied) = builder
+        .plan_open(recipes, &root.db(), &none, &none)
+        .unwrap();
+    assert_eq!(unsatisfied, ["greet-extra".parse().unwrap()]);
+}
+
+#[test]
+fn a_clean_producer_is_rebuilt_when_its_required_owned_output_is_not_admitted() {
+    let dir = laft_test::tempdir();
+    let repo = support::write_repo(
+        &dir.path().join("core"),
+        "core",
+        "",
+        &[
+            (
+                "recipes/hello/package.stav",
+                &support::recipe(
+                    "hello",
+                    &format!("{SOURCE}  build_deps = [greet-extra]\n  build custom {{}}"),
+                ),
+            ),
+            (
+                "recipes/greet/package.stav",
+                &support::recipe(
+                    "greet",
+                    &format!(
+                        "{SOURCE}  build custom {{}}\n  subpackage extra {{ files = [\"x\"] }}"
+                    ),
+                ),
+            ),
+        ],
+    );
+    let root = BuildRoot::new(dir.path().join("root"));
+    seed_with(&root, "greet-extra", "1.0", &[]);
+    let [resident]: [_; 1] = laft_build::view::store_entries(&root.store())
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let repos = Repos::open(&[repo]).unwrap();
+    let cache = SourceCache::new(root.sources(), Fetcher::new(Config::new(root.cache())));
+    let mut builder = Builder::new(&repos, &cache, &root, Mode::Store);
+    let [greet]: [_; 1] = support::evaluate(&repos, "greet").try_into().unwrap();
+    let producer = laft_build::Item::of(&greet);
+    let output = support::name("greet-extra");
+    let db = root.db();
+    let inputs = builder.key_inputs(&greet).unwrap();
+    db.record(&laft_build::Stored {
+        record: laft_build::BuildRecord {
+            item: producer.clone(),
+            key: inputs.build_key(),
+            inputs,
+            outputs: BTreeMap::from([(output.clone(), resident.id)]),
+            imports: BTreeMap::new(),
+            peak_memory: 0,
+            seconds: 0,
+        },
+        buildinfo: String::new(),
+        files: Vec::new(),
+    })
+    .unwrap();
+    builder.admission.owned.insert(output.clone());
+    builder.admission.producers.insert(
+        output,
+        BTreeMap::from([(producer.variant, producer.name.clone())]),
+    );
+    let none = BTreeSet::new();
+    let mut recipes = support::evaluate(&repos, "hello");
+    let consumer = laft_build::Item::of(&recipes[0]);
+    recipes.push(greet);
+    let policy = dir.path().join("admission.json");
+    fs::write(&policy, builder.admission.to_json().unwrap()).unwrap();
+    let cli_plan = |use_published: bool| {
+        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_laft-build"));
+        cmd.arg("--root")
+            .arg(root.path())
+            .arg("--recipes")
+            .arg(dir.path().join("core"))
+            .args([
+                "plan",
+                "greet:dynamic",
+                "hello:dynamic",
+                "--store-admission",
+            ])
+            .arg(&policy);
+        if use_published {
+            cmd.args(["--use-published", "greet:dynamic"]);
+        }
+        cmd.output().unwrap()
+    };
+    let normal = cli_plan(false);
+    assert!(normal.status.success(), "{normal:?}");
+    let published = cli_plan(true);
+    assert_eq!(published.status.code(), Some(2), "{published:?}");
+    let stderr = String::from_utf8_lossy(&published.stderr);
+    assert!(
+        stderr.contains("R021") && stderr.contains("greet-extra"),
+        "{stderr}"
+    );
+
+    let (graph, schedule) = builder.plan(recipes.clone(), &db, &none, &none).unwrap();
+    assert_eq!(
+        graph.deps(&consumer).unwrap().build,
+        BTreeSet::from([producer.clone()])
+    );
+    assert_eq!(
+        schedule.triggers(&producer),
+        Some(&BTreeSet::from([laft_build::Trigger::Forced]))
+    );
+    assert_eq!(schedule.order(), [producer.clone(), consumer]);
+
+    builder.admission.allowed.insert(resident.id);
+    let (_, schedule) = builder.plan(recipes, &db, &none, &none).unwrap();
+    assert_eq!(schedule.triggers(&producer), None);
 }

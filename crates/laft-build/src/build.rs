@@ -490,18 +490,29 @@ impl<'a> Builder<'a> {
     ///
     /// Fails when the store or its seed records cannot be read.
     pub fn usable_entries(&self) -> Result<Vec<StoreEntry>, BuildError> {
-        Ok(view::usable(self.admitted_entries(None)?, &self.seeds()?))
+        self.usable_entries_with(&BTreeSet::new())
+    }
+
+    fn usable_entries_with(
+        &self,
+        fresh: &BTreeSet<StoreId>,
+    ) -> Result<Vec<StoreEntry>, BuildError> {
+        Ok(view::usable(
+            self.admitted_entries(None, fresh)?,
+            &self.seeds()?,
+        ))
     }
 
     fn admitted_entries(
         &self,
         entries: Option<&[StoreEntry]>,
+        fresh: &BTreeSet<StoreId>,
     ) -> Result<Vec<StoreEntry>, BuildError> {
         let mut entries = match entries {
             Some(entries) => entries.to_vec(),
             None => view::store_entries(&self.store)?,
         };
-        entries.retain(|e| self.admission.admits(&e.meta.name, e.id));
+        entries.retain(|e| fresh.contains(&e.id) || self.admission.admits(&e.meta.name, e.id));
         Ok(entries)
     }
 
@@ -583,31 +594,79 @@ impl<'a> Builder<'a> {
         // the views fix are recorded.
         let published = |r: &PkgRef| {
             unresolved
-                || entries.iter().any(|e| {
-                    e.meta.name == *r.name()
-                        && e.meta.variant == r.variant()
-                        && r.prefix().is_none_or(|p| p.matches(&e.meta.version))
-                        && r.options()
-                            .as_slice()
-                            .iter()
-                            .all(|c| e.meta.options.get(c.name()).is_some_and(|v| c.matches(v)))
-                        && values.as_ref().is_none_or(|values| {
-                            values.values.get(r.name()).is_none_or(|request| {
-                                request.fixed.iter().all(|(option, fixed)| {
-                                    e.meta.options.get(option) == Some(&fixed.value)
-                                })
-                            })
-                        })
-                })
+                || entries
+                    .iter()
+                    .any(|e| values.as_ref().is_some_and(|v| v.matches(r, &e.meta)))
         };
+        let no_admission = StoreAdmission::default();
+        let admission = if unresolved {
+            &no_admission
+        } else {
+            &self.admission
+        };
+        let scanned = BuildGraph::scan_admitted(recipes, &published, admission, &|recipe, r| {
+            self.add_to_store
+                && self.pinned_view.is_none()
+                && !use_published.contains(&Item::of(recipe))
+                && values
+                    .as_ref()
+                    .is_none_or(|v| v.accepts(r.name(), &recipe.option_values))
+        })
+        .map_err(problems)?;
         let (graph, unsatisfied) = if open {
-            let scanned = BuildGraph::scan(recipes, &published).map_err(problems)?;
             let unsatisfied = scanned.unsatisfied.into_iter().map(|(_, _, r)| r).collect();
             (scanned.graph, unsatisfied)
         } else {
-            let graph = BuildGraph::new(recipes, &published).map_err(problems)?;
-            (graph, Vec::new())
+            (
+                BuildGraph::require_satisfied(scanned).map_err(problems)?,
+                Vec::new(),
+            )
         };
+        let mut forced = forced.clone();
+        if self.add_to_store
+            && self.pinned_view.is_none()
+            && !admission.producers.is_empty()
+            && let Some(values) = &values
+        {
+            for consumer in graph.items() {
+                let Some((recipe, deps)) = graph.recipe(consumer).zip(graph.deps(consumer)) else {
+                    continue;
+                };
+                let producers: BTreeSet<&Item> = deps
+                    .all()
+                    .filter(|dep| *dep != consumer && !use_published.contains(*dep))
+                    .collect();
+                // Optional requests can use a producer the build already waits for,
+                // without introducing edges to other producers.
+                let names = admission
+                    .producers
+                    .keys()
+                    .filter(|name| {
+                        producers
+                            .iter()
+                            .any(|item| admission.authorizes(name, item))
+                    })
+                    .cloned()
+                    .collect();
+                for reference in view::requests(recipe, self.check && recipe.options.check, &names)
+                {
+                    if !admission.owned.contains(reference.name()) || published(&reference) {
+                        continue;
+                    }
+                    forced.extend(
+                        producers
+                            .iter()
+                            .filter(|item| {
+                                graph.recipe(item).is_some_and(|producer| {
+                                    admission.supplies(&reference, producer)
+                                        && values.accepts(reference.name(), &producer.option_values)
+                                })
+                            })
+                            .map(|item| (*item).clone()),
+                    );
+                }
+            }
+        }
         let mut dirty = BTreeMap::new();
         let mut previous = BTreeMap::new();
         for item in graph.items() {
@@ -615,7 +674,11 @@ impl<'a> Builder<'a> {
                 continue;
             };
             let inputs = match self.mode {
-                Mode::Store => view::key_inputs_from(recipe, &entries, &self.view_options()?),
+                Mode::Store => view::key_inputs_from(
+                    recipe,
+                    &entries,
+                    values.as_ref().expect("store mode has view options"),
+                ),
                 _ => self.key_inputs(recipe)?,
             };
             let latest = db.latest(item)?.map(|s| s.record);
@@ -684,6 +747,7 @@ impl<'a> Builder<'a> {
         }
         let items: Vec<Item> = schedule.order().to_vec();
         let inside: BTreeSet<Item> = items.iter().cloned().collect();
+        let use_published = schedule.use_published().clone();
         let deps: BTreeMap<Item, BTreeSet<Item>> = items
             .iter()
             .map(|item| {
@@ -691,7 +755,9 @@ impl<'a> Builder<'a> {
                     .deps(item)
                     .expect("the schedule only hands out items of its graph")
                     .all()
-                    .filter(|dep| inside.contains(*dep))
+                    .filter(|dep| {
+                        *dep != item && inside.contains(*dep) && !use_published.contains(*dep)
+                    })
                     .cloned()
                     .collect();
                 (item.clone(), within)
@@ -739,10 +805,26 @@ impl<'a> Builder<'a> {
                     .map(|(item, causes)| (item.clone(), causes.clone()))
                     .collect(),
             );
+        let settled_outputs = std::cell::RefCell::new(BTreeMap::<Item, BTreeSet<StoreId>>::new());
         let run = scheduler.run(
             initial,
-            &mut |item| triggers.borrow().get(item).cloned().unwrap_or_default(),
-            &|item, triggers| {
+            &mut |item| {
+                let settled = settled_outputs.borrow();
+                let fresh = graph
+                    .deps(item)
+                    .into_iter()
+                    .flat_map(|deps| deps.all())
+                    .filter(|dep| !use_published.contains(*dep))
+                    .filter_map(|dep| settled.get(dep))
+                    .flatten()
+                    .copied()
+                    .collect();
+                (
+                    triggers.borrow().get(item).cloned().unwrap_or_default(),
+                    fresh,
+                )
+            },
+            &|item, (triggers, fresh)| {
                 let recipe = graph
                     .recipe(item)
                     .expect("the schedule only hands out items of its graph");
@@ -751,7 +833,7 @@ impl<'a> Builder<'a> {
                     triggers: &triggers,
                 });
                 if self.mode == Mode::Store && self.pinned_view.is_none() {
-                    let entries = self.usable_entries()?;
+                    let entries = self.usable_entries_with(&fresh)?;
                     let inputs = view::key_inputs_from(recipe, &entries, &self.view_options()?);
                     self.build_in(recipe, &inputs, || {
                         self.session_in(recipe, &inputs.build_key(), || Ok(entries))
@@ -763,6 +845,18 @@ impl<'a> Builder<'a> {
             },
             &mut |item, outcome| {
                 db.record(&outcome.stored)?;
+                if self.mode == Mode::Store && self.add_to_store && self.pinned_view.is_none() {
+                    let ids: BTreeSet<_> = outcome
+                        .built
+                        .outputs
+                        .iter()
+                        .filter(|(name, _)| self.admission.authorizes(name, item))
+                        .map(|(_, id)| *id)
+                        .collect();
+                    if !ids.is_empty() {
+                        settled_outputs.borrow_mut().insert(item.clone(), ids);
+                    }
+                }
                 let cutoff = schedule.finish(item, &outcome.built);
                 progress(Event::Done {
                     item,
@@ -1034,7 +1128,7 @@ impl<'a> Builder<'a> {
     ) -> Result<Session, BuildError> {
         self.session_in(recipe, key, || {
             view::assembly_candidates(
-                self.admitted_entries(entries)?,
+                self.admitted_entries(entries, &BTreeSet::new())?,
                 &self.seeds()?,
                 self.pinned_view.as_ref(),
             )

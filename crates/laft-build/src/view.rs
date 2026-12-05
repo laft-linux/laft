@@ -128,6 +128,31 @@ pub struct ViewOptions {
     pub declarations: BTreeMap<Name, Vec<OptionDecl>>,
 }
 
+impl ViewOptions {
+    /// Whether a packaged candidate meets a direct build view request.
+    pub fn matches(&self, reference: &PkgRef, meta: &Meta) -> bool {
+        meta.name == *reference.name()
+            && meta.variant == reference.variant()
+            && reference.prefix().is_none_or(|p| p.matches(&meta.version))
+            && reference
+                .options()
+                .as_slice()
+                .iter()
+                .all(|c| meta.options.get(c.name()).is_some_and(|v| c.matches(v)))
+            && self.accepts(reference.name(), &meta.options)
+    }
+
+    /// Whether the package records each option value fixed for its name.
+    pub fn accepts(&self, name: &Name, options: &BTreeMap<String, OptionValue>) -> bool {
+        self.values.get(name).is_none_or(|request| {
+            request
+                .fixed
+                .iter()
+                .all(|(option, fixed)| options.get(option) == Some(&fixed.value))
+        })
+    }
+}
+
 /// The caller's eligibility rules for packages in the build-side store.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -138,6 +163,8 @@ pub struct StoreAdmission {
     pub allowed: BTreeSet<StoreId>,
     /// Ineligible store ids of unowned outputs.
     pub hidden: BTreeSet<StoreId>,
+    /// Authorized producer origin by owned output name and variant.
+    pub producers: BTreeMap<Name, BTreeMap<Variant, Name>>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -145,6 +172,14 @@ pub struct StoreAdmission {
 struct AdmissionRecord<A> {
     format: u32,
     admission: A,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AdmissionV1 {
+    owned: BTreeSet<Name>,
+    allowed: BTreeSet<StoreId>,
+    hidden: BTreeSet<StoreId>,
 }
 
 impl StoreAdmission {
@@ -155,7 +190,7 @@ impl StoreAdmission {
     /// Fails if the record cannot be serialized.
     pub fn to_json(&self) -> Result<Vec<u8>, serde_json::Error> {
         serde_json::to_vec(&AdmissionRecord {
-            format: 1,
+            format: 2,
             admission: self,
         })
     }
@@ -166,14 +201,63 @@ impl StoreAdmission {
     ///
     /// Fails for a malformed record or an unsupported version.
     pub fn from_json(bytes: &[u8]) -> Result<Self, serde_json::Error> {
-        let record: AdmissionRecord<Self> = serde_json::from_slice(bytes)?;
-        if record.format != 1 {
-            return Err(serde::de::Error::custom(format!(
-                "unsupported store admission format {}",
-                record.format
-            )));
+        #[derive(Deserialize)]
+        struct Header {
+            format: u32,
         }
-        Ok(record.admission)
+
+        match serde_json::from_slice::<Header>(bytes)?.format {
+            1 => {
+                let AdmissionRecord { admission, .. } =
+                    serde_json::from_slice::<AdmissionRecord<AdmissionV1>>(bytes)?;
+                Ok(Self {
+                    owned: admission.owned,
+                    allowed: admission.allowed,
+                    hidden: admission.hidden,
+                    producers: BTreeMap::new(),
+                })
+            }
+            2 => Ok(serde_json::from_slice::<AdmissionRecord<Self>>(bytes)?.admission),
+            format => Err(serde::de::Error::custom(format!(
+                "unsupported store admission format {format}"
+            ))),
+        }
+    }
+
+    /// Whether an owned output may be admitted from this producer in the run.
+    pub fn authorizes(&self, output: &Name, producer: &Item) -> bool {
+        self.owned.contains(output)
+            && self
+                .producers
+                .get(output)
+                .and_then(|variants| variants.get(&producer.variant))
+                == Some(&producer.name)
+    }
+
+    /// Whether the recipe is authorized and can produce the referenced output.
+    /// A declared split can still be absent if its payload is empty.
+    pub fn supplies(&self, reference: &PkgRef, recipe: &Recipe) -> bool {
+        reference.variant() == recipe.variant
+            && self.authorizes(reference.name(), &Item::of(recipe))
+            && reference
+                .prefix()
+                .is_none_or(|p| p.matches(&recipe.version))
+            && reference.options().as_slice().iter().all(|c| {
+                recipe
+                    .option_values
+                    .get(c.name())
+                    .is_some_and(|v| c.matches(v))
+            })
+            && (*reference.name() == recipe.name
+                || reference
+                    .name()
+                    .as_str()
+                    .strip_prefix(recipe.name.as_str())
+                    .and_then(|suffix| suffix.strip_prefix('-'))
+                    .is_some_and(|suffix| {
+                        recipe.outputs.subpackages.contains_key(suffix)
+                            || recipe.outputs.split.iter().any(|s| s.as_str() == suffix)
+                    }))
     }
 
     /// Whether this package name and store id may satisfy a dependency.

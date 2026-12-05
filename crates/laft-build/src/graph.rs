@@ -8,6 +8,7 @@ use std::fmt;
 use laft_core::{Name, PkgRef, Variant};
 use serde::{Deserialize, Serialize};
 
+use crate::view::StoreAdmission;
 use crate::{Problem, Recipe};
 
 /// One package and variant: what one build produces, and one node of the
@@ -120,7 +121,10 @@ impl BuildGraph {
         recipes: impl IntoIterator<Item = Recipe>,
         published: &dyn Fn(&PkgRef) -> bool,
     ) -> Result<Self, Vec<Problem>> {
-        let scanned = Self::scan(recipes, published)?;
+        Self::require_satisfied(Self::scan(recipes, published)?)
+    }
+
+    pub(crate) fn require_satisfied(scanned: Scanned) -> Result<Self, Vec<Problem>> {
         if scanned.unsatisfied.is_empty() {
             Ok(scanned.graph)
         } else {
@@ -147,6 +151,17 @@ impl BuildGraph {
     pub fn scan(
         recipes: impl IntoIterator<Item = Recipe>,
         published: &dyn Fn(&PkgRef) -> bool,
+    ) -> Result<Scanned, Vec<Problem>> {
+        Self::scan_admitted(recipes, published, &StoreAdmission::default(), &|_, _| true)
+    }
+
+    /// Resolves owned names only to an authorized, usable producer or to a
+    /// published package. Unowned names retain the ordinary graph behavior.
+    pub(crate) fn scan_admitted(
+        recipes: impl IntoIterator<Item = Recipe>,
+        published: &dyn Fn(&PkgRef) -> bool,
+        admission: &StoreAdmission,
+        can_use: &dyn Fn(&Recipe, &PkgRef) -> bool,
     ) -> Result<Scanned, Vec<Problem>> {
         let mut problems = Vec::new();
         let mut unsatisfied = Vec::new();
@@ -191,7 +206,21 @@ impl BuildGraph {
                     .push(item);
             }
         }
-        let resolve = |r: &PkgRef| {
+        let resolve = |r: &PkgRef, consumer: &Item, runtime: bool| {
+            if admission.owned.contains(r.name()) {
+                return admission
+                    .producers
+                    .get(r.name())
+                    .and_then(|variants| variants.get(&r.variant()))
+                    .map(|origin| Item::new(origin.clone(), r.variant()))
+                    .filter(|item| runtime || item != consumer)
+                    .filter(|item| {
+                        recipes.get(item).is_some_and(|recipe| {
+                            admission.supplies(r, recipe) && can_use(recipe, r)
+                        })
+                    })
+                    .map_or(Resolved::External, Resolved::Item);
+            }
             let name = r.name().as_str();
             let candidates = mains.get(name).or_else(|| subs.get(name));
             let matching: Vec<&&Item> = candidates
@@ -219,10 +248,10 @@ impl BuildGraph {
 
         let mut deps = BTreeMap::new();
         for (item, recipe) in &recipes {
-            let mut resolve_all = |refs: &[PkgRef], verb: &str| {
+            let mut resolve_all = |refs: &[PkgRef], verb: &str, runtime| {
                 let mut edges = BTreeSet::new();
                 for r in refs {
-                    match resolve(r) {
+                    match resolve(r, item, runtime) {
                         Resolved::Item(dep) => {
                             edges.insert(dep);
                         }
@@ -248,12 +277,12 @@ impl BuildGraph {
                 edges
             };
             let out = Deps {
-                build: resolve_all(&recipe.build_deps, "builds with"),
-                link: resolve_all(&recipe.link_deps, "links against"),
-                check: resolve_all(&recipe.check_deps, "checks with"),
+                build: resolve_all(&recipe.build_deps, "builds with", false),
+                link: resolve_all(&recipe.link_deps, "links against", false),
+                check: resolve_all(&recipe.check_deps, "checks with", false),
             };
             // Runtime dependencies are checked but do not order builds.
-            resolve_all(&recipe.outputs.deps, "depends on");
+            resolve_all(&recipe.outputs.deps, "depends on", true);
             deps.insert(item.clone(), out);
         }
         if problems.is_empty() {

@@ -2436,6 +2436,20 @@ fn runner_admission_routes_a_masked_resident_to_its_merged_producer() {
 
 #[test]
 fn a_later_group_uses_the_verified_split_from_the_merged_producer() {
+    merged_split_dependency(false, false);
+}
+
+#[test]
+fn a_dependent_uses_the_verified_split_from_a_producer_in_its_child() {
+    merged_split_dependency(true, false);
+}
+
+#[test]
+fn a_runner_scan_rejects_an_owned_split_that_violates_view_options() {
+    merged_split_dependency(true, true);
+}
+
+fn merged_split_dependency(same_group: bool, reject_split: bool) {
     let dir = laft_test::tempdir();
     let Some(Round {
         env,
@@ -2448,13 +2462,7 @@ fn a_later_group_uses_the_verified_split_from_the_merged_producer() {
     else {
         return;
     };
-    let bytes = archive_of(
-        dir.path(),
-        &[
-            ("recipes.stav", b"recipe_repo snapshot {}\n"),
-            (
-                "recipes/hello/package.stav",
-                br#"package hello {
+    let consumer = br#"package hello {
   version = "1.0"
   summary = "The split consumer"
   license = [MIT]
@@ -2466,21 +2474,27 @@ fn a_later_group_uses_the_verified_split_from_the_merged_producer() {
     install = "test -f /usr/share/greet/extra.txt"
   }
 }
-"#,
-            ),
-        ],
-    );
-    let hash = Blake3Hash::of(&bytes);
-    let source = snapshots
-        .get_mut(&(request.name.clone(), request.variant))
-        .unwrap();
-    source.snapshot = laft_index::RecipeSnapshot {
-        file: format!("recipes/{hash}.tar.zst"),
-        size: bytes.len() as u64,
-        blake3: hash,
-    };
-    fs::write(www.join(&source.snapshot.file), bytes).unwrap();
-    indexes[0].accepted.index.recipes = Some(source.snapshot.clone());
+"#;
+    if !same_group {
+        let bytes = archive_of(
+            dir.path(),
+            &[
+                ("recipes.stav", b"recipe_repo snapshot {}\n"),
+                ("recipes/hello/package.stav", consumer),
+            ],
+        );
+        let hash = Blake3Hash::of(&bytes);
+        let source = snapshots
+            .get_mut(&(request.name.clone(), request.variant))
+            .unwrap();
+        source.snapshot = laft_index::RecipeSnapshot {
+            file: format!("recipes/{hash}.tar.zst"),
+            size: bytes.len() as u64,
+            blake3: hash,
+        };
+        fs::write(www.join(&source.snapshot.file), bytes).unwrap();
+        indexes[0].accepted.index.recipes = Some(source.snapshot.clone());
+    }
 
     let stale = publish_empty(&www, "greet-extra", "The stale split");
     let root = ensure_build_root(&env).unwrap();
@@ -2512,20 +2526,33 @@ fn a_later_group_uses_the_verified_split_from_the_merged_producer() {
     .unwrap();
     let overlay_name: Name = "custom".parse().unwrap();
     let origin: Name = "greet".parse().unwrap();
+    let mut names = BTreeSet::from([origin.clone()]);
+    if same_group {
+        let consumer_path = overlay.join("recipes/hello/package.stav");
+        fs::create_dir_all(consumer_path.parent().unwrap()).unwrap();
+        fs::write(consumer_path, consumer).unwrap();
+        names.insert(request.name.clone());
+    }
+    let contributors = names
+        .iter()
+        .map(|name| {
+            (
+                name.clone(),
+                overlays::Contributors {
+                    owner: None,
+                    overlays: vec![overlay_name.clone()],
+                },
+            )
+        })
+        .collect();
     let merged = overlays::merge_all(
         &[overlays::Overlay {
-            name: overlay_name.clone(),
+            name: overlay_name,
             path: overlay,
             extends: Vec::new(),
-            names: BTreeSet::from([origin.clone()]),
+            names,
         }],
-        BTreeMap::from([(
-            origin,
-            overlays::Contributors {
-                owner: None,
-                overlays: vec![overlay_name],
-            },
-        )]),
+        contributors,
         &BTreeMap::new(),
         &|_| BTreeMap::new(),
     )
@@ -2534,7 +2561,52 @@ fn a_later_group_uses_the_verified_split_from_the_merged_producer() {
         repo_names: BTreeSet::from([indexes[0].name.clone()]),
         masked_overlays: BTreeSet::new(),
     };
-    for _ in 0..2 {
+    if reject_split {
+        let values = BTreeMap::from([(
+            request.view.parse().unwrap(),
+            laft_config::OptionValues {
+                fixed: BTreeMap::from([(
+                    stale.meta.name.clone(),
+                    BTreeMap::from([(
+                        "feature".to_owned(),
+                        laft_config::FixedSetting {
+                            value: OptionValue::Bool(true),
+                            origin: "system.stav".to_owned(),
+                        },
+                    )]),
+                )]),
+                ..Default::default()
+            },
+        )]);
+        let result = run(
+            &env,
+            std::slice::from_ref(&request),
+            Sources::new(&snapshots, &merged, &indexes).unwrap(),
+            &indexes,
+            &build_options(),
+            &values,
+            &policy,
+        );
+        let Err(error) = result else {
+            panic!("the split does not record the fixed option");
+        };
+        assert!(
+            error
+                .message
+                .contains("greet-extra is neither published nor built"),
+            "{error:?}"
+        );
+        return;
+    }
+    let sidecar = root.out().join("hello-1.0-r1.buildinfo.json");
+    let mut expected_key = None;
+    for round in 0..2 {
+        if same_group && round == 1 {
+            let mut stale_info = Buildinfo::from_json(&fs::read(&sidecar).unwrap()).unwrap();
+            expected_key = Some(stale_info.build_key);
+            stale_info.build_key = Blake3Hash::of(b"another recorded build");
+            fs::write(&sidecar, stale_info.to_json()).unwrap();
+        }
         run(
             &env,
             std::slice::from_ref(&request),
@@ -2552,8 +2624,10 @@ fn a_later_group_uses_the_verified_split_from_the_merged_producer() {
             .find(|e| e.meta.name == stale.meta.name)
             .unwrap();
         assert_ne!(split.id, stale.id);
-        let sidecar = root.out().join("hello-1.0-r1.buildinfo.json");
         let info = Buildinfo::from_json(&fs::read(&sidecar).unwrap()).unwrap();
+        if let Some(key) = expected_key {
+            assert_eq!(info.build_key, key, "the retry rebuilt the consumer");
+        }
         let got = info
             .build_view
             .iter()

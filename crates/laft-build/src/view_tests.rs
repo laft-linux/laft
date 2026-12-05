@@ -686,3 +686,55 @@ fn the_option_context_and_the_defaults_decide_which_option_set_a_view_takes() {
         Some(&OptionValue::Bool(true))
     );
 }
+
+#[test]
+fn an_authorized_producer_must_supply_the_requested_output_and_identity() {
+    let mut lib = recipe("lib");
+    lib.option_values.insert("tool".into(), OptionValue::TRUE);
+    let lib_dev: Name = "lib-dev".parse().unwrap();
+    let lib_extra: Name = "lib-extra".parse().unwrap();
+    let mut admission = StoreAdmission {
+        owned: BTreeSet::from([lib.name.clone(), lib_dev.clone(), lib_extra.clone()]),
+        producers: [lib.name.clone(), lib_dev.clone(), lib_extra]
+            .into_iter()
+            .map(|name| (name, BTreeMap::from([(Variant::Dynamic, lib.name.clone())])))
+            .collect(),
+        ..StoreAdmission::default()
+    };
+    for reference in refs(&["lib", "lib-dev@1{tool}"]) {
+        assert!(admission.supplies(&reference, &lib), "{reference}");
+    }
+    for reference in refs(&["lib-dev@2", "lib-dev{!tool}", "lib-dev:static", "lib-extra"]) {
+        assert!(!admission.supplies(&reference, &lib), "{reference}");
+    }
+    assert!(!admission.supplies(&"lib-dev".parse().unwrap(), &recipe("other")));
+    lib.outputs.split.clear();
+    assert!(!admission.supplies(&"lib-dev".parse().unwrap(), &lib));
+    admission.owned.remove(&lib_dev);
+    assert!(!admission.authorizes(&lib_dev, &Item::of(&lib)));
+}
+
+#[test]
+fn admission_records_preserve_producers_without_relaxing_format_checks() {
+    let legacy = br#"{"format":1,"admission":{"owned":["greet-dev"],"allowed":[],"hidden":[]}}"#;
+    let mut admission = StoreAdmission::from_json(legacy).unwrap();
+    assert!(admission.producers.is_empty());
+    admission.producers.insert(
+        "greet-dev".parse().unwrap(),
+        BTreeMap::from([(Variant::Dynamic, "greet".parse().unwrap())]),
+    );
+    let encoded = admission.to_json().unwrap();
+    assert_eq!(StoreAdmission::from_json(&encoded).unwrap(), admission);
+    for invalid in [
+        r#"{"format":1,"admission":{"owned":[],"allowed":[],"hidden":[],"producers":{}}}"#,
+        r#"{"format":2,"admission":{"owned":[],"allowed":[],"hidden":[]}}"#,
+        r#"{"format":2,"admission":{"owned":[],"allowed":[],"hidden":[],"producers":{},"unknown":[]}}"#,
+        r#"{"format":2,"admission":{"owned":[],"allowed":[],"hidden":[],"producers":{}},"unknown":[]}"#,
+        r#"{"format":3,"admission":{"owned":[],"allowed":[],"hidden":[],"producers":{}}}"#,
+    ] {
+        assert!(
+            StoreAdmission::from_json(invalid.as_bytes()).is_err(),
+            "{invalid}"
+        );
+    }
+}

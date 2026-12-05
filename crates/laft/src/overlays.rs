@@ -118,6 +118,19 @@ impl<'a> Routes<'a> {
         self.names.contains(name)
     }
 
+    /// The owned output names routed to this origin and variant.
+    pub(crate) fn outputs_of<'b>(
+        &'b self,
+        origin: &'b Name,
+        variant: Variant,
+    ) -> impl Iterator<Item = &'b Name> {
+        self.outputs
+            .iter()
+            .filter_map(move |((name, output_variant), route)| {
+                (*output_variant == variant && route.recipe.name == *origin).then_some(name)
+            })
+    }
+
     /// The merged origin route for the requested output and variant.
     pub(crate) fn get(&self, name: &Name, variant: Variant) -> Option<Route<'a>> {
         self.outputs.get(&(name.clone(), variant)).copied()

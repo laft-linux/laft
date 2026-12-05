@@ -473,6 +473,9 @@ fn recipes(cx: &Context, texts: &[String]) -> Result<Vec<Recipe>, Failure> {
 }
 
 fn items(cx: &Context, texts: &[String]) -> Result<BTreeSet<Item>, Failure> {
+    if texts.is_empty() {
+        return Ok(BTreeSet::new());
+    }
     Ok(recipes(cx, texts)?.iter().map(Item::of).collect())
 }
 
