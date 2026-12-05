@@ -1581,11 +1581,28 @@ package hello {
                 .find(|e| e.meta.name == origin)
                 .unwrap();
             assert_eq!(main.meta.summary, "Overlay selected");
-            let initial = stack[&origin].recipes[0].recipe_inputs;
+            let source = &stack[&origin];
+            let initial = source.recipes[0].recipe_inputs;
             assert_ne!(
                 info.recipe_inputs, initial,
                 "provenance must record the requested values, not the system evaluation"
             );
+            assert!(overlays::matches_artifact(source, &split.meta, &info));
+            let local_index = [local.source().unwrap().unwrap()];
+            let mut sources = Sources::new(&routes, &stack, &local_index).unwrap();
+            let cold_root = BuildRoot::new(dir.path().join("cold"));
+            sources
+                .qualify(&local, &cold_root, &local_index, &publication.repo_names)
+                .unwrap();
+            assert!(
+                sources.admission.allowed.contains(&split.id),
+                "a qualified local index entry can be seeded into an empty store"
+            );
+            let mut other_values = split.meta.clone();
+            other_values
+                .options
+                .insert("llvm".to_owned(), OptionValue::Bool(false));
+            assert!(!overlays::matches_artifact(source, &other_values, &info));
         }
         assert_eq!(
             info.recipe_repos
@@ -2678,14 +2695,22 @@ fn merged_split_dependency(same_group: bool, reject_split: bool) {
     }
     let sidecar = root.out().join("hello-1.0-r1.buildinfo.json");
     let mut expected_key = None;
-    for round in 0..2 {
+    let mut retained_sidecar = None;
+    for round in 0..if same_group { 2 } else { 3 } {
         if same_group && round == 1 {
+            fs::remove_file(retained_sidecar.as_ref().unwrap()).unwrap();
             let mut stale_info = Buildinfo::from_json(&fs::read(&sidecar).unwrap()).unwrap();
             expected_key = Some(stale_info.build_key);
             stale_info.build_key = Blake3Hash::of(b"another recorded build");
             fs::write(&sidecar, stale_info.to_json()).unwrap();
         }
-        run(
+        if !same_group && round == 2 {
+            let path = retained_sidecar.as_ref().unwrap();
+            let mut info = Buildinfo::from_json(&fs::read(path).unwrap()).unwrap();
+            info.recipe_inputs = Some(Blake3Hash::of(b"old recipe inputs"));
+            fs::write(path, info.to_json()).unwrap();
+        }
+        let built = run(
             &env,
             std::slice::from_ref(&request),
             Sources::new(&snapshots, &merged, &indexes).unwrap(),
@@ -2695,6 +2720,12 @@ fn merged_split_dependency(same_group: bool, reject_split: bool) {
             &policy,
         )
         .expect("the producer must be verified and admitted before the consumer builds");
+        if !same_group && round == 1 {
+            assert!(
+                !built.names.contains(&stale.meta.name),
+                "the verified retained split should satisfy the dependency without its producer"
+            );
+        }
         let index = Local::of(env.root.path()).index().unwrap().unwrap();
         let split = index
             .packages
@@ -2702,6 +2733,13 @@ fn merged_split_dependency(same_group: bool, reject_split: bool) {
             .find(|e| e.meta.name == stale.meta.name)
             .unwrap();
         assert_ne!(split.id, stale.id);
+        retained_sidecar = Some(env.path(&format!("/laft/local/buildinfo/{}.json", split.id)));
+        if !same_group && round == 2 {
+            assert!(
+                built.names.contains(&stale.meta.name),
+                "stale inputs require the producer"
+            );
+        }
         let info = Buildinfo::from_json(&fs::read(&sidecar).unwrap()).unwrap();
         if let Some(key) = expected_key {
             assert_eq!(info.build_key, key, "the retry rebuilt the consumer");

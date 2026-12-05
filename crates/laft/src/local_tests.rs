@@ -919,3 +919,50 @@ fn a_masked_id_without_verified_overlay_buildinfo_is_not_replaceable() {
     assert_eq!(local.index().unwrap().unwrap().packages[0].id, first_id);
     assert!(!local.pool(second_id).exists());
 }
+
+#[test]
+fn retained_provenance_requires_a_bounded_published_sidecar_for_the_exact_output() {
+    let dir = laft_test::tempdir();
+    let local = Local::of(dir.path());
+    let (file, id) = sourced_package(&meta("mesa"), &dir.path().join("out"), &["mine"], b"recipe");
+    let policy = publication();
+    local.add(&[file], &[], &policy).unwrap();
+    let entry = local.index().unwrap().unwrap().packages.remove(0);
+    let path = local.buildinfo_path(id);
+    let published = fs::read(&path).unwrap();
+    let checked = || local.overlay_buildinfo(&entry.meta, id, &policy.repo_names);
+    assert!(checked().is_some());
+
+    let info = Buildinfo::from_json(&published).unwrap();
+    let mut legacy = info.clone();
+    legacy.recipe_inputs = None;
+    fs::write(&path, legacy.to_json()).unwrap();
+    assert!(
+        checked().unwrap().recipe_inputs.is_none(),
+        "old evidence may classify provenance, not eligibility"
+    );
+
+    let mut wrong_id = info.clone();
+    wrong_id.outputs[0].id = StoreId::from_manifest_hash(&Blake3Hash::of(b"different"));
+    let mut wrong_origin = info.clone();
+    wrong_origin.package.name = "different".parse().unwrap();
+    let mut wrong_variant = info.clone();
+    wrong_variant.package.variant = Variant::Static;
+    let mut disabled = info;
+    disabled.recipe_repos[0].name = "disabled".parse().unwrap();
+    for other in [wrong_id, wrong_origin, wrong_variant, disabled] {
+        fs::write(&path, other.to_json()).unwrap();
+        assert!(checked().is_none());
+    }
+    fs::File::create(&path)
+        .unwrap()
+        .set_len(BUILDINFO_MAX_BYTES + 1)
+        .unwrap();
+    assert!(checked().is_none());
+    fs::remove_file(&path).unwrap();
+    assert!(checked().is_none());
+    let elsewhere = dir.path().join("elsewhere.json");
+    fs::write(&elsewhere, &published).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &path).unwrap();
+    assert!(checked().is_none());
+}

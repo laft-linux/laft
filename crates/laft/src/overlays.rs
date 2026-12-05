@@ -50,6 +50,30 @@ pub(crate) struct Route<'a> {
     pub(crate) recipe: &'a Recipe,
 }
 
+/// Whether the published buildinfo still matches the merged recipe under
+/// the artifact's own options. Its output ID and provenance must have
+/// been checked against the local sidecar before this comparison.
+pub(crate) fn matches_artifact(
+    source: &Overlaid,
+    meta: &laft_pkg::Meta,
+    info: &laft_build::Buildinfo,
+) -> bool {
+    let Some(inputs) = info.recipe_inputs else {
+        return false;
+    };
+    let Ok(evaluation) = merged(&source.roots, &meta.origin, &meta.options) else {
+        return false;
+    };
+    evaluation.recipes.iter().any(|recipe| {
+        recipe.variant == meta.variant
+            && recipe.version == meta.version
+            && recipe.rev == meta.rev
+            && recipe.option_values == meta.options
+            && recipe.recipe_inputs == Some(inputs)
+            && output_names(recipe).is_ok_and(|names| names.contains(&meta.name))
+    })
+}
+
 /// Ownership by output name and executable routes by output and variant.
 #[derive(Default)]
 pub(crate) struct Routes<'a> {

@@ -176,6 +176,50 @@ impl<'a> Sources<'a> {
         }
     }
 
+    fn qualify(
+        &mut self,
+        local: &Local,
+        root: &BuildRoot,
+        indexes: &[RepoIndex],
+        repo_names: &BTreeSet<Name>,
+    ) -> Result<(), Failure> {
+        if self.admission.owned.is_empty() {
+            return Ok(());
+        }
+        let residents = view::store_entries(&root.store()).map_err(build_failure)?;
+        let indexed = indexes
+            .iter()
+            .filter(|index| index.implicit_local)
+            .flat_map(|index| &index.accepted.index.packages)
+            .map(|entry| (entry.id, &entry.meta));
+        let mut checked = BTreeSet::new();
+        for (id, meta) in residents
+            .iter()
+            .map(|entry| (entry.id, &entry.meta))
+            .chain(indexed)
+        {
+            if !checked.insert(id) {
+                continue;
+            }
+            let Some(info) = local.overlay_buildinfo(meta, id, repo_names) else {
+                continue;
+            };
+            if self
+                .overlays
+                .get(&meta.name, meta.variant)
+                .is_some_and(|route| {
+                    route.recipe.name == meta.origin
+                        && overlays::matches_artifact(route.source, meta, &info)
+                })
+            {
+                self.admission.allowed.insert(id);
+            } else {
+                self.admission.hidden.insert(id);
+            }
+        }
+        Ok(())
+    }
+
     fn restricts_store(&self) -> bool {
         !self.admission.owned.is_empty() || !self.admission.hidden.is_empty()
     }
@@ -262,13 +306,19 @@ pub(crate) fn requests_of(resolved: &crate::resolve::Resolved<'_>) -> Vec<Reques
 pub(crate) fn run(
     env: &Env,
     requests: &[Request],
-    sources: Sources<'_>,
+    mut sources: Sources<'_>,
     indexes: &[RepoIndex],
     options: &laft_config::Build,
     values: &BTreeMap<Name, laft_config::OptionValues>,
     publication: &Publication,
 ) -> Result<Built, Failure> {
     let root = ensure_build_root(env)?;
+    sources.qualify(
+        &Local::of(env.root.path()),
+        &root,
+        indexes,
+        &publication.repo_names,
+    )?;
     let mut run = Run {
         env,
         sources,

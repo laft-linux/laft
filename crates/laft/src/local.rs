@@ -119,12 +119,10 @@ pub(crate) struct Publication {
     pub(crate) masked_overlays: BTreeSet<StoreId>,
 }
 
-impl Publication {
-    fn is_overlay(&self, info: &Buildinfo) -> bool {
-        info.recipe_repos
-            .iter()
-            .any(|repo| !self.repo_names.contains(&repo.name))
-    }
+fn has_overlay_provenance(info: &Buildinfo, repo_names: &BTreeSet<Name>) -> bool {
+    info.recipe_repos
+        .iter()
+        .any(|repo| !repo_names.contains(&repo.name))
 }
 
 /// The local repository of a system root.
@@ -313,7 +311,7 @@ impl Local {
             let meta = reader.meta().clone();
             let id = reader.manifest().store_id();
             let (info, info_bytes) = self.checked_buildinfo(&package.buildinfo, &meta, id)?;
-            let is_overlay = publication.is_overlay(&info);
+            let is_overlay = has_overlay_provenance(&info, &publication.repo_names);
             let routed = expected.iter().find(|output| output.built_by(&meta));
             let merged = routed.and_then(|output| output.overlay_inputs);
             if let Some(inputs) = merged
@@ -371,9 +369,9 @@ impl Local {
                 };
                 let replace = merged.is_some()
                     || (excluded
-                        && previous_info
-                            .as_ref()
-                            .is_some_and(|info| publication.is_overlay(info)));
+                        && previous_info.as_ref().is_some_and(|info| {
+                            has_overlay_provenance(info, &publication.repo_names)
+                        }));
                 if old.id == id {
                     if replace
                         && !previous_info
@@ -473,6 +471,22 @@ impl Local {
         index.expires = Timestamp::from_secs(now + laft_index::MAX_VALIDITY_SECS);
         self.write(index)?;
         Ok(true)
+    }
+
+    /// Reads retained overlay evidence from the published sidecar for `id`.
+    /// The caller supplies metadata already verified for that ID. Missing or
+    /// invalid evidence does not classify the artifact. This grants no
+    /// permission to replace an index entry.
+    pub(crate) fn overlay_buildinfo(
+        &self,
+        meta: &Meta,
+        id: StoreId,
+        repo_names: &BTreeSet<Name>,
+    ) -> Option<Buildinfo> {
+        let (info, _) = self
+            .checked_buildinfo(&self.buildinfo_path(id), meta, id)
+            .ok()?;
+        has_overlay_provenance(&info, repo_names).then_some(info)
     }
 
     /// Reads the buildinfo at `path`, parses it, and checks that it names
