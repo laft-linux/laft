@@ -1008,6 +1008,20 @@ fn requests_of_a_missing_name_fail_with_the_available_versions() {
     );
 }
 
+#[test]
+fn no_candidate_target_uses_the_renamed_name_and_merged_constraints() {
+    let core = index("core", vec![pkg("bar 2").replaces(&["foo"])]);
+    let e = resolve_core(&core, &["bar:static{llvm}", "foo:static{!x11}"], &[]).unwrap_err();
+    let ErrorKind::NoCandidate {
+        request, target, ..
+    } = &*e.kind
+    else {
+        panic!("expected S001, got {e}");
+    };
+    assert_eq!(request, "bar:static{llvm}");
+    assert_eq!(target, &"bar:static{llvm,!x11}".parse::<PkgRef>().unwrap());
+}
+
 /// Checks that a successful resolution is sound: one package per name,
 /// every request and dependency satisfied, and no conflicts. An unversioned
 /// dependency on a name nothing selected may be met by a package that
@@ -1904,11 +1918,20 @@ fn pkg_config_constraint_moves_a_kept_provider_to_a_newer_version() {
 #[test]
 fn prefixed_request_for_a_replaced_name_names_the_replacer() {
     let core = index("core", vec![pkg("bar 2").replaces(&["foo"])]);
-    let e = resolve_core(&core, &["foo@1"], &[]).unwrap_err();
-    let ErrorKind::NoCandidate { replaced_by, .. } = &*e.kind else {
+    let e = resolve_core(&core, &["foo@1:static{llvm}", "foo@1.2:static{!x11}"], &[]).unwrap_err();
+    let ErrorKind::NoCandidate {
+        target,
+        replaced_by,
+        ..
+    } = &*e.kind
+    else {
         panic!("expected S001, got {e}");
     };
     assert_eq!(replaced_by, &[name("bar")]);
+    assert_eq!(
+        target,
+        &"foo@1.2:static{!x11,llvm}".parse::<PkgRef>().unwrap()
+    );
 }
 
 #[test]
@@ -2634,6 +2657,52 @@ fn a_newer_buildable_beats_an_older_published_option_set() {
             .to_string()
             .starts_with("25.3")
     );
+}
+
+#[test]
+fn runtime_fallback_keeps_eligible_concrete_dependency_over_a_newer_build() {
+    let core = index(
+        "core",
+        vec![
+            pkg("mesa 25.2.0").options(&[("vulkan", "amd")]),
+            pkg("blender 4.5.0").depends(&["mesa{vulkan=amd}"]),
+        ],
+    );
+    let mut i = input("build", vec![req("blender")], &[]);
+    i.buildable = vec![buildable("mesa", "25.3.0", &[("vulkan", "all")])];
+    i.allow_builds = true;
+    i.build_fallback = true;
+    let r = universe(&[(&core, 0)]).resolve(&i).unwrap();
+    assert!(r.builds.is_empty());
+    assert_eq!(labels(&r), ["blender 4.5.0-r1", "mesa 25.2.0-r1"]);
+}
+
+#[test]
+fn runtime_fallback_tries_static_when_dynamic_fails_a_revision_bound() {
+    for depends in [
+        vec!["mesa=25.3.0-r2{vulkan=amd}"],
+        vec!["mesa", "mesa=25.3.0-r2{vulkan=amd}"],
+    ] {
+        let core = index("core", vec![pkg("blender 4.5.0").depends(&depends)]);
+        let mut i = input("build", vec![req("blender")], &[]);
+        i.buildable = vec![
+            buildable("mesa", "25.3.0", &[("vulkan", "all")]),
+            Buildable {
+                rev: 2,
+                variant: Variant::Static,
+                ..buildable("mesa", "25.3.0", &[("vulkan", "all")])
+            },
+        ];
+        i.allow_builds = true;
+        i.build_fallback = true;
+        let r = universe(&[(&core, 0)]).resolve(&i).unwrap();
+        let [build] = r.builds.as_slice() else {
+            panic!("expected one build, got {:?}", r.builds);
+        };
+        assert_eq!(build.buildable.variant, Variant::Static);
+        assert_eq!(build.buildable.rev, 2);
+        assert_eq!(build.values["vulkan"].to_string(), "amd");
+    }
 }
 
 #[test]

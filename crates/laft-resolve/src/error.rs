@@ -1,6 +1,6 @@
 use std::fmt;
 
-use laft_core::{Dep, Name, Timestamp, Variant};
+use laft_core::{Dep, Name, PkgRef, Timestamp, Variant};
 
 use crate::explain::{Chain, Learned, Package, date, list};
 
@@ -36,6 +36,8 @@ pub enum ErrorKind {
     NoCandidate {
         /// The request as written.
         request: String,
+        /// The normalized request target, including its constraints.
+        target: PkgRef,
         /// Where the request was made.
         origin: String,
         /// Every candidate of the requested name, best first.
@@ -315,6 +317,7 @@ impl fmt::Display for Error {
                 origin,
                 available,
                 replaced_by,
+                ..
             } => {
                 head(f)?;
                 writeln!(f, "no package matches {request}")?;

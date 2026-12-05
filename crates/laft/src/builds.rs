@@ -36,7 +36,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use laft_build::{BuildGraph, BuildRoot, Builder, Buildinfo, Mode, Repos, SourceCache, view};
-use laft_core::{Blake3Hash, Dep, Name, OptionConstraint, OptionValue, PkgRef, Provide, Variant};
+use laft_core::{
+    Blake3Hash, Dep, Name, OptionConstraint, OptionValue, PkgRef, Provide, StoreId, Variant,
+};
+use laft_resolve::{Buildable, ErrorKind, Reason};
 use laft_store::read_regular;
 use serde_json::Value;
 
@@ -277,92 +280,132 @@ pub(crate) fn run(
         seeded: BTreeSet::new(),
     };
     let mut groups: BTreeMap<GroupKey, Vec<Routed>> = BTreeMap::new();
-    let mut waiting: BTreeMap<GroupKey, BTreeSet<GroupKey>> = BTreeMap::new();
+    let mut roots = BTreeSet::new();
     let mut queued = BTreeSet::new();
     let mut queue: Vec<Request> = requests.to_vec();
-    let mut rounds = 0;
-    while let Some(request) = queue.pop() {
-        rounds += 1;
-        if rounds > LIMIT {
-            return Err(Failure::new(
-                exit::FAILURE,
-                "the builds the configuration needs keep asking for new dependencies, \
-                 which is an internal error",
-            ));
-        }
-        let Some(source) = run.sources.get(&request.name, request.variant) else {
-            if let Some(error) = run.sources.missing_owned(&request.name, request.item()) {
-                return Err(error);
+    let mut initial = true;
+    let waiting = loop {
+        for request in queue.drain(..) {
+            if !queued.insert(request_key(&request)) {
+                continue;
             }
-            return Err(Failure::new(
-                exit::FAILURE,
-                format!(
+            if queued.len() > LIMIT {
+                return Err(Failure::general(
+                    "the builds the configuration needs keep asking for new dependencies",
+                ));
+            }
+            let Some(source) = run.sources.get(&request.name, request.variant) else {
+                if let Some(error) = run.sources.missing_owned(&request.name, request.item()) {
+                    return Err(error);
+                }
+                return Err(Failure::general(format!(
                     "{} is not published, and no recipe snapshot builds it",
                     request.item()
-                ),
-            )
-            .hint("add a repository that publishes it, or a recipe snapshot for it"));
-        };
-        let here = (run.roots(source), request.values.clone());
-        let key = (
-            request.name.clone(),
-            request.variant,
-            request.values.clone(),
-            request.view.clone(),
-        );
-        if !queued.insert(key) {
-            continue;
+                ))
+                .hint("add a repository that publishes it, or a recipe snapshot for it"));
+            };
+            let here = (run.roots(source), request.values.clone());
+            if initial {
+                roots.insert(here.clone());
+            }
+            let routed = run.route(source, request)?;
+            groups.entry(here).or_default().push(routed);
         }
-        let view = request.view.clone();
-        let routed = run.route(source, request)?;
-        let scan = run.scan(&here.0, std::slice::from_ref(&routed), &root)?;
-        groups.entry(here.clone()).or_default().push(routed);
-        for reference in scan.missing {
-            match run.depends_on(&reference, &view)? {
-                Where::Published => {}
-                Where::Group { dependency, roots } => {
-                    // The edge must point to the exact roots and option
-                    // values of the dependency's group.
-                    let before = (roots, dependency.values.clone());
-                    if before != here {
-                        waiting.entry(here.clone()).or_default().insert(before);
-                    }
+        initial = false;
+        let mut waiting = BTreeMap::<GroupKey, BTreeSet<GroupKey>>::new();
+        let mut reachable = BTreeSet::new();
+        let mut todo: Vec<_> = roots.iter().cloned().collect();
+        while let Some(key) = todo.pop() {
+            if !reachable.insert(key.clone()) {
+                continue;
+            }
+            let Some(requests) = groups.get(&key) else {
+                continue;
+            };
+            let plan = run.group_plan(&key, requests, &root, true)?;
+            for dependency in plan.in_group {
+                if !queued.contains(&request_key(&dependency)) {
                     queue.push(dependency);
                 }
-                Where::Nothing => {
-                    return Err(Failure::new(
-                        exit::FAILURE,
-                        format!(
-                            "{reference} is neither published nor built by any recipe snapshot"
-                        ),
-                    ));
+            }
+            for (before, dependency) in plan.upstream {
+                if !queued.contains(&request_key(&dependency)) {
+                    queue.push(dependency);
                 }
+                todo.push(before.clone());
+                waiting.entry(key.clone()).or_default().insert(before);
             }
         }
-    }
+        if queue.is_empty() {
+            groups.retain(|key, _| reachable.contains(key));
+            break waiting;
+        }
+    };
     for key in order(&groups, &waiting)? {
         let requests = &groups[&key];
-        run.group(&key.0, requests, &root)?;
+        run.group(&key, requests, &root)?;
     }
     Ok(run.built)
 }
 
-/// Where a dependency of a build graph comes from.
-#[derive(Debug)]
-enum Where {
-    /// A repository publishes it, so the group seeds it.
-    Published,
-    /// Another snapshot of this run builds it, as `dependency`, whose
-    /// recipe roots are `roots`.
-    Group { dependency: Request, roots: Roots },
-    /// Nothing provides it.
-    Nothing,
+fn request_key(request: &Request) -> (Name, Variant, BTreeMap<String, OptionValue>, String) {
+    (
+        request.name.clone(),
+        request.variant,
+        request.values.clone(),
+        request.view.clone(),
+    )
 }
 
 struct Scan {
-    missing: Vec<PkgRef>,
     entries: Vec<view::StoreEntry>,
     options: view::ViewOptions,
+    graph: BuildGraph,
+    admission: view::StoreAdmission,
+    seeds: BTreeSet<StoreId>,
+}
+
+#[derive(Default)]
+struct GroupPlan {
+    imports: BTreeMap<StoreId, (laft_index::IndexEntry, laft_fetch::Mirrors)>,
+    upstream: Vec<(GroupKey, Request)>,
+    in_group: Vec<Request>,
+}
+
+struct ViewPlan<'a> {
+    refs: &'a [PkgRef],
+    label: &'a str,
+    producers: Vec<&'a laft_build::Recipe>,
+    consumer: Option<&'a laft_build::Recipe>,
+    key: &'a GroupKey,
+    context: &'a str,
+    discover: bool,
+}
+
+impl ViewPlan<'_> {
+    fn has_ordering_request(&self, name: &Name, variant: Variant) -> bool {
+        self.consumer.is_some_and(|recipe| {
+            recipe
+                .build_deps
+                .iter()
+                .chain(&recipe.link_deps)
+                .chain(&recipe.check_deps)
+                .any(|r| r.name() == name && r.variant() == variant)
+        })
+    }
+
+    fn no_predecessor(&self, name: &Name) -> Failure {
+        Failure::general(format!(
+            "{} needs {name} from its own build group, but no predecessor supplies it",
+            self.label
+        ))
+    }
+}
+
+struct Offer<'a> {
+    buildable: Buildable,
+    // With no route, the child already waits for this exact producer.
+    source: Option<Source<'a>>,
 }
 
 /// The state of one run.
@@ -426,141 +469,10 @@ impl<'a> Run<'a> {
         })
     }
 
-    /// Where `reference` comes from, with the request for it when another
-    /// snapshot builds it. A reference a repository publishes is not
-    /// marked here: it is recorded only once it is actually seeded, so
-    /// that the group that needs it seeds it.
-    fn depends_on(&mut self, reference: &PkgRef, view: &str) -> Result<Where, Failure> {
-        if self.candidate(reference, view).is_some() {
-            return Ok(Where::Published);
-        }
-        match self.sources.get(reference.name(), reference.variant()) {
-            None => match self.sources.missing_owned(reference.name(), reference) {
-                Some(error) => Err(error),
-                None => Ok(Where::Nothing),
-            },
-            Some(source) => {
-                let dependency = self.dependency(reference, source, view)?;
-                Ok(Where::Group {
-                    dependency,
-                    roots: self.roots(source),
-                })
-            }
-        }
-    }
-
-    /// The request for the package `source` builds, with the values the
-    /// option context of `view` gives it.
-    fn dependency(
-        &self,
-        reference: &PkgRef,
-        source: Source<'_>,
-        view: &str,
-    ) -> Result<Request, Failure> {
-        let mut values = source.defaults().clone();
-        let mut fixed = BTreeSet::new();
-        if self.options.dep_options == laft_config::DepOptions::Context
-            && let Some(context) = view_values(self.values, view)
-        {
-            if let Some(set) = context.fixed.get(source.origin()) {
-                for (option, setting) in set {
-                    values.insert(option.clone(), setting.value.clone());
-                    fixed.insert(option.clone());
-                }
-            }
-            if let Some(preferred) = context.preferred.get(source.origin()) {
-                for (option, value) in preferred {
-                    values
-                        .entry(option.clone())
-                        .or_insert_with(|| value.clone());
-                }
-            }
-        }
-        for constraint in reference.options().as_slice() {
-            constrain(constraint, &mut values, &fixed, reference)?;
-        }
-        Ok(Request {
-            name: reference.name().clone(),
-            variant: reference.variant(),
-            values,
-            view: view.to_owned(),
-            reasons: vec![format!("{reference}, which no repository publishes")],
-        })
-    }
-
     fn admits_index(&self, entry: &laft_index::IndexEntry, index: &RepoIndex) -> bool {
         let admission = &self.sources.admission;
         admission.admits(&entry.meta.name, entry.id)
             && (!admission.owned.contains(&entry.meta.name) || index.implicit_local)
-    }
-
-    /// The best published package of `reference`: the newest entry whose
-    /// options hold every constraint of the reference and, with
-    /// `dep_options = context`, every fixed value of `view`.
-    fn candidate(
-        &self,
-        reference: &PkgRef,
-        view: &str,
-    ) -> Option<(&laft_index::IndexEntry, &RepoIndex)> {
-        self.candidate_matching(reference, view, |_| true)
-    }
-
-    fn candidate_matching(
-        &self,
-        reference: &PkgRef,
-        view: &str,
-        accepts: impl Fn(&laft_pkg::Meta) -> bool,
-    ) -> Option<(&laft_index::IndexEntry, &RepoIndex)> {
-        fn rank<'a>(
-            e: &'a laft_index::IndexEntry,
-            index: &'a RepoIndex,
-        ) -> (&'a laft_core::Version, u32, i64) {
-            (&e.meta.version, e.meta.rev, index.repo.priority)
-        }
-        let mut best: Option<(&laft_index::IndexEntry, &RepoIndex)> = None;
-        for index in self.indexes {
-            for entry in &index.accepted.index.packages {
-                if entry.meta.name != *reference.name()
-                    || entry.meta.variant != reference.variant()
-                    || !self.admits_index(entry, index)
-                    || !accepts(&entry.meta)
-                {
-                    continue;
-                }
-                if let Some(prefix) = reference.prefix()
-                    && !prefix.matches(&entry.meta.version)
-                {
-                    continue;
-                }
-                if !entry.meta.options.iter().all(|(option, value)| {
-                    reference
-                        .options()
-                        .as_slice()
-                        .iter()
-                        .all(|c| c.name() != option.as_str() || c.matches(value))
-                }) {
-                    continue;
-                }
-                if self.options.dep_options == laft_config::DepOptions::Context
-                    && let Some(context) = view_values(self.values, view)
-                    && [reference.name(), &entry.meta.origin]
-                        .into_iter()
-                        .filter_map(|name| context.fixed.get(name))
-                        .flatten()
-                        .any(|(option, setting)| {
-                            entry.meta.options.get(option) != Some(&setting.value)
-                        })
-                {
-                    continue;
-                }
-                if best.is_none_or(|(current, current_index)| {
-                    rank(entry, index) > rank(current, current_index)
-                }) {
-                    best = Some((entry, index));
-                }
-            }
-        }
-        best
     }
 
     fn group_admission(&self, requests: &[Routed]) -> view::StoreAdmission {
@@ -616,61 +528,16 @@ impl<'a> Run<'a> {
         builder.options.values = self.group_context(requests);
         let options = builder.view_options().map_err(build_failure)?;
         let entries = builder.usable_entries().map_err(build_failure)?;
-        let (graph, _, mut unsatisfied) = builder
+        let (graph, _, _) = builder
             .plan_open(recipes, &root.db(), &BTreeSet::new(), &BTreeSet::new())
             .map_err(build_failure)?;
-        unsatisfied.extend(Self::view_requests(
-            &builder.admission,
-            &entries,
-            &graph,
-            &options,
-        ));
-        let mut seen = BTreeSet::new();
-        unsatisfied.retain(|reference| seen.insert(reference.to_string()));
         Ok(Scan {
-            missing: unsatisfied,
             entries,
             options,
+            graph,
+            seeds: builder.seeds().map_err(build_failure)?,
+            admission: builder.admission,
         })
-    }
-
-    /// Build view requests that neither a usable resident nor an authorized
-    /// producer that the build waits for can satisfy.
-    fn view_requests(
-        admission: &view::StoreAdmission,
-        entries: &[view::StoreEntry],
-        graph: &BuildGraph,
-        options: &view::ViewOptions,
-    ) -> Vec<PkgRef> {
-        let resident = |reference: &PkgRef| {
-            entries
-                .iter()
-                .any(|entry| holds_ref(&entry.meta, reference, &admission.owned, options))
-        };
-        let mut out = Vec::new();
-        let names: BTreeSet<Name> = entries.iter().map(|e| e.meta.name.clone()).collect();
-        for item in graph.items() {
-            let Some(recipe) = graph.recipe(item) else {
-                continue;
-            };
-            let producers: Vec<_> = graph
-                .deps(item)
-                .into_iter()
-                .flat_map(|deps| deps.all())
-                .filter(|dep| *dep != item)
-                .filter_map(|dep| graph.recipe(dep))
-                .collect();
-            for reference in view::requests(recipe, recipe.options.check, &names) {
-                let produced = producers.iter().any(|recipe| {
-                    admission.supplies(&reference, recipe)
-                        && options.accepts(reference.name(), &recipe.option_values)
-                });
-                if !resident(&reference) && !produced {
-                    out.push(reference);
-                }
-            }
-        }
-        out
     }
 
     /// Fetches the snapshot of `source` and unpacks it into the recipe
@@ -687,131 +554,356 @@ impl<'a> Run<'a> {
         Ok(())
     }
 
-    /// Builds the requests of one set of recipe roots and option values. It
-    /// seeds the published dependencies of its graph, the
-    /// packages its build view asks for and the runtime dependencies of
-    /// everything it seeds, then builds, then publishes and seeds the
-    /// results.
+    /// Resolve each build view against real metadata before choosing which
+    /// groups to run. Offers can make a plan, but never a usable store entry.
+    fn group_plan(
+        &mut self,
+        key: &GroupKey,
+        requests: &[Routed],
+        root: &BuildRoot,
+        discover: bool,
+    ) -> Result<GroupPlan, Failure> {
+        let scan = self.scan(&key.0, requests, root)?;
+        let names: BTreeSet<_> = scan.entries.iter().map(|e| e.meta.name.clone()).collect();
+        let mut plan = GroupPlan::default();
+        let mut in_views = std::collections::HashSet::new();
+        let context = requests
+            .iter()
+            .map(|r| r.request.view.as_str())
+            .min()
+            .unwrap_or("system");
+        for item in scan.graph.items() {
+            let recipe = scan.graph.recipe(item).expect("a graph item has a recipe");
+            let refs = view::requests(recipe, recipe.options.check, &names);
+            in_views.extend(refs.iter().cloned());
+            let producers = scan
+                .graph
+                .deps(item)
+                .into_iter()
+                .flat_map(|deps| deps.all())
+                .filter(|dep| *dep != item)
+                .filter_map(|dep| scan.graph.recipe(dep))
+                .collect();
+            let label = format!("build view of {item}");
+            self.plan_view(
+                &scan,
+                ViewPlan {
+                    refs: &refs,
+                    label: &label,
+                    producers,
+                    consumer: Some(recipe),
+                    key,
+                    context,
+                    discover,
+                },
+                &mut plan,
+            )?;
+        }
+        // Graph-only references, such as output metadata dependencies,
+        // are not roots of the recipe's build view.
+        for reference in scan.graph.unsatisfied() {
+            if !in_views.contains(reference) {
+                self.plan_view(
+                    &scan,
+                    ViewPlan {
+                        refs: std::slice::from_ref(reference),
+                        label: "build graph",
+                        producers: Vec::new(),
+                        consumer: None,
+                        key,
+                        context,
+                        discover,
+                    },
+                    &mut plan,
+                )?;
+            }
+        }
+        Ok(plan)
+    }
+
+    fn plan_view(
+        &mut self,
+        scan: &Scan,
+        input: ViewPlan<'_>,
+        plan: &mut GroupPlan,
+    ) -> Result<(), Failure> {
+        let mut offers = BTreeMap::<(Name, Variant), Offer>::new();
+        let mut imports = BTreeMap::<StoreId, (laft_index::IndexEntry, laft_fetch::Mirrors)>::new();
+        let mut looked_up = Vec::new();
+        'select: for _ in 0..LIMIT {
+            let mut seed_ids = scan.seeds.clone();
+            seed_ids.extend(imports.keys().copied());
+            let mut entries = scan.entries.clone();
+            entries.extend(imports.values().map(|(entry, _)| view::StoreEntry {
+                dir: String::new(),
+                id: entry.id,
+                meta: entry.meta.clone(),
+            }));
+            let entries = view::usable(entries, &seed_ids);
+            match view::select(
+                &entries,
+                input.refs,
+                input.label,
+                None,
+                &scan.options,
+                offers
+                    .values()
+                    .map(|offer| offer.buildable.clone())
+                    .collect(),
+            ) {
+                Ok(selected) => {
+                    // Resolver constraints can refine the values used to
+                    // evaluate an offer. Do not order by its old metadata.
+                    for build in &selected.builds {
+                        let name = &build.buildable.name;
+                        let key = (name.clone(), build.buildable.variant);
+                        let offer = offers.get_mut(&key).expect("selected builds were offered");
+                        if build.values == offer.buildable.defaults {
+                            continue;
+                        }
+                        if let Some(source) = offer.source {
+                            let evaluated = self
+                                .evaluate_offer(source, name, key.1, &build.values, &scan.options)?
+                                .filter(|b| b.defaults == build.values)
+                                .ok_or_else(|| {
+                                    Failure::general(format!(
+                                        "{name} does not build with the options {} needs",
+                                        input.label
+                                    ))
+                                })?;
+                            offer.buildable = evaluated;
+                            continue 'select;
+                        }
+                        if !input
+                            .refs
+                            .iter()
+                            .filter(|r| r.name() == name)
+                            .all(|r| Need::View(r.clone()).build_matches(&offer.buildable))
+                            || !build.reasons.iter().all(|reason| match reason {
+                                Reason::Dependency { dep, .. } => {
+                                    Need::Dep(dep.clone()).build_matches(&offer.buildable)
+                                }
+                                _ => true,
+                            })
+                        {
+                            return Err(Failure::general(format!(
+                                "{} needs different option values for its predecessor's output {name}",
+                                input.label
+                            )));
+                        }
+                    }
+                    for id in selected.packages {
+                        if let Some(import) = imports.remove(&id) {
+                            plan.imports.insert(id, import);
+                        }
+                    }
+                    for build in selected.builds {
+                        let name = &build.buildable.name;
+                        let variant = build.buildable.variant;
+                        let offer = &offers[&(name.clone(), variant)];
+                        if let Some(source) = offer.source {
+                            let dependency = Request::of(&build, input.context);
+                            let before = (self.roots(source), dependency.values.clone());
+                            if &before != input.key {
+                                plan.upstream.push((before, dependency));
+                            } else if scan
+                                .graph
+                                .recipe(&laft_build::Item::new(source.origin().clone(), variant))
+                                .is_none()
+                                && input.has_ordering_request(name, variant)
+                            {
+                                plan.in_group.push(dependency);
+                            } else {
+                                return Err(input.no_predecessor(name));
+                            }
+                        }
+                    }
+                    return Ok(());
+                }
+                Err(error) => {
+                    let Some(need) = Need::from_error(&error) else {
+                        return Err(view_failure(input.label, error));
+                    };
+                    if !looked_up.contains(&need) {
+                        looked_up.push(need.clone());
+                        let old = imports.len();
+                        for (entry, index) in self.index_offers(&need, &scan.options) {
+                            if !scan.entries.iter().any(|resident| resident.id == entry.id) {
+                                imports
+                                    .entry(entry.id)
+                                    .or_insert_with(|| (entry.clone(), index.mirrors.clone()));
+                            }
+                        }
+                        if imports.len() != old {
+                            continue;
+                        }
+                    }
+                    let old = offers.len();
+                    self.build_offers(&need, scan, &input, &mut offers)?;
+                    if offers.len() == old {
+                        if let Need::View(reference) = need {
+                            return Err(self.sources.missing_owned(reference.name(), &reference).filter(|_| {
+                                self.sources.get(reference.name(), reference.variant()).is_none()
+                            }).unwrap_or_else(|| Failure::general(format!(
+                                "{reference} is neither published nor built by any recipe snapshot"
+                            ))));
+                        }
+                        return Err(view_failure(input.label, error));
+                    }
+                }
+            }
+        }
+        Err(Failure::general(format!("{} does not settle", input.label)))
+    }
+
+    /// Seed only packages selected for a build view, and check the plan
+    /// again using what is actually present before starting the child.
     fn group(
         &mut self,
-        roots: &Roots,
+        key: &GroupKey,
         requests: &[Routed],
         root: &BuildRoot,
     ) -> Result<(), Failure> {
-        // Several views may need the same build. The published
-        // dependencies are chosen with the context of the first view of
-        // the group that accepts a candidate.
-        let mut views: Vec<&str> = Vec::new();
-        for request in requests {
-            if !views.contains(&request.request.view.as_str()) {
-                views.push(request.request.view.as_str());
-            }
-        }
         for _ in 0..LIMIT {
-            let Scan {
-                missing,
-                entries,
-                options,
-            } = self.scan(roots, requests, root)?;
-            if missing.is_empty() {
-                return self.build(roots, requests, root);
+            let plan = self.group_plan(key, requests, root, false)?;
+            if plan.imports.is_empty() {
+                return self.build(&key.0, requests, root);
             }
-            // Without admission, preserve the historical seed check against all
-            // residents, even seeds that would not be selected in a build view.
-            let entries = if self.sources.restricts_store() {
-                entries
-            } else {
-                view::store_entries(&root.store()).map_err(build_failure)?
-            };
-            let mut pending: Vec<Need> = missing.into_iter().map(Need::View).collect();
-            let mut seen: BTreeSet<String> = BTreeSet::new();
             let mut fresh = false;
-            while let Some(need) = pending.pop() {
-                if !seen.insert(need.key()) {
-                    continue;
-                }
-                if held(&entries, &need, &self.sources.admission.owned, &options) {
-                    continue;
-                }
-                let Some((entry, mirrors)) = self.need_entry(&need, &views, &options)? else {
-                    return Err(Failure::new(
-                        exit::FAILURE,
-                        format!("{need} is neither published nor built by any recipe snapshot"),
-                    ));
-                };
-                if self.seeded.insert(entry.id) {
+            for (id, (entry, mirrors)) in plan.imports {
+                if self.seeded.insert(id) {
                     self.seed(root, &entry, &mirrors)?;
                     fresh = true;
                 }
-                pending.extend(entry.meta.depends.iter().cloned().map(Need::Dep));
             }
             if !fresh {
                 break;
             }
         }
-        Err(Failure::new(
-            exit::FAILURE,
-            "the dependencies of the builds do not settle, which is an internal error",
+        Err(Failure::general(
+            "the dependencies of the builds do not settle",
         ))
     }
 
-    /// The published entry that satisfies `need`, with its mirrors: for
-    /// a view request, the package a view of the group accepts; for a
-    /// runtime dependency, the package that provides it.
-    fn need_entry(
+    fn index_offers(
         &self,
         need: &Need,
-        views: &[&str],
         options: &view::ViewOptions,
-    ) -> Result<Option<(laft_index::IndexEntry, laft_fetch::Mirrors)>, Failure> {
-        let found = match need {
-            Need::View(reference) => views.iter().find_map(|view| {
-                self.candidate_matching(reference, view, |meta| {
-                    !self.sources.admission.owned.contains(reference.name())
-                        || options.matches(reference, meta)
-                })
-                .map(|(entry, index)| (entry.clone(), index.mirrors.clone()))
-            }),
-            Need::Dep(dep) => self
-                .provider(dep)
-                .map(|(entry, index)| (entry.clone(), index.mirrors.clone())),
-        };
-        Ok(found)
+    ) -> Vec<(&laft_index::IndexEntry, &RepoIndex)> {
+        let mut out: Vec<_> = self
+            .indexes
+            .iter()
+            .flat_map(|index| {
+                index
+                    .accepted
+                    .index
+                    .packages
+                    .iter()
+                    .filter(move |entry| {
+                        self.admits_index(entry, index) && need.matches(&entry.meta, options)
+                    })
+                    .map(move |entry| (entry, index))
+            })
+            .collect();
+        out.sort_by_key(|(_, index)| std::cmp::Reverse(index.repo.priority));
+        let mut identities = BTreeSet::new();
+        out.retain(|(entry, _)| {
+            let m = &entry.meta;
+            identities.insert((&m.name, &m.version, m.rev, m.variant, &m.options))
+        });
+        out
     }
 
-    /// The newest published package that satisfies the dependency `dep`:
-    /// the package of its name, or the provider of the shared object,
-    /// pkg-config module or virtual capability it asks for. A dynamic
-    /// package wins over a static one, because the build views link
-    /// dynamically. Version constraints are left to the view resolution,
-    /// which refuses a build whose providers are too old instead of
-    /// seeding older packages silently.
-    fn provider(&self, dep: &Dep) -> Option<(&laft_index::IndexEntry, &RepoIndex)> {
-        fn rank<'a>(
-            entry: &'a laft_index::IndexEntry,
-            index: &'a RepoIndex,
-        ) -> (&'a laft_core::Version, u32, i64, u8) {
-            (
-                &entry.meta.version,
-                entry.meta.rev,
-                index.repo.priority,
-                u8::from(entry.meta.variant == laft_core::Variant::Dynamic),
-            )
-        }
-        let mut best: Option<(&laft_index::IndexEntry, &RepoIndex)> = None;
-        for index in self.indexes {
-            for entry in &index.accepted.index.packages {
-                if !self.admits_index(entry, index) || !satisfies(&entry.meta, dep) {
-                    continue;
-                }
-                if best.is_none_or(|(current, current_index)| {
-                    rank(entry, index) > rank(current, current_index)
-                }) {
-                    best = Some((entry, index));
+    fn build_offers(
+        &mut self,
+        need: &Need,
+        scan: &Scan,
+        input: &ViewPlan<'_>,
+        offers: &mut BTreeMap<(Name, Variant), Offer<'a>>,
+    ) -> Result<(), Failure> {
+        let Some(name) = need.name() else {
+            return Ok(());
+        };
+        for variant in [Variant::Dynamic, Variant::Static] {
+            let key = (name.clone(), variant);
+            if offers.contains_key(&key) || !need.variant_matches(variant) {
+                continue;
+            }
+            let mut local = None;
+            for recipe in input
+                .producers
+                .iter()
+                .filter(|_| input.has_ordering_request(name, variant))
+            {
+                if recipe.variant == variant
+                    && (!scan.admission.owned.contains(name)
+                        || scan
+                            .admission
+                            .authorizes(name, &laft_build::Item::of(recipe)))
+                    && overlays::output_names(recipe)?.contains(name)
+                    && scan.options.accepts(name, &recipe.option_values)
+                {
+                    let b = buildable(name, recipe);
+                    if need.build_matches(&b) {
+                        local = Some(b);
+                        break;
+                    }
                 }
             }
+            if let Some(buildable) = local {
+                offers.insert(
+                    key,
+                    Offer {
+                        buildable,
+                        source: None,
+                    },
+                );
+                continue;
+            }
+            if !input.discover {
+                continue;
+            }
+            let Some(source) = self.sources.get(name, variant) else {
+                continue;
+            };
+            if let Source::Snapshot(snapshot) = source {
+                self.unpack(snapshot)?;
+            }
+            let values = offer_values(source, name, variant, need, &scan.options)?;
+            if let Some(buildable) =
+                self.evaluate_offer(source, name, variant, &values, &scan.options)?
+                && need.build_matches(&buildable)
+            {
+                offers.insert(
+                    key,
+                    Offer {
+                        buildable,
+                        source: Some(source),
+                    },
+                );
+            }
         }
-        best
+        Ok(())
+    }
+
+    fn evaluate_offer(
+        &self,
+        source: Source<'_>,
+        name: &Name,
+        variant: Variant,
+        values: &BTreeMap<String, OptionValue>,
+        options: &view::ViewOptions,
+    ) -> Result<Option<Buildable>, Failure> {
+        let repos = Repos::open_as(&self.roots(source)).map_err(usage)?;
+        let evaluation = repos
+            .evaluate_with(source.origin(), values)
+            .map_err(usage)?;
+        let Some(recipe) = evaluation.recipes.iter().find(|r| r.variant == variant) else {
+            return Ok(None);
+        };
+        Ok((overlays::output_names(recipe)?.contains(name)
+            && options.accepts(name, &recipe.option_values))
+        .then(|| buildable(name, recipe)))
     }
 
     /// Downloads the package of `entry` from `mirrors` and seeds it into
@@ -1452,82 +1544,168 @@ fn constrain(
     }
 }
 
-/// One package the store must hold before a group builds: a request of
-/// the build view, or a runtime dependency of an entry the run seeds.
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Need {
-    /// A request of the build view.
     View(PkgRef),
-    /// A runtime dependency of a seeded entry.
     Dep(Dep),
+    Bounds(Name, Vec<Dep>),
 }
 
 impl Need {
-    /// The written form, which deduplicates the worklist.
-    fn key(&self) -> String {
+    fn from_error(error: &laft_resolve::Error) -> Option<Self> {
+        match error.kind.as_ref() {
+            ErrorKind::NoCandidate { target, .. } => Some(Self::View(target.clone())),
+            ErrorKind::Unsatisfied { dep, .. } | ErrorKind::WrongProvider { dep, .. } => {
+                Some(Self::Dep(dep.clone()))
+            }
+            ErrorKind::Unsatisfiable {
+                name, constraints, ..
+            } => Some(Self::Bounds(
+                name.clone(),
+                constraints.iter().map(|c| c.dep.clone()).collect(),
+            )),
+            _ => None,
+        }
+    }
+
+    fn name(&self) -> Option<&Name> {
         match self {
-            Self::View(reference) => reference.to_string(),
-            Self::Dep(dep) => dep.to_string(),
+            Self::View(reference) => Some(reference.name()),
+            Self::Dep(Dep::Pkg(name, ..)) | Self::Bounds(name, _) => Some(name),
+            Self::Dep(_) => None,
+        }
+    }
+
+    fn variant_matches(&self, variant: Variant) -> bool {
+        !matches!(self, Self::View(reference) if reference.variant() != variant)
+    }
+
+    fn constraints(&self) -> impl Iterator<Item = &OptionConstraint> {
+        let deps = match self {
+            Self::View(_) => &[][..],
+            Self::Dep(dep) => std::slice::from_ref(dep),
+            Self::Bounds(_, deps) => deps,
+        };
+        let reference = match self {
+            Self::View(r) => r.options().as_slice(),
+            _ => &[],
+        };
+        reference.iter().chain(
+            deps.iter()
+                .filter_map(|dep| match dep {
+                    Dep::Pkg(_, _, opts) => Some(opts.as_slice()),
+                    _ => None,
+                })
+                .flatten(),
+        )
+    }
+
+    fn matches(&self, meta: &laft_pkg::Meta, options: &view::ViewOptions) -> bool {
+        options.accepts(&meta.name, &meta.options)
+            && match self {
+                Self::View(reference) => {
+                    options.matches(reference, meta) && options.accepts(&meta.origin, &meta.options)
+                }
+                Self::Dep(dep) => satisfies(meta, dep),
+                Self::Bounds(name, deps) => {
+                    *name == meta.name && deps.iter().all(|dep| satisfies(meta, dep))
+                }
+            }
+    }
+
+    fn build_matches(&self, b: &Buildable) -> bool {
+        match self {
+            Self::View(reference) => {
+                reference.prefix().is_none_or(|p| p.matches(&b.version))
+                    && reference
+                        .options()
+                        .as_slice()
+                        .iter()
+                        .all(|c| b.defaults.get(c.name()).is_some_and(|v| c.matches(v)))
+            }
+            Self::Dep(Dep::Pkg(_, req, opts)) => {
+                req.matches(&b.version, b.rev) && opts.hold(&b.defaults)
+            }
+            Self::Bounds(_, deps) => deps.iter().all(|dep| match dep {
+                Dep::Pkg(_, req, opts) => req.matches(&b.version, b.rev) && opts.hold(&b.defaults),
+                _ => false,
+            }),
+            Self::Dep(_) => false,
         }
     }
 }
 
-impl std::fmt::Display for Need {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::View(reference) => write!(f, "{reference}"),
-            Self::Dep(dep) => write!(f, "{dep}"),
+fn offer_values(
+    source: Source<'_>,
+    name: &Name,
+    variant: Variant,
+    need: &Need,
+    options: &view::ViewOptions,
+) -> Result<BTreeMap<String, OptionValue>, Failure> {
+    let mut values = source.defaults().clone();
+    let mut fixed = BTreeSet::new();
+    for label in [source.origin(), name] {
+        if let Some(request) = options.values.get(label) {
+            for (option, value) in &request.preferred {
+                if values.contains_key(option) && !fixed.contains(option) {
+                    values.insert(option.clone(), value.clone());
+                }
+            }
+            for (option, setting) in &request.fixed {
+                if label == source.origin() || values.contains_key(option) {
+                    let reference = PkgRef::new(name.clone(), None, variant);
+                    if fixed.contains(option) && values.get(option) != Some(&setting.value) {
+                        return Err(Failure::general(format!(
+                            "{reference} has conflicting fixed values for {option}"
+                        )));
+                    }
+                    values.insert(option.clone(), setting.value.clone());
+                    fixed.insert(option.clone());
+                }
+            }
         }
+    }
+    let reference = PkgRef::new(name.clone(), None, variant);
+    for constraint in need.constraints() {
+        if values.contains_key(constraint.name()) {
+            constrain(constraint, &mut values, &fixed, &reference)?;
+        }
+    }
+    Ok(values)
+}
+
+fn buildable(name: &Name, recipe: &laft_build::Recipe) -> Buildable {
+    Buildable {
+        name: name.clone(),
+        version: recipe.version.clone(),
+        rev: recipe.rev,
+        variant: recipe.variant,
+        defaults: recipe.option_values.clone(),
+        replaces: Vec::new(),
     }
 }
 
-/// Whether the metadata `meta` satisfies the dependency `dep`, by its
-/// name and option values, or by one of its provides.
+fn view_failure(label: &str, error: laft_resolve::Error) -> Failure {
+    Failure::general(format!("{label} cannot be resolved: {error}"))
+}
+
 fn satisfies(meta: &laft_pkg::Meta, dep: &Dep) -> bool {
     match dep {
-        Dep::Pkg(name, _, options) => &meta.name == name && options.hold(&meta.options),
-        Dep::So(soname) => meta
-            .provides
-            .iter()
-            .any(|p| matches!(p, Provide::So(got) if got == soname)),
-        Dep::Pc(name, _) => meta
-            .provides
-            .iter()
-            .any(|p| matches!(p, Provide::Pc(got, _) if got == name)),
-        Dep::Virtual(name) => meta
-            .provides
-            .iter()
-            .any(|p| matches!(p, Provide::Virtual(got) if got == name)),
-    }
-}
-
-/// Whether the usable packages `entries` hold what `need` asks for.
-fn held(
-    entries: &[view::StoreEntry],
-    need: &Need,
-    owned: &BTreeSet<Name>,
-    options: &view::ViewOptions,
-) -> bool {
-    match need {
-        Need::View(reference) => entries
-            .iter()
-            .any(|entry| holds_ref(&entry.meta, reference, owned, options)),
-        Need::Dep(dep) => entries.iter().any(|entry| satisfies(&entry.meta, dep)),
-    }
-}
-
-fn holds_ref(
-    meta: &laft_pkg::Meta,
-    reference: &PkgRef,
-    owned: &BTreeSet<Name>,
-    options: &view::ViewOptions,
-) -> bool {
-    if owned.contains(reference.name()) {
-        options.matches(reference, meta)
-    } else {
-        meta.name == *reference.name()
-            && meta.variant == reference.variant()
-            && reference.options().hold(&meta.options)
+        Dep::Pkg(name, req, opts) => {
+            *name == meta.name && req.matches(&meta.version, meta.rev) && opts.hold(&meta.options)
+        }
+        _ => meta.provides.iter().any(|p| match (dep, p) {
+            (Dep::So(a), Provide::So(b)) => a == b,
+            (Dep::Virtual(a), Provide::Virtual(b)) => a == b,
+            (Dep::Pc(a, req), Provide::Pc(b, version)) => {
+                a == b
+                    && (req.is_empty()
+                        || version
+                            .as_ref()
+                            .is_some_and(|v| req.iter().all(|c| c.matches(v, None))))
+            }
+            _ => false,
+        }),
     }
 }
 

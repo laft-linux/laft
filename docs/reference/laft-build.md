@@ -42,6 +42,8 @@ A caller using the builder library may restrict which resident packages are elig
 
 Within one child build, an owned output can come from the recipe that the runner authorizes for that name and variant. A dependent can use the output only after that producer finishes successfully and the exact store ID is available. The runner checks the build group's fixed option values when matching an owned request to a resident or a producer. A clean build record does not substitute for a missing admitted output. Without an already admitted output, a needed producer rebuilds on each invocation, even if its previous record and artifacts remain intact. If recorded results require a retry, the runner rebuilds the merged group together rather than admitting results from the partial report.
 
+Before ordering local build groups, the runner resolves the runtime dependencies of build-view packages. It follows dependencies of packages already in the store as well as packages it must seed. It imports selected package IDs and can order a separate producer group for a missing named runtime dependency. A planned output is not a store candidate. The runner checks its build views against the actual store again before starting each child. A runtime dependency that needs an output of the same group cannot add a new ordering edge inside the child.
+
 ## Options of builds
 
 `build`, `shell`, `bootstrap` and `stage` share these:

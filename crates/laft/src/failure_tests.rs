@@ -25,6 +25,7 @@ fn alternatives_errors_are_conflicts_and_other_resolution_errors_are_not() {
         view: "system".into(),
         kind: Box::new(laft_resolve::ErrorKind::NoCandidate {
             request: "htpo".into(),
+            target: "htpo".parse().expect("valid"),
             origin: "/etc/laft/system.stav:3:14".into(),
             available: vec![],
             replaced_by: vec![],

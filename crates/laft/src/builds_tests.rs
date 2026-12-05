@@ -395,7 +395,7 @@ fn a_published_dependency_is_not_marked_before_it_is_seeded() {
         ),
     )];
     let snapshots = SnapshotMap::new();
-    let mut run = Run {
+    let run = Run {
         env: &env,
         sources: Sources::snapshots(&snapshots),
         indexes: &indexes,
@@ -406,10 +406,11 @@ fn a_published_dependency_is_not_marked_before_it_is_seeded() {
         seeded: BTreeSet::new(),
     };
     let reference = PkgRef::new("mesa".parse().expect("a name"), None, Variant::default());
-    match run.depends_on(&reference, "system").expect("decided") {
-        Where::Published => {}
-        other => panic!("expected a published reference, got {other:?}"),
-    }
+    assert_eq!(
+        run.index_offers(&Need::View(reference), &view::ViewOptions::default())
+            .len(),
+        1
+    );
     assert!(
         run.seeded.is_empty(),
         "the reference is marked only when it is actually seeded"
@@ -441,7 +442,9 @@ fn the_seed_of_an_equal_offer_follows_the_repository_priority() {
     };
     let reference = PkgRef::new("mesa".parse().expect("a name"), None, Variant::default());
     let (_, index) = run
-        .candidate(&reference, "system")
+        .index_offers(&Need::View(reference), &view::ViewOptions::default())
+        .into_iter()
+        .next()
         .expect("an offer exists");
     assert_eq!(index.repo.priority, 9, "the higher priority wins");
 }
@@ -494,11 +497,27 @@ fn a_view_that_refuses_a_candidate_does_not_shadow_another_view() {
     };
     let reference = PkgRef::new("mesa".parse().expect("a name"), None, Variant::default());
     let (cli_entry, _) = run
-        .candidate(&reference, "cli")
+        .index_offers(
+            &Need::View(reference.clone()),
+            &view::ViewOptions {
+                values: Run::context_values(&values, &BTreeSet::from(["cli"])),
+                ..Default::default()
+            },
+        )
+        .into_iter()
+        .next()
         .expect("the cli view finds its candidate");
     assert_eq!(cli_entry.meta.version.as_str(), "1.0", "llvm=false");
     let (desk_entry, _) = run
-        .candidate(&reference, "desk")
+        .index_offers(
+            &Need::View(reference.clone()),
+            &view::ViewOptions {
+                values: Run::context_values(&values, &BTreeSet::from(["desk"])),
+                ..Default::default()
+            },
+        )
+        .into_iter()
+        .next()
         .expect("the desk view finds its candidate");
     assert_eq!(desk_entry.meta.version.as_str(), "2.0", "llvm=true");
 }
@@ -2150,17 +2169,39 @@ fn the_build_view_options_follow_the_dep_options_setting() {
         seeded: BTreeSet::new(),
     };
     let source = &snapshots[&("gtk4".parse().expect("a name"), Variant::default())];
-    let request = run
-        .dependency(&reference, Source::Snapshot(source), "system")
-        .expect("the context builds a request");
+    let options = view::ViewOptions {
+        values: run.group_context(&[Routed {
+            request: Request {
+                name: reference.name().clone(),
+                variant: reference.variant(),
+                values: BTreeMap::new(),
+                view: "system".to_owned(),
+                reasons: Vec::new(),
+            },
+            origin: source.origin.clone(),
+            overlay_inputs: None,
+        }]),
+        ..Default::default()
+    };
+    let need = Need::View(reference.clone());
+    let requested = offer_values(
+        Source::Snapshot(source),
+        reference.name(),
+        reference.variant(),
+        &need,
+        &options,
+    )
+    .unwrap();
     assert_eq!(
-        request.values.get("x11"),
+        requested.get("x11"),
         Some(&laft_core::OptionValue::Bool(false)),
         "the view's fixed value replaces the snapshot default"
     );
     let (entry, _) = run
-        .candidate(&reference, "system")
-        .expect("the context finds a candidate");
+        .index_offers(&need, &options)
+        .into_iter()
+        .max_by_key(|(e, _)| (&e.meta.version, e.meta.rev))
+        .expect("a candidate matches");
     assert_eq!(
         entry.meta.version.as_str(),
         "1.0",
@@ -2179,17 +2220,39 @@ fn the_build_view_options_follow_the_dep_options_setting() {
         built: Built::default(),
         seeded: BTreeSet::new(),
     };
-    let request = run
-        .dependency(&reference, Source::Snapshot(source), "system")
-        .expect("the defaults build a request");
+    let options = view::ViewOptions {
+        values: run.group_context(&[Routed {
+            request: Request {
+                name: reference.name().clone(),
+                variant: reference.variant(),
+                values: BTreeMap::new(),
+                view: "system".to_owned(),
+                reasons: Vec::new(),
+            },
+            origin: source.origin.clone(),
+            overlay_inputs: None,
+        }]),
+        ..Default::default()
+    };
+    let need = Need::View(reference.clone());
+    let requested = offer_values(
+        Source::Snapshot(source),
+        reference.name(),
+        reference.variant(),
+        &need,
+        &options,
+    )
+    .unwrap();
     assert_eq!(
-        request.values.get("x11"),
+        requested.get("x11"),
         Some(&laft_core::OptionValue::Bool(true)),
         "the snapshot default, though the view drops X11"
     );
     let (entry, _) = run
-        .candidate(&reference, "system")
-        .expect("the defaults find a candidate");
+        .index_offers(&need, &options)
+        .into_iter()
+        .max_by_key(|(e, _)| (&e.meta.version, e.meta.rev))
+        .expect("a candidate matches");
     assert_eq!(
         entry.meta.version.as_str(),
         "2.0",
@@ -2234,7 +2297,7 @@ fn the_origins_fixed_options_reject_a_published_split_with_other_values() {
         },
     )]
     .into();
-    let mut run = Run {
+    let run = Run {
         env: &env,
         sources: Sources::snapshots(&snapshots),
         indexes: &indexes,
@@ -2244,12 +2307,25 @@ fn the_origins_fixed_options_reject_a_published_split_with_other_values() {
         built: Built::default(),
         seeded: BTreeSet::new(),
     };
-    let Where::Group { dependency, .. } =
-        run.depends_on(&reference, "system").expect("a build route")
-    else {
-        panic!("the published split disagrees with the origin's fixed option");
+    let options = view::ViewOptions {
+        values: Run::context_values(&values, &BTreeSet::from(["system"])),
+        ..Default::default()
     };
-    assert_eq!(dependency.values["llvm"], OptionValue::Bool(true));
+    let need = Need::View(reference.clone());
+    assert!(run.index_offers(&need, &options).is_empty());
+    let source = run
+        .sources
+        .get(reference.name(), reference.variant())
+        .unwrap();
+    let requested = offer_values(
+        source,
+        reference.name(),
+        reference.variant(),
+        &need,
+        &options,
+    )
+    .unwrap();
+    assert_eq!(requested["llvm"], OptionValue::Bool(true));
 }
 
 #[test]
@@ -2392,24 +2468,23 @@ fn runner_admission_routes_a_masked_resident_to_its_merged_producer() {
         seeded: BTreeSet::new(),
     };
     let source = run.sources.get(&request.name, request.variant).unwrap();
-    let roots = run.roots(source);
-    let routed = run.route(source, request).unwrap();
-    let scan = run.scan(&roots, &[routed], &root).unwrap();
-    let reference = scan
-        .missing
-        .iter()
-        .find(|r| r.name() == &name)
-        .expect("neither resident shell is eligible");
+    let key = (run.roots(source), request.values.clone());
+    let requests = [run.route(source, request).unwrap()];
+    let scan = run.scan(&key.0, &requests, &root).unwrap();
     assert!(scan.entries.iter().all(|e| e.meta.name != name));
     assert!(
-        run.provider(&Dep::Virtual("shell".parse().unwrap()))
-            .is_none()
+        run.index_offers(
+            &Need::Dep(Dep::Virtual("shell".parse().unwrap())),
+            &view::ViewOptions::default()
+        )
+        .is_empty()
     );
-    let Where::Group { dependency, roots } = run.depends_on(reference, "system").unwrap() else {
+    let GroupPlan { upstream, .. } = run.group_plan(&key, &requests, &root, true).unwrap();
+    let [((roots, _), dependency)] = upstream.as_slice() else {
         panic!("the masked published shell must not satisfy the reference");
     };
     assert_eq!(dependency.name, name);
-    assert_eq!(roots, vec![(overlay_name, overlay)]);
+    assert_eq!(roots, &vec![(overlay_name, overlay)]);
 
     // Following a served repository named local does not make it the
     // local index. Even an allowed ID must not turn it into a seed source.
@@ -2429,8 +2504,11 @@ fn runner_admission_routes_a_masked_resident_to_its_merged_producer() {
     run.indexes = &indexes;
     run.sources.admission.allowed.insert(base_id);
     assert!(
-        run.provider(&Dep::Virtual("shell".parse().unwrap()))
-            .is_none()
+        run.index_offers(
+            &Need::Dep(Dep::Virtual("shell".parse().unwrap())),
+            &view::ViewOptions::default()
+        )
+        .is_empty()
     );
 }
 
@@ -2634,5 +2712,253 @@ fn merged_split_dependency(same_group: bool, reject_split: bool) {
             .find(|e| e.name == split.meta.name)
             .unwrap();
         assert_eq!(got.id, split.id);
+    }
+}
+
+mod runtime_closure {
+    use super::*;
+
+    #[test]
+    fn a_resident_seed_orders_the_merged_producer_of_its_runtime_dependency() {
+        owned_split(true, false);
+    }
+
+    #[test]
+    fn an_indexed_seed_orders_the_merged_producer_of_its_runtime_dependency() {
+        owned_split(false, false);
+    }
+
+    #[test]
+    fn nested_named_runtime_dependencies_order_the_merged_producer() {
+        owned_split(true, true);
+    }
+
+    #[test]
+    fn a_snapshot_build_selects_the_published_runtime_version_and_revision_it_needs() {
+        let dir = laft_test::tempdir();
+        let Some(Round {
+            env,
+            snapshots,
+            mut indexes,
+            request,
+            www,
+            ..
+        }) = round_with_consumer(dir.path())
+        else {
+            return;
+        };
+        let packages = &mut indexes[0].accepted.index.packages;
+        let greet = greet_with_dependency(&www, "libinner-extra=1.0-r2");
+        packages.push(greet.clone());
+        let mut meta = meta_of("libinner-extra", "1.0");
+        meta.origin = "libinner".parse().unwrap();
+        meta.rev = 2;
+        let selected = publish_with_meta(
+            &www,
+            meta.clone(),
+            &[("usr/share/libinner/extra.txt", b"published", 0o444)],
+        );
+        meta.rev = 3;
+        let higher_rev = publish_with_meta(&www, meta.clone(), &[]);
+        meta.rev = 2;
+        meta.version = "2.0".parse().unwrap();
+        let higher_version = publish_with_meta(&www, meta, &[]);
+        packages.extend([selected.clone(), higher_rev, higher_version]);
+
+        run(
+            &env,
+            &[request],
+            Sources::snapshots(&snapshots),
+            &indexes,
+            &build_options(),
+            &BTreeMap::new(),
+            &Publication::default(),
+        )
+        .expect("the snapshot builds with the published runtime package at 1.0-r2");
+        let root = laft_build::BuildRoot::new(env.path("/laft/build"));
+        assert_consumer_view(&root, &[&greet, &selected]);
+    }
+
+    fn owned_split(resident: bool, nested: bool) {
+        let dir = laft_test::tempdir();
+        let Some(Round {
+            env,
+            snapshots,
+            mut indexes,
+            request,
+            www,
+            ..
+        }) = round_with_consumer(dir.path())
+        else {
+            return;
+        };
+        let root = ensure_build_root(&env).unwrap();
+        let packages = &mut indexes[0].accepted.index.packages;
+        let mut stale_meta = meta_of("libinner-extra", "1.0");
+        stale_meta.origin = "libinner".parse().unwrap();
+        stale_meta.summary = "The stale split".to_owned();
+        let stale = publish_with_meta(&www, stale_meta, &[]);
+        root.store()
+            .insert(&www.join(&stale.file), &stale.id, &root.tmp())
+            .unwrap();
+        packages.push(stale.clone());
+
+        let bridge = nested.then(|| {
+            let mut meta = meta_of("libbridge", "1.0");
+            meta.depends.push("libinner-extra".parse().unwrap());
+            let entry = publish_with_meta(&www, meta, &[]);
+            packages.push(entry.clone());
+            entry
+        });
+        let greet = greet_with_dependency(
+            &www,
+            if nested {
+                "libbridge"
+            } else {
+                "libinner-extra"
+            },
+        );
+        if resident {
+            laft_build::seed(&root, &www.join(&greet.file)).unwrap();
+            packages.push(publish_with_meta(&www, meta_of("greet", "2.0"), &[]));
+        } else {
+            packages.push(greet.clone());
+        }
+
+        let overlay = dir.path().join("overlay");
+        let recipes = overlay.join("recipes/libinner");
+        fs::create_dir_all(&recipes).unwrap();
+        fs::write(overlay.join("recipes.stav"), "recipe_repo custom {}\n").unwrap();
+        fs::write(
+            recipes.join("package.stav"),
+            br#"package libinner {
+  version = "1.0"
+  summary = "The merged producer"
+  license = [MIT]
+  empty = true
+  build custom {}
+  subpackage extra { files = ["usr/share/libinner/extra.txt"] }
+  env = { LD_LIBRARY_PATH = "/usr/lib" }
+  phases {
+    install = "mkdir -p \"$DESTDIR/usr/share/libinner\" && printf overlay > \"$DESTDIR/usr/share/libinner/extra.txt\""
+  }
+}
+"#,
+        )
+        .unwrap();
+        // The snapshot's core group sorts first without a dependency edge.
+        let overlay_name: Name = "custom".parse().unwrap();
+        let origin = stale.meta.origin.clone();
+        let merged = overlays::merge_all(
+            &[overlays::Overlay {
+                name: overlay_name.clone(),
+                path: overlay,
+                extends: Vec::new(),
+                names: BTreeSet::from([origin.clone()]),
+            }],
+            BTreeMap::from([(
+                origin,
+                overlays::Contributors {
+                    owner: None,
+                    overlays: vec![overlay_name],
+                },
+            )]),
+            &BTreeMap::new(),
+            &|_| BTreeMap::new(),
+        )
+        .unwrap();
+        let policy = Publication {
+            repo_names: BTreeSet::from([indexes[0].name.clone()]),
+            masked_overlays: BTreeSet::new(),
+        };
+        run(
+            &env,
+            &[request],
+            Sources::new(&snapshots, &merged, &indexes).unwrap(),
+            &indexes,
+            &build_options(),
+            &BTreeMap::new(),
+            &policy,
+        )
+        .expect("the merged producer is built and admitted before the snapshot consumer");
+        let index = Local::of(env.root.path()).index().unwrap().unwrap();
+        let split = index
+            .packages
+            .iter()
+            .find(|entry| entry.meta.name == stale.meta.name)
+            .expect("the merged split is published");
+        assert_eq!(split.meta.origin, stale.meta.origin);
+        assert_ne!(split.id, stale.id);
+        let mut expected = vec![&greet, split];
+        expected.extend(bridge.as_ref());
+        assert_consumer_view(&root, &expected);
+    }
+
+    fn round_with_consumer(dir: &Path) -> Option<Round> {
+        let mut round = round_of(dir)?;
+        let consumer = br#"package hello {
+  version = "1.0"
+  summary = "The split consumer"
+  license = [MIT]
+  build_deps = [greet]
+  empty = true
+  build custom {}
+  env = { LD_LIBRARY_PATH = "/usr/lib" }
+  phases {
+    install = "test -f /usr/share/libinner/extra.txt"
+  }
+}
+"#;
+        let bytes = archive_of(
+            dir,
+            &[
+                ("recipes.stav", b"recipe_repo core {}\n"),
+                ("recipes/hello/package.stav", consumer),
+            ],
+        );
+        let hash = Blake3Hash::of(&bytes);
+        let snapshot = laft_index::RecipeSnapshot {
+            file: format!("recipes/{hash}.tar.zst"),
+            size: bytes.len() as u64,
+            blake3: hash,
+        };
+        fs::write(round.www.join(&snapshot.file), bytes).unwrap();
+        round
+            .snapshots
+            .get_mut(&(round.request.name.clone(), round.request.variant))
+            .unwrap()
+            .snapshot = snapshot.clone();
+        let index = &mut round.indexes[0].accepted.index;
+        index.recipes = Some(snapshot);
+        index
+            .packages
+            .retain(|entry| entry.meta.name.as_str() != "greet");
+        Some(round)
+    }
+
+    fn greet_with_dependency(www: &Path, dependency: &str) -> laft_index::IndexEntry {
+        let mut meta = meta_of("greet", "1.0");
+        meta.depends.push(dependency.parse().unwrap());
+        publish_with_meta(www, meta, &[])
+    }
+
+    fn assert_consumer_view(root: &BuildRoot, expected: &[&laft_index::IndexEntry]) {
+        let sidecar = root.out().join("hello-1.0-r1.buildinfo.json");
+        let info = Buildinfo::from_json(&fs::read(sidecar).expect("the consumer has buildinfo"))
+            .expect("the buildinfo parses");
+        for entry in expected {
+            let selected: Vec<_> = info
+                .build_view
+                .iter()
+                .filter(|package| package.name == entry.meta.name)
+                .map(|package| package.id)
+                .collect();
+            assert_eq!(
+                selected,
+                vec![entry.id],
+                "{} in the build view",
+                entry.meta.name
+            );
+        }
     }
 }

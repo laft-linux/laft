@@ -594,18 +594,44 @@ fn view_package(entry: &StoreEntry) -> ViewPackage {
     }
 }
 
-/// Resolves `refs` against `entries`, preferring the installed `pinned`
-/// package, assembles the result into `tree` when one is given and returns
-/// the chosen entries, sorted by name.
-fn resolve<'e>(
-    entries: &'e [StoreEntry],
+/// The metadata-only result of selecting packages for a build view.
+pub struct Selection {
+    /// The selected store IDs. Outputs that still need a build have no ID here.
+    pub packages: BTreeSet<StoreId>,
+    /// The selected member of each alternatives group in the view.
+    pub alternatives: BTreeMap<Name, Name>,
+    /// The selected build requests. Resolve again after publishing their outputs
+    /// to include dependencies that are not yet known.
+    pub builds: Vec<laft_resolve::BuildRequest>,
+}
+
+/// Selects a build view from a supplied package pool without accessing the store
+/// or assembling files. Prefers the installed `pinned` entry when it satisfies
+/// the requests, and considers build offers as a fallback to packaged candidates.
+/// `origin` identifies the requests in resolver messages.
+///
+/// # Errors
+///
+/// Fails when the resolver cannot select a compatible set from the pool and build offers.
+///
+/// # Examples
+///
+/// ```
+/// use laft_build::view::{Selection, StoreEntry, ViewOptions, select};
+///
+/// fn compiler_view(entries: &[StoreEntry]) -> Result<Selection, Box<dyn std::error::Error>> {
+///     let gcc = "gcc".parse()?;
+///     Ok(select(entries, &[gcc], "compiler view", None, &ViewOptions::default(), Vec::new())?)
+/// }
+/// ```
+pub fn select(
+    entries: &[StoreEntry],
     refs: &[PkgRef],
     origin: &str,
     pinned: Option<&StoreEntry>,
-    store: &Store,
-    tree: Option<&Path>,
     options: &ViewOptions,
-) -> Result<Vec<&'e StoreEntry>, BuildError> {
+    buildable: Vec<laft_resolve::Buildable>,
+) -> Result<Selection, laft_resolve::Error> {
     let mut declarations = BTreeMap::new();
     let mut packages: Vec<IndexEntry> = entries
         .iter()
@@ -670,15 +696,39 @@ fn resolve<'e>(
             },
         );
     }
-    let resolution = universe
-        .resolve(&input)
+    input.allow_builds = !buildable.is_empty();
+    input.buildable = buildable;
+    input.build_fallback = true;
+    let resolution = universe.resolve(&input)?;
+    Ok(Selection {
+        packages: resolution
+            .packages
+            .values()
+            .map(|s| s.candidate.id)
+            .collect(),
+        alternatives: resolution.alternatives,
+        builds: resolution.builds,
+    })
+}
+
+/// Resolves `refs` against `entries`, preferring the installed `pinned`
+/// package, assembles the result into `tree` when one is given and returns
+/// the chosen entries, sorted by name.
+fn resolve<'e>(
+    entries: &'e [StoreEntry],
+    refs: &[PkgRef],
+    origin: &str,
+    pinned: Option<&StoreEntry>,
+    store: &Store,
+    tree: Option<&Path>,
+    options: &ViewOptions,
+) -> Result<Vec<&'e StoreEntry>, BuildError> {
+    let selection = select(entries, refs, origin, pinned, options, Vec::new())
         .map_err(|e| BuildError::problem("B050", format!("{origin} cannot be resolved: {e}")))?;
-    let ids: BTreeSet<StoreId> = resolution
-        .packages
-        .values()
-        .map(|s| s.candidate.id)
+    let mut chosen: Vec<&StoreEntry> = entries
+        .iter()
+        .filter(|e| selection.packages.contains(&e.id))
         .collect();
-    let mut chosen: Vec<&StoreEntry> = entries.iter().filter(|e| ids.contains(&e.id)).collect();
     if let Some(tree) = tree {
         let inputs: Vec<PackageInput> = chosen
             .iter()
@@ -688,7 +738,7 @@ fn resolve<'e>(
             })
             .collect();
         std::fs::create_dir_all(tree).map_err(crate::error::io(tree))?;
-        store.assemble(&inputs, &resolution.alternatives, tree)?;
+        store.assemble(&inputs, &selection.alternatives, tree)?;
     }
     chosen.sort_by(|a, b| a.meta.name.cmp(&b.meta.name));
     Ok(chosen)

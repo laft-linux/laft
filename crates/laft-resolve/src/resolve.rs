@@ -151,6 +151,9 @@ pub struct ResolveInput<'a> {
     /// after resolution. When false, selecting a base build fails with S011.
     /// Merged overlay builds are always allowed.
     pub allow_builds: bool,
+    /// Use ordinary recipe builds only when no eligible concrete package
+    /// exists. For dependencies without a variant, try dynamic before static.
+    pub build_fallback: bool,
     /// Overlay ownership by output name. An owned name hides ordinary
     /// candidates, including installed ones and base snapshot buildables.
     pub overlaid: BTreeMap<Name, Overlaid>,
@@ -594,6 +597,17 @@ struct Normalized {
     reasons: Vec<Reason>,
 }
 
+impl Normalized {
+    fn target(&self) -> PkgRef {
+        PkgRef::new_with_options(
+            self.name.clone(),
+            self.prefix.clone(),
+            self.variant,
+            self.options.clone(),
+        )
+    }
+}
+
 /// What stays the same across the passes of one resolution.
 struct Ctx<'u, 'a> {
     universe: &'u Universe<'a>,
@@ -968,6 +982,7 @@ impl<'u, 'a> Ctx<'u, 'a> {
         let mut requests: Vec<&Request> = self.input.requests.iter().collect();
         requests.sort_by_cached_key(|r| (r.pkg.to_string(), r.origin.clone()));
         let mut warnings = Vec::new();
+        let mut blocked_rename = None;
         let mut groups: BTreeMap<Name, Vec<(&Request, Option<&VersionPrefix>)>> = BTreeMap::new();
         for request in requests {
             let name = request.pkg.name();
@@ -984,12 +999,9 @@ impl<'u, 'a> Ctx<'u, 'a> {
                         target = ((*one).clone(), None);
                     }
                     replacers => {
-                        return Err(Box::new(ErrorKind::NoCandidate {
-                            request: request.pkg.to_string(),
-                            origin: request.origin.clone(),
-                            available: Vec::new(),
-                            replaced_by: replacers.iter().map(|n| (*n).clone()).collect(),
-                        }));
+                        blocked_rename.get_or_insert_with(|| {
+                            (request, replacers.iter().map(|n| (*n).clone()).collect())
+                        });
                     }
                 }
             }
@@ -999,6 +1011,10 @@ impl<'u, 'a> Ctx<'u, 'a> {
                 .push((request, target.1));
         }
 
+        if let Some((request, _)) = &blocked_rename {
+            // Preserve the priority of a blocked rename over unrelated requests.
+            groups.retain(|name, _| name == request.pkg.name());
+        }
         let mut normalized = Vec::with_capacity(groups.len());
         for (name, group) in groups {
             let listing = || {
@@ -1039,7 +1055,7 @@ impl<'u, 'a> Ctx<'u, 'a> {
                     }
                 }
             }
-            normalized.push(Normalized {
+            let target = Normalized {
                 name,
                 variant,
                 prefix: prefix.cloned(),
@@ -1054,7 +1070,17 @@ impl<'u, 'a> Ctx<'u, 'a> {
                         text: r.pkg.to_string(),
                     })
                     .collect(),
-            });
+            };
+            if let Some((request, replaced_by)) = blocked_rename {
+                return Err(Box::new(ErrorKind::NoCandidate {
+                    request: request.pkg.to_string(),
+                    target: target.target(),
+                    origin: request.origin.clone(),
+                    available: Vec::new(),
+                    replaced_by,
+                }));
+            }
+            normalized.push(target);
         }
         Ok((normalized, warnings))
     }
@@ -1225,8 +1251,8 @@ impl<'p, 'u, 'a> Pass<'p, 'u, 'a> {
     }
 
     /// The selection for `name`: the best acceptable candidate, the
-    /// installed one first, and a build the snapshot offers only when it
-    /// beats every published candidate.
+    /// installed one first. An ordinary build must beat the best concrete
+    /// package, or have no concrete package to beat in fallback mode.
     fn choose(&self, name: &Name, want: &Want<'_>) -> Result<Option<Pick<'a>>, Box<ErrorKind>> {
         let accept = |c: &Candidate<'a>| {
             want.matches(&c.meta.version, c.meta.rev)
@@ -1242,8 +1268,10 @@ impl<'p, 'u, 'a> Pass<'p, 'u, 'a> {
         if self.ctx.overlaid.contains_key(name.as_str()) {
             return self.choose_overlay(name, want, accept, None, best);
         }
-        if let Some((c, true)) = best {
-            return Ok(Some(Pick::Package(c, true)));
+        if let Some((c, kept)) = best
+            && (kept || self.ctx.input.build_fallback)
+        {
+            return Ok(Some(Pick::Package(c, kept)));
         }
         if let Some((variant, values)) = self.buildable_values(name, want) {
             let b = self
@@ -1354,6 +1382,28 @@ impl<'p, 'u, 'a> Pass<'p, 'u, 'a> {
         name: &Name,
         want: &Want<'_>,
     ) -> Option<(Variant, BTreeMap<String, OptionValue>)> {
+        if self.ctx.input.build_fallback
+            && want.variant.is_none()
+            && !self.ctx.overlaid.contains_key(name.as_str())
+        {
+            return [Variant::Dynamic, Variant::Static]
+                .into_iter()
+                .find_map(|variant| {
+                    let want = Want {
+                        variant: Some(variant),
+                        ..want.clone()
+                    };
+                    self.buildable_values_for_want(name, &want)
+                });
+        }
+        self.buildable_values_for_want(name, want)
+    }
+
+    fn buildable_values_for_want(
+        &self,
+        name: &Name,
+        want: &Want<'_>,
+    ) -> Option<(Variant, BTreeMap<String, OptionValue>)> {
         let b = self.ctx.buildable(name, want.variant)?;
         if !want.matches(&b.version, b.rev) {
             return None;
@@ -1409,7 +1459,7 @@ impl<'p, 'u, 'a> Pass<'p, 'u, 'a> {
                 // from being offered when the recipe replaces nothing.
                 return None;
             }
-            if self.ctx.overlaid.contains_key(name.as_str())
+            if (self.ctx.input.build_fallback || self.ctx.overlaid.contains_key(name.as_str()))
                 && dep_name == name
                 && !req.matches(&b.version, b.rev)
             {
@@ -1832,6 +1882,7 @@ impl<'p, 'u, 'a> Pass<'p, 'u, 'a> {
         }
         Ok(Stop::Fatal(Box::new(ErrorKind::NoCandidate {
             request: request.text.clone(),
+            target: request.target(),
             origin: request.origin.clone(),
             available: self.ctx.available(name.as_str()),
             replaced_by: Vec::new(),

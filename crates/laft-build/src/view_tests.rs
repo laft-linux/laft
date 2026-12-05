@@ -104,6 +104,91 @@ fn store_with_base(dir: &Path) -> Store {
 }
 
 #[test]
+fn select_takes_the_exact_revision_through_static_fallback_without_a_store() {
+    let (mut entries, app, lib) = {
+        let dir = laft_test::tempdir();
+        let store = Store::at(dir.path().join("store"));
+        let app = TestPkg {
+            depends: &["lib=1.0-r1"],
+            ..TestPkg::new("app")
+        }
+        .add(&store, dir.path());
+        let lib = TestPkg {
+            variant: Variant::Static,
+            ..TestPkg::new("lib")
+        }
+        .add(&store, dir.path());
+        (store_entries(&store).unwrap(), app, lib)
+    };
+    let mut newer = entries
+        .iter()
+        .find(|entry| entry.id == lib)
+        .unwrap()
+        .clone();
+    newer.meta.rev = 2;
+    newer.id = StoreId::from_manifest_hash(&laft_core::Blake3Hash::of(b"lib 1.0-r2"));
+    entries.push(newer);
+
+    let selection = select(
+        &entries,
+        &refs(&["app"]),
+        "app view",
+        None,
+        &no_options(),
+        vec![],
+    )
+    .unwrap();
+    assert_eq!(selection.packages, BTreeSet::from([app, lib]));
+    assert!(selection.builds.is_empty());
+}
+
+#[test]
+fn select_reports_missing_build_outputs_separately_from_packaged_candidates() {
+    let (entries, gcc) = {
+        let dir = laft_test::tempdir();
+        let store = Store::at(dir.path().join("store"));
+        let gcc = TestPkg {
+            files: &[("usr/bin/cc", b"gcc")],
+            alternative: Some(("cc", &["usr/bin/cc"], 100)),
+            ..TestPkg::new("gcc")
+        }
+        .add(&store, dir.path());
+        (store_entries(&store).unwrap(), gcc)
+    };
+    let missing = laft_resolve::Buildable {
+        name: "lib-dev".parse().unwrap(),
+        version: "2.0".parse().unwrap(),
+        rev: 1,
+        variant: Variant::Dynamic,
+        defaults: BTreeMap::new(),
+        replaces: Vec::new(),
+    };
+    let newer_gcc = laft_resolve::Buildable {
+        name: "gcc".parse().unwrap(),
+        ..missing.clone()
+    };
+
+    let selection = select(
+        &entries,
+        &refs(&["gcc", "lib-dev"]),
+        "app view",
+        None,
+        &no_options(),
+        vec![newer_gcc, missing.clone()],
+    )
+    .unwrap();
+    assert_eq!(selection.packages, BTreeSet::from([gcc]));
+    assert_eq!(
+        selection.alternatives,
+        BTreeMap::from([("cc".parse().unwrap(), "gcc".parse().unwrap())])
+    );
+    let [build] = selection.builds.as_slice() else {
+        panic!("expected one build request, got {:?}", selection.builds);
+    };
+    assert_eq!(build.buildable, missing);
+}
+
+#[test]
 fn the_view_holds_the_closure_of_the_requests() {
     let dir = laft_test::tempdir();
     let store = store_with_base(dir.path());
