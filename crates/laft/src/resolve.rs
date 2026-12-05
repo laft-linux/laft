@@ -105,6 +105,8 @@ pub(crate) struct SnapshotSource {
     pub(crate) snapshot: laft_index::RecipeSnapshot,
     /// The package the snapshot builds.
     pub(crate) name: Name,
+    /// The recipe that emits this output.
+    pub(crate) origin: Name,
     /// The version the recipes build.
     pub(crate) version: Version,
     /// The variant the recipes build.
@@ -177,7 +179,7 @@ pub(crate) fn buildables(indexes: &[RepoIndex]) -> (Vec<Buildable>, SnapshotMap)
             .accepted
             .index
             .options
-            .get(&name)
+            .get(&entry.meta.origin)
             .map(|decls| {
                 decls
                     .iter()
@@ -191,6 +193,7 @@ pub(crate) fn buildables(indexes: &[RepoIndex]) -> (Vec<Buildable>, SnapshotMap)
                 repo: repo.name.clone(),
                 snapshot,
                 name: name.clone(),
+                origin: entry.meta.origin.clone(),
                 version: entry.meta.version.clone(),
                 variant,
                 defaults: defaults.clone(),

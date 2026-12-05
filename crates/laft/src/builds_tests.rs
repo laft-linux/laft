@@ -61,10 +61,6 @@ fn a_request_is_written_as_an_item_with_sets_and_a_signature() {
     };
     assert_eq!(request.item(), "mesa");
     assert_eq!(request.signature(), "backends=x11,llvm=true");
-    assert_eq!(
-        request.sets(),
-        vec!["mesa.backends=x11".to_owned(), "mesa.llvm=true".to_owned()]
-    );
     request.variant = Variant::Static;
     assert_eq!(request.item(), "mesa:static");
     let mut static_values = BTreeMap::new();
@@ -265,6 +261,7 @@ fn source_of(bytes: &[u8]) -> SnapshotSource {
             blake3: Blake3Hash::of(bytes),
         },
         name: "mesa".parse().expect("a name"),
+        origin: "mesa".parse().expect("a name"),
         version: "1.0".parse().expect("a version"),
         variant: Variant::default(),
         defaults: BTreeMap::new(),
@@ -549,19 +546,15 @@ fn the_seed_runs_against_the_build_root() {
 
 #[test]
 fn groups_build_after_the_groups_whose_packages_they_wait_for() {
-    let request = |name: &str| Request {
-        name: name.parse().expect("a name"),
-        variant: Variant::default(),
-        values: BTreeMap::new(),
-        view: "system".to_owned(),
-        reasons: Vec::new(),
-    };
-    let first = (Blake3Hash::of(b"zlib"), "zlib".to_owned());
-    let second = (Blake3Hash::of(b"mesa"), "mesa".to_owned());
-    let groups = BTreeMap::from([
-        (first.clone(), vec![request("zlib")]),
-        (second.clone(), vec![request("mesa")]),
-    ]);
+    let first = (
+        vec![("core".parse().unwrap(), PathBuf::from("zlib"))],
+        BTreeMap::new(),
+    );
+    let second = (
+        vec![("core".parse().unwrap(), PathBuf::from("mesa"))],
+        BTreeMap::new(),
+    );
+    let groups = BTreeMap::from([(first.clone(), vec![]), (second.clone(), vec![])]);
     let mut waiting = BTreeMap::new();
     waiting.insert(second.clone(), BTreeSet::from([first.clone()]));
     let ordered = order(&groups, &waiting).expect("an order exists");
@@ -581,13 +574,10 @@ fn groups_of_one_snapshot_build_in_the_order_of_their_values() {
         view: "system".to_owned(),
         reasons: Vec::new(),
     };
-    let snapshot = Blake3Hash::of(b"recipes");
-    let parent = (snapshot, "llvm=false".to_owned());
-    let child = (snapshot, "llvm=true".to_owned());
-    let groups = BTreeMap::from([
-        (parent.clone(), vec![request("zlib", false)]),
-        (child.clone(), vec![request("mesa", true)]),
-    ]);
+    let roots = vec![("core".parse().unwrap(), PathBuf::from("recipes"))];
+    let parent = (roots.clone(), request("zlib", false).values);
+    let child = (roots, request("mesa", true).values);
+    let groups = BTreeMap::from([(parent.clone(), vec![]), (child.clone(), vec![])]);
     let mut waiting = BTreeMap::new();
     waiting.insert(child.clone(), BTreeSet::from([parent.clone()]));
     let ordered = order(&groups, &waiting).expect("an order exists");
@@ -607,6 +597,7 @@ fn a_cached_snapshot_is_used_only_when_its_hash_matches() {
             blake3: Blake3Hash::of(b"snapshot bytes"),
         },
         name: "mesa".parse().expect("a name"),
+        origin: "mesa".parse().expect("a name"),
         version: "25.2".parse().expect("a version"),
         variant: Variant::default(),
         defaults: BTreeMap::new(),
@@ -1019,6 +1010,7 @@ fn round_of_variants_with(
             blake3: Blake3Hash::of(&snapshot),
         },
         name: hello.clone(),
+        origin: hello.clone(),
         version: "1.0".parse().expect("a version"),
         variant: Variant::default(),
         defaults: BTreeMap::new(),
@@ -1351,6 +1343,107 @@ fn a_second_variant_of_a_package_builds_with_the_first() {
     );
 }
 
+#[test]
+fn a_split_only_request_builds_its_origin_with_the_requested_values() {
+    let dir = laft_test::tempdir();
+    let Some(Round {
+        env,
+        mut indexes,
+        www,
+        ..
+    }) = round_of(dir.path())
+    else {
+        return;
+    };
+    let bytes = archive_of(
+        dir.path(),
+        &[
+            ("recipes.stav", b"recipe_repo snapshot-label {}\n"),
+            (
+                "recipes/hello/options.stav",
+                b"struct Options {\n  ## Enable the alternate output.\n  llvm: Bool = false\n}\n",
+            ),
+            (
+                "recipes/hello/package.stav",
+                br#"import "laft/options" as opt
+package hello {
+  version = "1.0"
+  summary = if opt.llvm { "Selected" } else { "Default" }
+  license = [MIT]
+  empty = true
+  build custom {}
+  env = { LD_LIBRARY_PATH = "/usr/lib" }
+  subpackage extra { files = ["usr/share/hello/extra.txt"] }
+  phases {
+    install = """
+      mkdir -p "$DESTDIR/usr/share/hello"
+      printf main > "$DESTDIR/usr/share/hello/main.txt"
+      printf extra > "$DESTDIR/usr/share/hello/extra.txt"
+      """
+  }
+}
+"#,
+            ),
+        ],
+    );
+    let snapshot = laft_index::RecipeSnapshot {
+        file: format!("recipes/{}.tar.zst", Blake3Hash::of(&bytes)),
+        size: bytes.len() as u64,
+        blake3: Blake3Hash::of(&bytes),
+    };
+    fs::write(www.join(&snapshot.file), bytes).expect("the snapshot is published");
+    let mut record = publish_empty(&www, "hello-extra", "The base repository's split");
+    record.meta.origin = "hello".parse().expect("a name");
+    let accepted = &mut indexes[0].accepted.index;
+    accepted.recipes = Some(snapshot);
+    accepted.packages.push(record);
+    accepted.options.insert(
+        "hello".parse().expect("a name"),
+        vec![laft_index::OptionDecl {
+            name: "llvm".to_owned(),
+            kind: laft_index::OptionType::Bool("bool".to_owned()),
+            default: OptionValue::Bool(false),
+            doc: String::new(),
+        }],
+    );
+    let (buildables, routes) = crate::resolve::buildables(&indexes);
+    let name: Name = "hello-extra".parse().expect("a name");
+    let request = Request::of(&request_of(name.as_str(), true), "system");
+    let local = Local::of(env.root.path());
+    for _ in 0..2 {
+        let result = run(
+            &env,
+            std::slice::from_ref(&request),
+            &routes,
+            &indexes,
+            &build_options(),
+            &BTreeMap::new(),
+        )
+        .expect("the split is built and published");
+        assert_eq!(result.names, std::slice::from_ref(&name));
+        let index = local.index().expect("readable").expect("a local index");
+        let split = index
+            .packages
+            .iter()
+            .find(|e| e.meta.name == name)
+            .expect("the split is published");
+        assert_eq!(split.meta.origin.as_str(), "hello");
+        assert_eq!(split.meta.options, request.values);
+        assert_eq!(index.generation, 1);
+        let info = Buildinfo::from_json(
+            &fs::read(env.path(&format!("/laft/local/buildinfo/{}.json", split.id)))
+                .expect("readable"),
+        )
+        .expect("buildinfo");
+        assert_eq!(info.recipe_repos[0].name, indexes[0].name);
+    }
+    let buildable = buildables
+        .iter()
+        .find(|b| b.name == name)
+        .expect("a route for the split");
+    assert_eq!(buildable.defaults["llvm"], OptionValue::Bool(false));
+}
+
 /// A published package of `name` at 1.0 that records `options`, written
 /// into `pool` below `repo`. Returns the index entry for it.
 fn publish_set(
@@ -1477,6 +1570,7 @@ fn opposite_rounds_of(dir: &Path) -> Option<(Env, SnapshotMap, Vec<RepoIndex>, V
                     blake3: Blake3Hash::of(&bytes),
                 },
                 name: parsed.clone(),
+                origin: parsed.clone(),
                 version: "1.0".parse().expect("a version"),
                 variant: Variant::default(),
                 defaults: BTreeMap::new(),
@@ -1655,12 +1749,15 @@ fn a_missing_requested_output_is_not_recovered_from_the_local_index() {
         built: Built::default(),
         seeded: BTreeSet::new(),
     };
-    let request = |name: &str| Request {
-        name: name.parse().expect("a name"),
-        variant: Variant::Dynamic,
-        values: BTreeMap::new(),
-        view: "system".to_owned(),
-        reasons: Vec::new(),
+    let request = |name: &str| Routed {
+        origin: "hello".parse().expect("a name"),
+        request: Request {
+            name: name.parse().expect("a name"),
+            variant: Variant::Dynamic,
+            values: BTreeMap::new(),
+            view: "system".to_owned(),
+            reasons: Vec::new(),
+        },
     };
     let error = run
         .publish_outputs(&[current], &[request("hello"), request("hello-extra")])
@@ -1715,7 +1812,10 @@ fn a_record_with_another_option_set_is_not_reused() {
     root.db()
         .record(&stored)
         .expect("the earlier build is recorded");
-    let mut request = Request::of(&request_of("hello", true), "system");
+    let mut request = Routed {
+        origin: item.name.clone(),
+        request: Request::of(&request_of("hello", true), "system"),
+    };
     let run = Run {
         env: &env,
         snapshots: &BTreeMap::new(),
@@ -1726,15 +1826,18 @@ fn a_record_with_another_option_set_is_not_reused() {
         seeded: BTreeSet::new(),
     };
     assert!(run.recorded(&root, &request).expect("readable").is_none());
-    request.values.clear();
+    request.request.values.clear();
     let pairs = run
         .recorded(&root, &request)
         .expect("readable")
         .expect("the matching record can be reused");
-    run.publish_outputs(&pairs, &[request.clone()])
+    run.publish_outputs(&pairs, std::slice::from_ref(&request))
         .expect("the recorded package is published");
-    let missing = Request {
-        name: "hello-extra".parse().expect("a name"),
+    let missing = Routed {
+        request: Request {
+            name: "hello-extra".parse().expect("a name"),
+            ..request.request
+        },
         ..request
     };
     let error = run
@@ -1861,6 +1964,7 @@ fn the_build_view_options_follow_the_dep_options_setting() {
             blake3: laft_core::Blake3Hash::of(b"x"),
         },
         name: "gtk4".parse().expect("a name"),
+        origin: "gtk4".parse().expect("a name"),
         version: "3.0".parse().expect("a version"),
         variant: Variant::default(),
         defaults: BTreeMap::from([("x11".to_owned(), laft_core::OptionValue::Bool(true))]),
@@ -1941,4 +2045,58 @@ fn the_build_view_options_follow_the_dep_options_setting() {
         "2.0",
         "the newest published build, though the view drops X11"
     );
+}
+
+#[test]
+fn the_origins_fixed_options_reject_a_published_split_with_other_values() {
+    let dir = laft_test::tempdir();
+    let env = env_of(dir.path());
+    let mut meta = meta_of("mesa-extra", "1.0");
+    let origin: Name = "mesa".parse().expect("a name");
+    meta.origin = origin.clone();
+    meta.options
+        .insert("llvm".to_owned(), OptionValue::Bool(false));
+    let id = laft_core::StoreId::from_manifest_hash(&Blake3Hash::of(b"split"));
+    let source = SnapshotSource {
+        name: meta.name.clone(),
+        origin: origin.clone(),
+        ..source_of(b"recipes")
+    };
+    let snapshots = [((source.name.clone(), source.variant), source)].into();
+    let reference = PkgRef::new(meta.name.clone(), None, meta.variant);
+    let indexes = vec![index_of("file:///tmp/core", entry_of(meta, id))];
+    let values = [(
+        "system".parse().expect("a name"),
+        laft_config::OptionValues {
+            fixed: [(
+                origin,
+                [(
+                    "llvm".to_owned(),
+                    laft_config::FixedSetting {
+                        value: OptionValue::Bool(true),
+                        origin: "test configuration".to_owned(),
+                    },
+                )]
+                .into(),
+            )]
+            .into(),
+            preferred: BTreeMap::new(),
+        },
+    )]
+    .into();
+    let mut run = Run {
+        env: &env,
+        snapshots: &snapshots,
+        indexes: &indexes,
+        options: &build_options(),
+        values: &values,
+        built: Built::default(),
+        seeded: BTreeSet::new(),
+    };
+    let Where::Group { dependency, .. } =
+        run.depends_on(&reference, "system").expect("a build route")
+    else {
+        panic!("the published split disagrees with the origin's fixed option");
+    };
+    assert_eq!(dependency.values["llvm"], OptionValue::Bool(true));
 }

@@ -60,7 +60,7 @@ Build a generation from the configuration and activate it. It prints the plan an
 | `--no-gc` | Skip the automatic garbage collection. |
 | `--allow-unsafe-permissions` | Warn instead of rejecting unsafe configuration permissions for this run. |
 
-When building missing packages, `apply` checks that the current build outputs include every requested package with the expected recipe origin, variant and option values before publishing that group to the local repository. An older local package cannot stand in for a missing output.
+When a missing package is a split output, `apply` builds its origin recipe with the requested variant and option values. `apply` checks that the current build outputs include every requested package with the expected recipe origin, variant and option values before publishing that group to the local repository. An older local package cannot stand in for a missing output.
 
 #### Saved configuration and account secrets
 

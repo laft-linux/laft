@@ -28,13 +28,14 @@
 //! the `--root` directory.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use laft_build::{BuildRoot, Builder, Buildinfo, Mode, Recipe, Repos, SourceCache, view};
-use laft_core::{Blake3Hash, Dep, Name, OptionConstraint, OptionValue, PkgRef, Provide, Variant};
+use laft_core::{Blake3Hash, Dep, Name, OptionConstraint, OptionValue, PkgRef, Provide};
 use laft_store::read_regular;
 use serde_json::Value;
 
@@ -99,14 +100,6 @@ impl Request {
         }
     }
 
-    /// The `--set` arguments of the build, sorted.
-    fn sets(&self) -> Vec<String> {
-        self.values
-            .iter()
-            .map(|(option, value)| format!("{}.{}={}", self.name, option, value))
-            .collect()
-    }
-
     /// What sets one build apart from another build of the same package:
     /// the values, as `option=value`, joined.
     pub(crate) fn signature(&self) -> String {
@@ -117,6 +110,20 @@ impl Request {
             .join(",")
     }
 }
+
+struct Routed {
+    request: Request,
+    origin: Name,
+}
+
+impl Routed {
+    fn item(&self) -> laft_build::Item {
+        laft_build::Item::new(self.origin.clone(), self.request.variant)
+    }
+}
+
+type Roots = Vec<(Name, PathBuf)>;
+type GroupKey = (Roots, BTreeMap<String, OptionValue>);
 
 /// The build requests of one resolution: the system view's, then the
 /// initrd closure's, then the views' in name order.
@@ -174,10 +181,9 @@ pub(crate) fn run(
         built: Built::default(),
         seeded: BTreeSet::new(),
     };
-    let mut groups: BTreeMap<(Blake3Hash, String), Vec<Request>> = BTreeMap::new();
-    let mut waiting: BTreeMap<(Blake3Hash, String), BTreeSet<(Blake3Hash, String)>> =
-        BTreeMap::new();
-    let mut queued: BTreeSet<(Name, Variant, String)> = BTreeSet::new();
+    let mut groups: BTreeMap<GroupKey, Vec<Routed>> = BTreeMap::new();
+    let mut waiting: BTreeMap<GroupKey, BTreeSet<GroupKey>> = BTreeMap::new();
+    let mut queued = BTreeSet::new();
     let mut queue: Vec<Request> = requests.to_vec();
     let mut rounds = 0;
     while let Some(request) = queue.pop() {
@@ -199,32 +205,31 @@ pub(crate) fn run(
             )
             .hint("add a repository that publishes it, or a recipe snapshot for it"));
         };
-        let blake3 = source.snapshot.blake3;
-        let here = (blake3, request.signature());
-        let key = (request.name.clone(), request.variant, request.signature());
+        let here = (run.roots(source), request.values.clone());
+        let key = (
+            request.name.clone(),
+            request.variant,
+            request.values.clone(),
+            request.view.clone(),
+        );
         if !queued.insert(key) {
-            // The same package with the same values, asked for by another
-            // view: the group records it, so that the choice of published
-            // dependencies counts every view of the group.
-            if let Some(members) = groups.get_mut(&here) {
-                members.push(request);
-            }
             continue;
         }
         run.unpack(source)?;
-        groups
-            .entry(here.clone())
-            .or_default()
-            .push(request.clone());
         let view = request.view.clone();
-        for reference in run.scan(&blake3, &[request], &root)? {
+        let routed = Routed {
+            request,
+            origin: source.origin.clone(),
+        };
+        let references = run.scan(&here.0, std::slice::from_ref(&routed), &root)?;
+        groups.entry(here.clone()).or_default().push(routed);
+        for reference in references {
             match run.depends_on(&reference, &view)? {
                 Where::Published => {}
-                Where::Group { dependency, there } => {
-                    // The edge carries the group key of the dependency,
-                    // so that groups of one snapshot with different
-                    // values still build in dependency order.
-                    let before = (there, dependency.signature());
+                Where::Group { dependency, roots } => {
+                    // The edge must point to the exact roots and option
+                    // values of the dependency's group.
+                    let before = (roots, dependency.values.clone());
                     if before != here {
                         waiting.entry(here.clone()).or_default().insert(before);
                     }
@@ -254,11 +259,8 @@ enum Where {
     /// A repository publishes it, so the group seeds it.
     Published,
     /// Another snapshot of this run builds it, as `dependency`, whose
-    /// snapshot is `there`.
-    Group {
-        dependency: Request,
-        there: Blake3Hash,
-    },
+    /// recipe roots are `roots`.
+    Group { dependency: Request, roots: Roots },
     /// Nothing provides it.
     Nothing,
 }
@@ -276,6 +278,13 @@ struct Run<'a> {
 }
 
 impl<'a> Run<'a> {
+    fn roots(&self, source: &SnapshotSource) -> Roots {
+        vec![(
+            source.repo.clone(),
+            snapshot_dir(self.env, &source.snapshot.blake3),
+        )]
+    }
+
     /// Where `reference` comes from, with the request for it when another
     /// snapshot builds it. A reference a repository publishes is not
     /// marked here: it is recorded only once it is actually seeded, so
@@ -291,7 +300,7 @@ impl<'a> Run<'a> {
                 let dependency = self.dependency(reference, source, view)?;
                 Ok(Where::Group {
                     dependency,
-                    there: source.snapshot.blake3,
+                    roots: self.roots(source),
                 })
             }
         }
@@ -310,13 +319,13 @@ impl<'a> Run<'a> {
         if self.options.dep_options == laft_config::DepOptions::Context
             && let Some(context) = view_values(self.values, view)
         {
-            if let Some(set) = context.fixed.get(&source.name) {
+            if let Some(set) = context.fixed.get(&source.origin) {
                 for (option, setting) in set {
                     values.insert(option.clone(), setting.value.clone());
                     fixed.insert(option.clone());
                 }
             }
-            if let Some(preferred) = context.preferred.get(&source.name) {
+            if let Some(preferred) = context.preferred.get(&source.origin) {
                 for (option, value) in preferred {
                     values
                         .entry(option.clone())
@@ -373,10 +382,13 @@ impl<'a> Run<'a> {
                 }
                 if self.options.dep_options == laft_config::DepOptions::Context
                     && let Some(context) = view_values(self.values, view)
-                    && let Some(fixed) = context.fixed.get(reference.name())
-                    && fixed.iter().any(|(option, setting)| {
-                        entry.meta.options.get(option) != Some(&setting.value)
-                    })
+                    && [reference.name(), &entry.meta.origin]
+                        .into_iter()
+                        .filter_map(|name| context.fixed.get(name))
+                        .flatten()
+                        .any(|(option, setting)| {
+                            entry.meta.options.get(option) != Some(&setting.value)
+                        })
                 {
                     continue;
                 }
@@ -397,25 +409,33 @@ impl<'a> Run<'a> {
     /// a static build, the static toolchain.
     fn scan(
         &self,
-        blake3: &Blake3Hash,
-        requests: &[Request],
+        roots: &Roots,
+        requests: &[Routed],
         root: &BuildRoot,
     ) -> Result<Vec<PkgRef>, Failure> {
-        let repos = Repos::open(&[snapshot_dir(self.env, blake3)]).map_err(usage)?;
+        let repos = Repos::open_as(roots).map_err(usage)?;
         let cache = SourceCache::new(root.sources(), self.env.fetcher());
         let mut recipes = Vec::new();
-        let mut evaluated: BTreeSet<(&Name, &BTreeMap<String, laft_core::OptionValue>)> =
-            BTreeSet::new();
-        for request in requests {
-            // Several variants of one package share the snapshot and the
-            // values, so one evaluation holds for all of them.
-            if !evaluated.insert((&request.name, &request.values)) {
+        let mut evaluated = BTreeSet::new();
+        for routed in requests {
+            let item = routed.item();
+            if !evaluated.insert(item.clone()) {
                 continue;
             }
             let evaluation = repos
-                .evaluate_with(&request.name, &request.values)
+                .evaluate_with(&item.name, &routed.request.values)
                 .map_err(usage)?;
-            recipes.extend(evaluation.recipes);
+            let recipe = evaluation
+                .recipes
+                .into_iter()
+                .find(|r| r.variant == item.variant)
+                .ok_or_else(|| {
+                    Failure::general(format!(
+                        "recipe {} does not build {}",
+                        item.name, item.variant
+                    ))
+                })?;
+            recipes.push(recipe);
         }
         let builder = Builder::new(&repos, &cache, root, Mode::Store);
         let (_, _, mut unsatisfied) = builder
@@ -480,15 +500,15 @@ impl<'a> Run<'a> {
         Ok(())
     }
 
-    /// Builds the requests whose snapshot is `blake3` with the values of
-    /// `signature`: seeds the published dependencies of its graph, the
+    /// Builds the requests of one set of recipe roots and option values. It
+    /// seeds the published dependencies of its graph, the
     /// packages its build view asks for and the runtime dependencies of
     /// everything it seeds, then builds, then publishes and seeds the
     /// results.
     fn group(
         &mut self,
-        blake3: &Blake3Hash,
-        requests: &[Request],
+        roots: &Roots,
+        requests: &[Routed],
         root: &BuildRoot,
     ) -> Result<(), Failure> {
         // Several views may need the same build. The published
@@ -496,14 +516,14 @@ impl<'a> Run<'a> {
         // the group that accepts a candidate.
         let mut views: Vec<&str> = Vec::new();
         for request in requests {
-            if !views.contains(&request.view.as_str()) {
-                views.push(request.view.as_str());
+            if !views.contains(&request.request.view.as_str()) {
+                views.push(request.request.view.as_str());
             }
         }
         for _ in 0..LIMIT {
-            let references = self.scan(blake3, requests, root)?;
+            let references = self.scan(roots, requests, root)?;
             if references.is_empty() {
-                return self.build(blake3, requests, root);
+                return self.build(roots, requests, root);
             }
             let entries = self.usable(root)?;
             let mut pending: Vec<Need> = references.into_iter().map(Need::View).collect();
@@ -619,7 +639,7 @@ impl<'a> Run<'a> {
         self.exec_seed(root, &[path.as_path()])
     }
 
-    /// Builds the requests of `blake3` through the `laft-build` binary,
+    /// Builds from `roots` through the `laft-build` binary,
     /// then verifies and publishes the package files of the build. Only
     /// the outputs that `laft-build` names for the requested items are
     /// published, with the buildinfo that names them; when an item is up
@@ -627,100 +647,53 @@ impl<'a> Run<'a> {
     /// longer match the record, the item is built again.
     fn build(
         &mut self,
-        blake3: &Blake3Hash,
-        requests: &[Request],
+        roots: &Roots,
+        requests: &[Routed],
         root: &BuildRoot,
     ) -> Result<(), Failure> {
-        let mut arguments = vec![
-            "--json".to_owned(),
-            "--root".to_owned(),
-            root.path().to_string_lossy().into_owned(),
-            "--recipes".to_owned(),
-            snapshot_dir(self.env, blake3)
-                .to_string_lossy()
-                .into_owned(),
-        ];
-        for request in requests {
-            for set in request.sets() {
-                arguments.push("--set".to_owned());
-                arguments.push(set);
-            }
-        }
-        arguments.extend(Self::context_arguments(
-            self.options.dep_options,
-            self.values,
-            &requests.iter().map(|r| r.view.as_str()).collect(),
-        ));
-        let items: BTreeSet<String> = requests.iter().map(Request::item).collect();
-        arguments.push("build".to_owned());
-        arguments.extend(items.iter().cloned());
-        let names = items.iter().cloned().collect::<Vec<_>>().join(", ");
+        let names = item_labels(requests.iter());
         self.env
             .ui
             .phase("building", format!("{names} from a recipe snapshot"));
+        let arguments = self.build_arguments(roots, requests.iter(), root, false);
         let report = self.build_once(&arguments, &names)?;
         let mut pairs = self.reported(root, &report)?;
-        let mut stale: Vec<&Request> = Vec::new();
-        for request in requests {
-            if report.contains_key(&request.item()) {
+        let mut checked = BTreeSet::new();
+        let mut stale_items = BTreeSet::new();
+        for routed in requests {
+            let item = routed.item();
+            if report.contains_key(&item.to_string()) || !checked.insert(item.clone()) {
                 continue;
             }
-            match self.recorded(root, request)? {
+            match self.recorded(root, routed)? {
                 Some(more) => pairs.extend(more),
-                None => stale.push(request),
-            }
-        }
-        if !stale.is_empty() {
-            // The output directory holds other files where the recorded
-            // outputs of these items should be, such as the packages of
-            // another option set. Build them again, so that exactly what
-            // this configuration asked for is published.
-            let items = stale
-                .iter()
-                .map(|request| request.item())
-                .collect::<BTreeSet<_>>();
-            let names = items.iter().cloned().collect::<Vec<_>>().join(", ");
-            let mut again = vec![
-                "--json".to_owned(),
-                "--root".to_owned(),
-                root.path().to_string_lossy().into_owned(),
-                "--recipes".to_owned(),
-                snapshot_dir(self.env, blake3)
-                    .to_string_lossy()
-                    .into_owned(),
-            ];
-            for request in &stale {
-                for set in request.sets() {
-                    again.push("--set".to_owned());
-                    again.push(set);
+                None => {
+                    stale_items.insert(item);
                 }
             }
-            again.extend(Self::context_arguments(
-                self.options.dep_options,
-                self.values,
-                &stale.iter().map(|r| r.view.as_str()).collect(),
-            ));
-            again.push("build".to_owned());
-            again.push("--rebuild".to_owned());
-            again.extend(items.iter().cloned());
+        }
+        if !stale_items.is_empty() {
+            let stale: Vec<_> = requests
+                .iter()
+                .filter(|r| stale_items.contains(&r.item()))
+                .collect();
+            let names = item_labels(stale.iter().copied());
+            let again = self.build_arguments(roots, stale.iter().copied(), root, true);
             let report = self.build_once(&again, &names)?;
-            for item in &items {
-                if !report.contains_key(item) {
-                    return Err(Failure::new(
-                        exit::FAILURE,
-                        format!(
-                            "the rebuild of {item} reports nothing, which is an internal error"
-                        ),
-                    ));
+            for item in stale_items {
+                if !report.contains_key(&item.to_string()) {
+                    return Err(Failure::general(format!(
+                        "the rebuild of {item} reports nothing"
+                    )));
                 }
             }
             pairs.extend(self.reported(root, &report)?);
         }
         self.publish_outputs(&pairs, requests)?;
         let mut names: Vec<Name> = Vec::new();
-        for request in requests {
-            if !names.contains(&request.name) {
-                names.push(request.name.clone());
+        for routed in requests {
+            if !names.contains(&routed.request.name) {
+                names.push(routed.request.name.clone());
             }
         }
         self.built.names.extend(names);
@@ -728,14 +701,58 @@ impl<'a> Run<'a> {
         self.exec_seed(root, &refs)
     }
 
-    fn publish_outputs(&self, pairs: &[PackageFile], requests: &[Request]) -> Result<(), Failure> {
+    fn build_arguments<'r>(
+        &self,
+        roots: &Roots,
+        routed: impl Iterator<Item = &'r Routed>,
+        root: &BuildRoot,
+        rebuild: bool,
+    ) -> Vec<OsString> {
+        let mut arguments = vec!["--json".into(), "--root".into(), root.path().into()];
+        for (name, path) in roots {
+            let mut named = OsString::from(name.as_str());
+            named.push("=");
+            named.push(path);
+            arguments.extend(["--recipes".into(), named]);
+        }
+        let mut items = BTreeSet::new();
+        let mut sets = BTreeSet::new();
+        let mut views = BTreeSet::new();
+        for r in routed {
+            items.insert(r.item());
+            views.insert(r.request.view.as_str());
+            for (option, value) in &r.request.values {
+                sets.insert(format!("{}.{option}={value}", r.origin));
+            }
+        }
+        for set in sets {
+            arguments.extend(["--set".into(), set.into()]);
+        }
+        arguments.extend(
+            Self::context_arguments(self.options.dep_options, self.values, &views)
+                .into_iter()
+                .map(OsString::from),
+        );
+        arguments.push("build".into());
+        if rebuild {
+            arguments.push("--rebuild".into());
+        }
+        arguments.extend(
+            items
+                .into_iter()
+                .map(|i| OsString::from(format!("{}:{}", i.name, i.variant))),
+        );
+        arguments
+    }
+
+    fn publish_outputs(&self, pairs: &[PackageFile], requests: &[Routed]) -> Result<(), Failure> {
         let expected: Vec<_> = requests
             .iter()
-            .map(|request| ExpectedOutput {
-                name: &request.name,
-                origin: &request.name,
-                variant: request.variant,
-                values: &request.values,
+            .map(|routed| ExpectedOutput {
+                name: &routed.request.name,
+                origin: &routed.origin,
+                variant: routed.request.variant,
+                values: &routed.request.values,
             })
             .collect();
         Local::of(self.env.root.path()).add(pairs, &expected)?;
@@ -747,7 +764,7 @@ impl<'a> Run<'a> {
     /// progress lines stay on standard error.
     fn build_once(
         &self,
-        arguments: &[String],
+        arguments: &[OsString],
         names: &str,
     ) -> Result<BTreeMap<String, Reported>, Failure> {
         let output = self.exec_captured(arguments)?;
@@ -812,14 +829,14 @@ impl<'a> Run<'a> {
     fn recorded(
         &self,
         root: &BuildRoot,
-        request: &Request,
+        routed: &Routed,
     ) -> Result<Option<Vec<PackageFile>>, Failure> {
-        let item = laft_build::Item::new(request.name.clone(), request.variant);
+        let item = routed.item();
         let stored = root.db().latest(&item).map_err(build_failure)?;
         let Some(stored) = stored else {
             return Ok(None);
         };
-        if stored.record.item != item || stored.record.inputs.options != request.values {
+        if stored.record.item != item || stored.record.inputs.options != routed.request.values {
             return Ok(None);
         }
         let path = self.output_file(root, &stored.buildinfo)?;
@@ -903,7 +920,7 @@ impl<'a> Run<'a> {
     /// Runs the `laft-build` binary next to this program with
     /// `arguments`, capturing its standard output, as the build account
     /// when this process is root.
-    fn exec_captured(&self, arguments: &[String]) -> Result<std::process::Output, Failure> {
+    fn exec_captured(&self, arguments: &[OsString]) -> Result<std::process::Output, Failure> {
         let exe = std::env::current_exe()
             .map_err(|e| Failure::new(exit::FAILURE, format!("the program directory: {e}")))?
             .parent()
@@ -1027,15 +1044,25 @@ fn parse_report(bytes: &[u8]) -> Result<BTreeMap<String, Reported>, Failure> {
     Ok(out)
 }
 
+fn item_labels<'r>(requests: impl Iterator<Item = &'r Routed>) -> String {
+    requests
+        .map(Routed::item)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .map(|i| i.to_string())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// The groups in an order in which every group comes after the groups
 /// whose packages it waits for. The edges are the group keys `waiting`
 /// carries.
 fn order(
-    groups: &BTreeMap<(Blake3Hash, String), Vec<Request>>,
-    waiting: &BTreeMap<(Blake3Hash, String), BTreeSet<(Blake3Hash, String)>>,
-) -> Result<Vec<(Blake3Hash, String)>, Failure> {
+    groups: &BTreeMap<GroupKey, Vec<Routed>>,
+    waiting: &BTreeMap<GroupKey, BTreeSet<GroupKey>>,
+) -> Result<Vec<GroupKey>, Failure> {
     let mut out = Vec::new();
-    let mut left: BTreeSet<(Blake3Hash, String)> = groups.keys().cloned().collect();
+    let mut left: BTreeSet<GroupKey> = groups.keys().cloned().collect();
     while !left.is_empty() {
         let next = left
             .iter()
