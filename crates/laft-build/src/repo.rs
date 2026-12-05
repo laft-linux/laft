@@ -39,7 +39,7 @@ pub struct Profile {
 /// `recipes/<name>/package.stav` file per package.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecipeRepo {
-    /// The repository name, the label of its `recipe_repo` block.
+    /// The supplied name, or the label of the `recipe_repo` block.
     pub name: Name,
     /// The directory, with symbolic links resolved.
     pub path: PathBuf,
@@ -123,6 +123,7 @@ pub struct PublishSet {
 #[derive(Debug, Clone)]
 pub struct Repos {
     repos: Vec<RecipeRepo>,
+    named: BTreeSet<Name>,
     packages: BTreeMap<Name, Vec<usize>>,
 }
 
@@ -159,51 +160,74 @@ impl Repos {
     /// earlier in the list) and `R003` (a recipe directory whose name is
     /// not a package name).
     pub fn open(paths: &[impl AsRef<Path>]) -> Result<Self, Error> {
-        let repos = paths
-            .iter()
-            .map(|path| RecipeRepo::open(path.as_ref()))
-            .collect::<Result<Vec<_>, _>>()?;
-        let mut problems = Vec::new();
-        for (index, repo) in repos.iter().enumerate() {
-            for base in &repo.extends {
-                if !repos[..index].iter().any(|r| r.name == *base) {
-                    problems.push(Problem::new(
-                        "R004",
-                        format!(
-                            "recipe repository {} extends {base}, which is not listed before it",
-                            repo.name
-                        ),
-                    ));
-                }
-            }
-        }
-        Self::collect(repos, problems)
+        Self::open_ordered(paths.iter().map(|path| (path.as_ref(), None)))
     }
 
-    /// Opens the repositories `repos`, lowest priority first, each under
-    /// the name it is paired with instead of the label of its
-    /// `recipe_repo` block. The `extends` of the descriptors are not
-    /// checked, because the caller decides what each repository overlays.
+    /// Opens recipe repositories in merge order, with optional explicit names.
+    /// A named root uses the supplied name and order instead of its descriptor
+    /// name and `extends`. Bare roots must extend only earlier roots.
     ///
     /// # Errors
     ///
-    /// As [`Repos::open`], except that `extends` is never a problem.
+    /// Returns the same descriptor and repository errors as [`Repos::open`].
+    pub fn open_ordered<'a>(
+        roots: impl IntoIterator<Item = (&'a Path, Option<&'a Name>)>,
+    ) -> Result<Self, Error> {
+        let mut repos: Vec<RecipeRepo> = Vec::new();
+        let mut named = BTreeSet::new();
+        let mut problems = Vec::new();
+        for (path, name) in roots {
+            let mut repo = RecipeRepo::open(path)?;
+            if let Some(name) = name {
+                repo.name = name.clone();
+                named.insert(name.clone());
+            } else {
+                for base in &repo.extends {
+                    if !repos.iter().any(|r| r.name == *base) {
+                        problems.push(Problem::new(
+                            "R004",
+                            format!(
+                                "recipe repository {} extends {base}, which is not listed before it",
+                                repo.name
+                            ),
+                        ));
+                    }
+                }
+            }
+            repos.push(repo);
+        }
+        Self::collect(repos, named, problems)
+    }
+
+    /// Opens `repos` in merge order under their supplied names. Descriptor
+    /// `extends` is not checked because the caller chooses the roots.
+    ///
+    /// # Errors
+    ///
+    /// As [`Repos::open`], except that missing earlier bases are allowed.
     pub fn open_as(repos: &[(Name, PathBuf)]) -> Result<Self, Error> {
-        let repos = repos
-            .iter()
-            .map(|(name, path)| {
-                RecipeRepo::open(path).map(|repo| RecipeRepo {
-                    name: name.clone(),
-                    ..repo
-                })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        Self::collect(repos, Vec::new())
+        Self::open_ordered(
+            repos
+                .iter()
+                .map(|(name, path)| (path.as_path(), Some(name))),
+        )
+    }
+
+    pub(crate) fn reopen(&self) -> Result<Self, Error> {
+        Self::open_ordered(
+            self.repos
+                .iter()
+                .map(|repo| (repo.path.as_path(), self.named.get(&repo.name))),
+        )
     }
 
     /// The repositories `opened`, with the problems already found, after
     /// recording every name used twice and indexing their recipes.
-    fn collect(opened: Vec<RecipeRepo>, mut problems: Vec<Problem>) -> Result<Self, Error> {
+    fn collect(
+        opened: Vec<RecipeRepo>,
+        named: BTreeSet<Name>,
+        mut problems: Vec<Problem>,
+    ) -> Result<Self, Error> {
         let mut repos: Vec<RecipeRepo> = Vec::new();
         let mut packages: BTreeMap<Name, Vec<usize>> = BTreeMap::new();
         for repo in opened {
@@ -220,7 +244,11 @@ impl Repos {
             repos.push(repo);
         }
         if problems.is_empty() {
-            Ok(Self { repos, packages })
+            Ok(Self {
+                repos,
+                named,
+                packages,
+            })
         } else {
             Err(Error::Problems(problems))
         }

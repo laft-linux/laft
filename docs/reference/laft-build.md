@@ -11,7 +11,7 @@ laft-build [OPTIONS] <COMMAND>
 | Option | Meaning |
 |---|---|
 | `--root <DIR>` | The build root. Defaults to `$LAFT_BUILD_ROOT`, then to `$XDG_DATA_HOME/laft-build` or `~/.local/share/laft-build`. |
-| `--recipes <DIR>` | A recipe repository, lowest priority first. Repeat for overlays. Defaults to the colon separated list in `$LAFT_RECIPES`. The `stage` command takes its repository from the stage file instead. |
+| `--recipes [NAME=]DIR` | A recipe repository, lowest priority first. Repeat for overlays. An explicit `NAME` replaces the descriptor label in the build record and uses the given merge order instead of checking that root’s `extends` list. Defaults to the colon separated list in `$LAFT_RECIPES`. The `stage` command takes its repository from the stage file instead. |
 | `--json` | Print machine readable JSON on standard output, and progress on standard error. |
 
 Global options go before the command. The system that `bootstrap` and `stage` build is their `--target`, after the command, so `--root` always names the build root:

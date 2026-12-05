@@ -13,9 +13,10 @@ pub(crate) struct Cli {
     #[arg(long, value_name = "DIR")]
     pub(crate) root: Option<PathBuf>,
     /// A recipe repository, lowest priority first. Repeat for overlays.
+    /// With NAME=DIR, use NAME and the supplied merge order.
     /// Defaults to the colon separated list in `$LAFT_RECIPES`. The
     /// `stage` command takes its repository from the stage file instead.
-    #[arg(long = "recipes", value_name = "DIR")]
+    #[arg(long = "recipes", value_name = "[NAME=]DIR")]
     pub(crate) recipes: Vec<PathBuf>,
     /// Print machine readable JSON on standard output.
     #[arg(long)]

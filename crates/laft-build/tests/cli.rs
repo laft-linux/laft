@@ -699,3 +699,49 @@ fn the_interfaces_are_printed_by_name_and_installed_together() {
     let installed = dir.path().join("data/stav/hosts/laft/stage.stav");
     assert_eq!(std::fs::read_to_string(installed).expect("readable"), stage);
 }
+
+#[test]
+fn named_recipe_roots_merge_under_the_names_supplied_on_the_command_line() {
+    let dir = laft_test::tempdir();
+    let base = support::core();
+    let overlay = support::write_repo(
+        &dir.path().join("overlay"),
+        "descriptor-overlay",
+        "  extends = [\"unrelated-base\"]\n",
+        &[(
+            "recipes/ripgrep/package.stav",
+            "package ripgrep { summary = force(\"merged\") }\n",
+        )],
+    );
+    let output = without_recipes(
+        dir.path(),
+        &[
+            "--recipes",
+            &format!("main={}", base.display()),
+            "--recipes",
+            &format!("mine={}", overlay.display()),
+            "--json",
+            "eval",
+            "ripgrep:dynamic",
+        ],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let recipes: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(recipes[0]["repos"], serde_json::json!(["main", "mine"]));
+    assert_eq!(recipes[0]["meta"]["summary"], "merged");
+    assert_eq!(recipes[0]["env"]["RECIPE"], "/build/recipes/main/ripgrep");
+
+    let bare_overlay = without_recipes(
+        dir.path(),
+        &[
+            "--recipes",
+            &format!("main={}", base.display()),
+            "--recipes",
+            overlay.to_str().expect("a UTF-8 test path"),
+            "eval",
+            "ripgrep:dynamic",
+        ],
+    );
+    assert!(!bare_overlay.status.success(), "{bare_overlay:?}");
+    assert!(String::from_utf8_lossy(&bare_overlay.stderr).contains("extends unrelated-base"));
+}

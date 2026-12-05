@@ -156,7 +156,12 @@ fn only_contributing_repositories_are_captured_in_overlay_order_at_session_start
         "  extends = [\"core\"]\n",
         &[("recipes/hello/package.stav", "package hello {}\n")],
     );
-    let repos = Repos::open(&[&base, &unrelated, &top]).unwrap();
+    let repos = Repos::open_as(&[
+        (support::name("main"), base.clone()),
+        (support::name("unrelated"), unrelated),
+        (support::name("mine"), top),
+    ])
+    .unwrap();
     let recipe = support::evaluate(&repos, "hello").remove(0);
     let root = BuildRoot::new(dir.path().join("build"));
     let sources = sources(&root);
@@ -174,7 +179,7 @@ fn only_contributing_repositories_are_captured_in_overlay_order_at_session_start
             .iter()
             .map(|state| state.name.as_str())
             .collect::<Vec<_>>(),
-        ["core", "top"]
+        ["main", "mine"]
     );
     assert_eq!(states[0].commit.as_ref(), Some(&parent));
     assert!(

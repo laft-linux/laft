@@ -40,7 +40,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
 use std::io::{self, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, SystemTime};
@@ -183,22 +183,30 @@ fn run(cli: Cli) -> Result<(), Failure> {
         }
         _ => {}
     }
-    let paths = if cli.recipes.is_empty() {
+    let roots = if cli.recipes.is_empty() {
         std::env::var("LAFT_RECIPES")
             .unwrap_or_default()
             .split(':')
             .filter(|p| !p.is_empty())
-            .map(PathBuf::from)
+            .map(|p| (PathBuf::from(p), None))
             .collect()
     } else {
         cli.recipes
+            .into_iter()
+            .map(recipe_root)
+            .collect::<Result<Vec<_>, _>>()?
     };
-    if paths.is_empty() {
+    if roots.is_empty() {
         return Err(Failure::Usage(
-            "no recipe repository: pass --recipes DIR or set LAFT_RECIPES".into(),
+            "no recipe repository: pass --recipes [NAME=]DIR or set LAFT_RECIPES".into(),
         ));
     }
-    let repos = Repos::open(&paths).map_err(|e| Failure::Usage(e.to_string()))?;
+    let repos = Repos::open_ordered(
+        roots
+            .iter()
+            .map(|(path, name)| (path.as_path(), name.as_ref())),
+    )
+    .map_err(|e| Failure::Usage(e.to_string()))?;
     let set = sets("--set", &cli.set)?;
     check_packages(&repos, &set)?;
     let option = sets("--option", &cli.option)?;
@@ -399,6 +407,24 @@ fn check_packages(
         }
     }
     Ok(())
+}
+
+/// A leading package name followed by `=` names the recipe root.
+fn recipe_root(path: PathBuf) -> Result<(PathBuf, Option<Name>), Failure> {
+    let bytes = path.as_os_str().as_bytes();
+    if let Some(at) = bytes.iter().position(|b| *b == b'=')
+        && let Ok(text) = std::str::from_utf8(&bytes[..at])
+        && let Ok(name) = text.parse()
+    {
+        let dir = &bytes[at + 1..];
+        if dir.is_empty() {
+            return Err(Failure::Usage(format!(
+                "--recipes {name}= needs a directory"
+            )));
+        }
+        return Ok((PathBuf::from(std::ffi::OsStr::from_bytes(dir)), Some(name)));
+    }
+    Ok((path, None))
 }
 
 /// The recipes `texts` name, each `<name>` for every variant it builds or

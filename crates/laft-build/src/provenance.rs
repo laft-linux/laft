@@ -50,8 +50,8 @@ pub(crate) fn capture_recipe<'a>(repos: &'a Repos, recipe: &Recipe) -> RecipeCap
         .zip(&mut warned)
         .map(|(repo, warned)| capture(repo, warned))
         .collect();
-    let paths: Vec<_> = repos.repos().iter().map(|repo| &repo.path).collect();
-    let matches = Repos::open(&paths)
+    let matches = repos
+        .reopen()
         .and_then(|current| current.evaluate_with(&recipe.name, &recipe.option_values))
         .is_ok_and(|evaluation| {
             evaluation
