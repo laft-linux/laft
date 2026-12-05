@@ -139,7 +139,18 @@ impl ViewOptions {
                 .as_slice()
                 .iter()
                 .all(|c| meta.options.get(c.name()).is_some_and(|v| c.matches(v)))
-            && self.accepts(reference.name(), &meta.options)
+            && self.accepts_output(&meta.origin, &meta.name, &meta.options)
+    }
+
+    /// Whether the recorded values meet the fixes for both the recipe origin
+    /// and the output name. Conflicting fixes cannot both match.
+    pub fn accepts_output(
+        &self,
+        origin: &Name,
+        output: &Name,
+        options: &BTreeMap<String, OptionValue>,
+    ) -> bool {
+        self.accepts(output, options) && (origin == output || self.accepts(origin, options))
     }
 
     /// Whether the package records each option value fixed for its name.
@@ -632,9 +643,15 @@ pub fn select(
     options: &ViewOptions,
     buildable: Vec<laft_resolve::Buildable>,
 ) -> Result<Selection, laft_resolve::Error> {
+    // Keep output-name fixes in the resolver so it can diagnose their conflicts.
+    let origin_matches = |entry: &StoreEntry| {
+        let meta = &entry.meta;
+        meta.origin == meta.name || options.accepts(&meta.origin, &meta.options)
+    };
     let mut declarations = BTreeMap::new();
     let mut packages: Vec<IndexEntry> = entries
         .iter()
+        .filter(|entry| origin_matches(entry))
         .map(|e| {
             if let Some(decls) = options.declarations.get(&e.meta.name)
                 && !declarations.contains_key(&e.meta.name)
@@ -687,7 +704,7 @@ pub fn select(
             origin: origin.to_owned(),
         })
         .collect();
-    if let Some(pinned) = pinned {
+    if let Some(pinned) = pinned.filter(|entry| origin_matches(entry)) {
         input.installed.insert(
             pinned.meta.name.clone(),
             Installed {
@@ -790,22 +807,7 @@ pub fn key_inputs_from(
             .unwrap_or(&[]);
         let newest = entries
             .iter()
-            .filter(|e| {
-                e.meta.name == *link.name()
-                    && e.meta.variant == link.variant()
-                    && link.prefix().is_none_or(|p| p.matches(&e.meta.version))
-                    && link
-                        .options()
-                        .as_slice()
-                        .iter()
-                        .all(|c| e.meta.options.get(c.name()).is_some_and(|v| c.matches(v)))
-                    && request.is_none_or(|request| {
-                        request
-                            .fixed
-                            .iter()
-                            .all(|(option, fixed)| e.meta.options.get(option) == Some(&fixed.value))
-                    })
-            })
+            .filter(|entry| options.matches(link, &entry.meta))
             .min_by(|a, b| {
                 (&b.meta.version, b.meta.rev)
                     .cmp(&(&a.meta.version, a.meta.rev))

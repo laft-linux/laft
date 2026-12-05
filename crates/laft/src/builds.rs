@@ -948,7 +948,9 @@ impl<'a> Run<'a> {
                             .admission
                             .authorizes(name, &laft_build::Item::of(recipe)))
                     && overlays::output_names(recipe)?.contains(name)
-                    && scan.options.accepts(name, &recipe.option_values)
+                    && scan
+                        .options
+                        .accepts_output(&recipe.name, name, &recipe.option_values)
                 {
                     let b = buildable(name, recipe);
                     if need.build_matches(&b) {
@@ -1012,7 +1014,7 @@ impl<'a> Run<'a> {
             return Ok(None);
         };
         Ok((overlays::output_names(recipe)?.contains(name)
-            && options.accepts(name, &recipe.option_values))
+            && options.accepts_output(source.origin(), name, &recipe.option_values))
         .then(|| buildable(name, recipe)))
     }
 
@@ -1716,16 +1718,14 @@ impl Need {
     }
 
     fn matches(&self, meta: &laft_pkg::Meta, options: &view::ViewOptions) -> bool {
-        options.accepts(&meta.name, &meta.options)
-            && match self {
-                Self::View(reference) => {
-                    options.matches(reference, meta) && options.accepts(&meta.origin, &meta.options)
-                }
-                Self::Dep(dep) => satisfies(meta, dep),
-                Self::Bounds(name, deps) => {
-                    *name == meta.name && deps.iter().all(|dep| satisfies(meta, dep))
-                }
+        let accepts = || options.accepts_output(&meta.origin, &meta.name, &meta.options);
+        match self {
+            Self::View(reference) => options.matches(reference, meta),
+            Self::Dep(dep) => accepts() && satisfies(meta, dep),
+            Self::Bounds(name, deps) => {
+                *name == meta.name && accepts() && deps.iter().all(|dep| satisfies(meta, dep))
             }
+        }
     }
 
     fn build_matches(&self, b: &Buildable) -> bool {

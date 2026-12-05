@@ -610,7 +610,7 @@ impl<'a> Builder<'a> {
                 && !use_published.contains(&Item::of(recipe))
                 && values
                     .as_ref()
-                    .is_none_or(|v| v.accepts(r.name(), &recipe.option_values))
+                    .is_none_or(|v| v.accepts_output(&recipe.name, r.name(), &recipe.option_values))
         })
         .map_err(problems)?;
         let (graph, unsatisfied) = if open {
@@ -659,7 +659,11 @@ impl<'a> Builder<'a> {
                             .filter(|item| {
                                 graph.recipe(item).is_some_and(|producer| {
                                     admission.supplies(&reference, producer)
-                                        && values.accepts(reference.name(), &producer.option_values)
+                                        && values.accepts_output(
+                                            &producer.name,
+                                            reference.name(),
+                                            &producer.option_values,
+                                        )
                                 })
                             })
                             .map(|item| (*item).clone()),

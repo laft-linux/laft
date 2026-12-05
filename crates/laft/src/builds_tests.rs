@@ -4017,3 +4017,157 @@ package greet {
         .unwrap();
     assert!(plan.upstream.is_empty() && plan.imports.is_empty());
 }
+
+mod published_split_context {
+    use super::*;
+    use laft_config::DepOptions;
+
+    #[test]
+    fn named_runtime_dependency_uses_the_origins_fixed_options() {
+        check("greet-extra", DepOptions::Context);
+    }
+
+    #[test]
+    fn runtime_capability_uses_the_origins_fixed_options() {
+        check("virtual:greet-extension", DepOptions::Context);
+    }
+
+    #[test]
+    fn defaults_ignore_the_named_views_fixed_options() {
+        check("greet-extra", DepOptions::Defaults);
+    }
+
+    fn check(dependency: &str, dep_options: DepOptions) {
+        let dir = laft_test::tempdir();
+        let Some(Round {
+            env,
+            mut snapshots,
+            mut indexes,
+            mut request,
+            www,
+            ..
+        }) = round_of(dir.path())
+        else {
+            return;
+        };
+        let consumer = br#"package hello {
+  version = "1.0"
+  summary = "The split consumer"
+  license = [MIT]
+  build_deps = [bridge]
+  empty = true
+  build custom {}
+  env = { LD_LIBRARY_PATH = "/usr/lib" }
+  phases {
+    install = "test -f /usr/share/greet/extra.txt"
+  }
+}
+"#;
+        let bytes = archive_of(
+            dir.path(),
+            &[
+                ("recipes.stav", b"recipe_repo core {}\n"),
+                ("recipes/hello/package.stav", consumer),
+            ],
+        );
+        let snapshot = source_of(&bytes).snapshot;
+        fs::write(www.join(&snapshot.file), bytes).unwrap();
+        snapshots
+            .get_mut(&(request.name.clone(), request.variant))
+            .unwrap()
+            .snapshot = snapshot.clone();
+        let index = &mut indexes[0].accepted.index;
+        index.recipes = Some(snapshot);
+        index
+            .packages
+            .retain(|entry| entry.meta.name.as_str() != "greet");
+
+        let mut bridge_meta = meta_of("bridge", "1.0");
+        bridge_meta.depends.push(dependency.parse().unwrap());
+        let bridge = publish_with_meta(&www, bridge_meta, &[]);
+        let origin: Name = "greet".parse().unwrap();
+        let split = |version, tool| {
+            let mut meta = meta_of("greet-extra", version);
+            meta.origin = origin.clone();
+            meta.options
+                .insert("tool".to_owned(), OptionValue::Bool(tool));
+            if dependency == "virtual:greet-extension" {
+                meta.provides.push(dependency.parse().unwrap());
+            }
+            publish_with_meta(
+                &www,
+                meta,
+                &[("usr/share/greet/extra.txt", b"extra", 0o444)],
+            )
+        };
+        let correct = split("1.0", true);
+        let wrong = split("2.0", false);
+        assert_ne!(correct.id, wrong.id);
+        assert!(wrong.meta.version > correct.meta.version);
+        index.packages.extend([bridge.clone(), correct.clone()]);
+
+        let root = ensure_build_root(&env).unwrap();
+        laft_build::seed(&root, &www.join(&wrong.file)).unwrap();
+        let residents = view::store_entries(&root.store()).unwrap();
+        let resident_splits: Vec<_> = residents
+            .iter()
+            .filter(|entry| entry.meta.name == correct.meta.name)
+            .map(|entry| (entry.id, &entry.meta))
+            .collect();
+        assert_eq!(resident_splits, [(wrong.id, &wrong.meta)]);
+
+        let tools: Name = "tools".parse().unwrap();
+        request.view = tools.to_string();
+        let values = BTreeMap::from([(
+            tools,
+            laft_config::OptionValues {
+                fixed: BTreeMap::from([(
+                    origin,
+                    BTreeMap::from([(
+                        "tool".to_owned(),
+                        laft_config::FixedSetting {
+                            value: OptionValue::Bool(true),
+                            origin: "the tools test view".to_owned(),
+                        },
+                    )]),
+                )]),
+                preferred: BTreeMap::new(),
+            },
+        )]);
+        let expected = match dep_options {
+            DepOptions::Context => &correct,
+            DepOptions::Defaults => &wrong,
+        };
+        let built = run(
+            &env,
+            std::slice::from_ref(&request),
+            Sources::snapshots(&snapshots),
+            &indexes,
+            &laft_config::Build {
+                dep_options,
+                ..build_options()
+            },
+            &values,
+            &Publication::default(),
+        )
+        .expect("the consumer builds with either split payload");
+        assert_eq!(built.names, [request.name]);
+
+        let bytes = fs::read(root.out().join("hello-1.0-r1.buildinfo.json")).unwrap();
+        let info = Buildinfo::from_json(&bytes).unwrap();
+        for entry in [&bridge, expected] {
+            let selected: Vec<_> = info
+                .build_view
+                .iter()
+                .filter(|package| package.name == entry.meta.name)
+                .map(|package| package.id)
+                .collect();
+            assert_eq!(
+                selected,
+                [entry.id],
+                "{} in the child build view",
+                entry.meta.name
+            );
+        }
+    }
+}

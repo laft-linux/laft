@@ -370,6 +370,55 @@ fn key_inputs_follow_the_option_constraints_of_the_link() {
 }
 
 #[test]
+fn the_link_key_and_view_respect_the_split_origins_fixed_options() {
+    let dir = laft_test::tempdir();
+    let store = store_with_base(dir.path());
+    let add = |version, llvm| {
+        TestPkg {
+            origin: Some("mesa"),
+            version,
+            options: BTreeMap::from([("llvm".to_owned(), OptionValue::Bool(llvm))]),
+            ..TestPkg::new("mesa-extra")
+        }
+        .add(&store, &dir.path().join(version))
+    };
+    let expected = add("1.0", false);
+    assert_ne!(expected, add("2.0", true));
+    let mut options = no_options();
+    options.values.insert(
+        name("mesa"),
+        OptionRequest {
+            fixed: BTreeMap::from([(
+                "llvm".to_owned(),
+                FixedValue {
+                    value: OptionValue::FALSE,
+                    origin: "the build view".to_owned(),
+                },
+            )]),
+            ..Default::default()
+        },
+    );
+    let mut recipe = recipe("app");
+    recipe.link_deps = refs(&["mesa-extra"]);
+    let inputs = key_inputs(&recipe, &store, &none(), &options).unwrap();
+    assert_eq!(
+        inputs.links[0].options.get("llvm"),
+        Some(&OptionValue::FALSE)
+    );
+    let view = assemble(
+        &store,
+        &none(),
+        &recipe,
+        false,
+        &dir.path().join("view"),
+        None,
+        &options,
+    )
+    .unwrap();
+    assert!(view.packages.iter().any(|p| p.id == expected));
+}
+
+#[test]
 fn the_view_takes_an_alternative_from_its_highest_priority_member() {
     let dir = laft_test::tempdir();
     let store = store_with_base(dir.path());

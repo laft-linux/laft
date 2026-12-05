@@ -136,7 +136,7 @@ The banner flies.
 shout=true
 ```
 
-This is `build { dep_options = context }`, the default: the build dependencies of a local build resolve with the option values of the view the package is built for, so a build sees the same features that the running system has. A local build for the initrd uses the system view's option context. Requests with different dependency option settings run in separate build groups, even when they use the same recipes. `dep_options = defaults` resolves build dependencies with the declared defaults instead, which can save builds when the difference does not matter for what is built.
+This is `build { dep_options = context }`, the default: the build dependencies of a local build resolve with the option values of the view the package is built for, so a build sees the same features that the running system has. A local build for the initrd uses the system view's option context. A split used as a build dependency must record the values fixed for both its recipe origin and its output name. This also applies to transitive dependencies and capability providers. Requests with different dependency option settings run in separate build groups, even when they use the same recipes. `dep_options = defaults` resolves build dependencies with the declared defaults instead, which can save builds when the difference does not matter for what is built.
 
 The results stay in the local repository, so the next `apply` builds nothing:
 
