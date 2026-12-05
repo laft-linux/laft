@@ -1420,7 +1420,7 @@ package routepkg {
         assert_eq!(routes.get(&doc, variant).unwrap().recipe.name, origin);
         assert!(routes.get(&removed, variant).is_none());
     }
-    let overlays = OverlayInputs::of(&merged, &indexes).unwrap();
+    let overlays = OverlayInputs::of(&ViewRoutes::of(&merged, &indexes).unwrap());
     assert_eq!(overlays.origins.get(&extra).copied(), Some(&origin));
     assert_eq!(overlays.origins.get(&removed).copied(), Some(&origin));
 
@@ -1555,7 +1555,7 @@ fn resolve_route_fixture<'i>(
     installed: &'i InstalledMetas,
     host: &laft_activate::Host,
 ) -> Result<Resolved<'i>, Failure> {
-    let overlays = OverlayInputs::of(merged, indexes)?;
+    let overlays = OverlayInputs::of(&ViewRoutes::of(merged, indexes)?);
     let context = ViewContext {
         options,
         buildable: &[],

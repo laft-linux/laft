@@ -14,7 +14,7 @@ use laft_svc::ServiceSet;
 
 use crate::env::RepoIndex;
 use crate::failure::Failure;
-use crate::overlays::{self, Routes, ViewMerges};
+use crate::overlays::{Routes, ViewRoutes};
 
 /// The view name of the system view.
 pub(crate) const SYSTEM: &str = "system";
@@ -323,29 +323,19 @@ pub(crate) struct OverlayInputs<'a> {
 }
 
 impl<'a> OverlayInputs<'a> {
-    /// Projects each view's evaluated routes into build offers. Ownership
-    /// includes every view's outputs and the owner's indexed removed splits.
-    ///
-    /// # Errors
-    ///
-    /// Fails on invalid split names or conflicting ownership across origins.
-    pub(crate) fn of(merges: &'a ViewMerges, indexes: &[RepoIndex]) -> Result<Self, Failure> {
-        let system = Routes::of(&merges.system, indexes)?;
-        let mut origins = system.origins().clone();
-        let mut named = BTreeMap::new();
-        for (view, overrides) in merges.named() {
-            let routes = Routes::for_view(&merges.system, overrides)?;
-            for (name, &origin) in routes.origins() {
-                overlays::claim(&mut origins, name.clone(), origin)?;
-            }
-            named.insert(view.clone(), Self::offers(&routes));
-        }
-        Ok(Self {
-            origins,
-            system: Self::offers(&system),
-            named,
+    /// Projects each view's evaluated routes into build offers, preserving the
+    /// global ownership of outputs even where that view has no route.
+    pub(crate) fn of(routes: &ViewRoutes<'a>) -> Self {
+        Self {
+            origins: routes.origins().clone(),
+            system: Self::offers(routes.system()),
+            named: routes
+                .named()
+                .iter()
+                .map(|(name, view)| (name.clone(), Self::offers(view)))
+                .collect(),
             artifacts: BTreeSet::new(),
-        })
+        }
     }
 
     fn offers(routes: &Routes<'_>) -> BTreeMap<Name, laft_resolve::Overlaid> {

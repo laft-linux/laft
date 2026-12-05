@@ -115,7 +115,8 @@ fn compute<'i>(
     let host = host(env, &loaded.config);
     let (buildable, snapshots) = resolve::buildables(indexes);
     let no_merges = crate::overlays::ViewMerges::default();
-    let overlays = resolve::OverlayInputs::of(&no_merges, indexes)?;
+    let no_routes = crate::overlays::ViewRoutes::of(&no_merges, indexes)?;
+    let overlays = resolve::OverlayInputs::of(&no_routes);
     let context = resolve::ViewContext {
         options: &loaded.options,
         buildable: &buildable,
@@ -381,7 +382,7 @@ pub(crate) fn apply(env: &Env, request: &Request) -> Result<u8, Failure> {
         let built = crate::builds::run(
             env,
             &requests,
-            crate::builds::Sources::new(&planned.snapshots, &BTreeMap::new(), &indexes)?,
+            crate::builds::Sources::new(&planned.snapshots, crate::overlays::ViewRoutes::default()),
             &indexes,
             &config.build,
             &planned.loaded.options,

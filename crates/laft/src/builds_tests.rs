@@ -501,8 +501,12 @@ fn a_published_dependency_is_not_marked_before_it_is_seeded() {
     };
     let reference = PkgRef::new("mesa".parse().expect("a name"), None, Variant::default());
     assert_eq!(
-        run.index_offers(&Need::View(reference), &view::ViewOptions::default())
-            .len(),
+        run.index_offers(
+            &Need::View(reference),
+            &view::ViewOptions::default(),
+            &run.sources.admission_for(None)
+        )
+        .len(),
         1
     );
     assert!(
@@ -536,7 +540,11 @@ fn the_seed_of_an_equal_offer_follows_the_repository_priority() {
     };
     let reference = PkgRef::new("mesa".parse().expect("a name"), None, Variant::default());
     let (_, index) = run
-        .index_offers(&Need::View(reference), &view::ViewOptions::default())
+        .index_offers(
+            &Need::View(reference),
+            &view::ViewOptions::default(),
+            &run.sources.admission_for(None),
+        )
         .into_iter()
         .next()
         .expect("an offer exists");
@@ -597,6 +605,7 @@ fn a_view_that_refuses_a_candidate_does_not_shadow_another_view() {
                 values: Run::context_values(&values, "cli"),
                 ..Default::default()
             },
+            &run.sources.admission_for(None),
         )
         .into_iter()
         .next()
@@ -609,6 +618,7 @@ fn a_view_that_refuses_a_candidate_does_not_shadow_another_view() {
                 values: Run::context_values(&values, "desk"),
                 ..Default::default()
             },
+            &run.sources.admission_for(None),
         )
         .into_iter()
         .next()
@@ -673,6 +683,7 @@ fn the_seed_runs_against_the_build_root() {
 #[test]
 fn groups_build_after_the_groups_whose_packages_they_wait_for() {
     let key = |name| GroupKey {
+        route_view: None,
         roots: vec![("core".parse().unwrap(), PathBuf::from(name))],
         values: BTreeMap::new(),
         dependencies: BTreeMap::new(),
@@ -701,6 +712,7 @@ fn groups_of_one_snapshot_build_in_the_order_of_their_values() {
     };
     let roots = vec![("core".parse().unwrap(), PathBuf::from("recipes"))];
     let key = |request: Request| GroupKey {
+        route_view: None,
         roots: roots.clone(),
         values: request.values,
         dependencies: BTreeMap::new(),
@@ -1610,11 +1622,11 @@ package hello {
         let mut static_base = routes[&(name.clone(), Variant::Dynamic)].clone();
         static_base.variant = Variant::Static;
         routes.insert((name.clone(), Variant::Static), static_base);
-        let sources = Sources::new(&routes, &stack, &indexes).unwrap();
-        assert!(sources.get(&name, Variant::Static).is_none());
+        let sources = system_sources(&routes, &stack, &indexes);
+        assert!(sources.get(None, &name, Variant::Static).is_none());
         let removed: Name = "hello-removed".parse().unwrap();
         assert!(routes.contains_key(&(removed.clone(), Variant::Dynamic)));
-        assert!(sources.get(&removed, Variant::Dynamic).is_none());
+        assert!(sources.get(None, &removed, Variant::Dynamic).is_none());
         let unavailable = Request {
             variant: Variant::Static,
             ..request.clone()
@@ -1650,7 +1662,7 @@ package hello {
         let result = run(
             &env,
             std::slice::from_ref(&request),
-            Sources::new(&routes, &stack, &indexes).unwrap(),
+            system_sources(&routes, &stack, &indexes),
             &indexes,
             &build_options(),
             &BTreeMap::new(),
@@ -1689,13 +1701,13 @@ package hello {
             );
             assert!(overlays::matches_artifact(source, &split.meta, &info));
             let local_index = [local.source().unwrap().unwrap()];
-            let mut sources = Sources::new(&routes, &stack, &local_index).unwrap();
+            let mut sources = system_sources(&routes, &stack, &local_index);
             let cold_root = BuildRoot::new(dir.path().join("cold"));
             sources
                 .qualify(&local, &cold_root, &local_index, &publication.repo_names)
                 .unwrap();
             assert!(
-                sources.admission.allowed.contains(&split.id),
+                sources.admission_for(None).allowed.contains(&split.id),
                 "a qualified local index entry can be seeded into an empty store"
             );
             let mut other_values = split.meta.clone();
@@ -2315,7 +2327,7 @@ fn the_build_view_options_follow_the_dep_options_setting() {
         "the view's fixed value replaces the snapshot default"
     );
     let (entry, _) = run
-        .index_offers(&need, &options)
+        .index_offers(&need, &options, &run.sources.admission_for(None))
         .into_iter()
         .max_by_key(|(e, _)| (&e.meta.version, e.meta.rev))
         .expect("a candidate matches");
@@ -2366,7 +2378,7 @@ fn the_build_view_options_follow_the_dep_options_setting() {
         "the snapshot default, though the view drops X11"
     );
     let (entry, _) = run
-        .index_offers(&need, &options)
+        .index_offers(&need, &options, &run.sources.admission_for(None))
         .into_iter()
         .max_by_key(|(e, _)| (&e.meta.version, e.meta.rev))
         .expect("a candidate matches");
@@ -2429,10 +2441,13 @@ fn the_origins_fixed_options_reject_a_published_split_with_other_values() {
         ..Default::default()
     };
     let need = Need::View(reference.clone());
-    assert!(run.index_offers(&need, &options).is_empty());
+    assert!(
+        run.index_offers(&need, &options, &run.sources.admission_for(None))
+            .is_empty()
+    );
     let source = run
         .sources
-        .get(reference.name(), reference.variant())
+        .get(None, reference.name(), reference.variant())
         .unwrap();
     let requested = offer_values(
         source,
@@ -2480,7 +2495,7 @@ fn runner_admission_seeds_and_builds_with_the_eligible_package_even_on_retry() {
     let run_once = || {
         let mut sources = Sources::snapshots(&snapshots);
         sources.admission.owned.insert(good.meta.name.clone());
-        sources.admission.allowed.insert(good.id);
+        sources.allowed.entry(None).or_default().insert(good.id);
         run(
             &env,
             std::slice::from_ref(&request),
@@ -2576,7 +2591,7 @@ fn runner_admission_routes_a_masked_resident_to_its_merged_producer() {
     .unwrap();
     let mut run = Run {
         env: &env,
-        sources: Sources::new(&snapshots, &merged, &indexes).unwrap(),
+        sources: system_sources(&snapshots, &merged, &indexes),
         indexes: &indexes,
         options: &build_options(),
         values: &BTreeMap::new(),
@@ -2584,15 +2599,19 @@ fn runner_admission_routes_a_masked_resident_to_its_merged_producer() {
         built: Built::default(),
         seeded: BTreeSet::new(),
     };
-    let source = run.sources.get(&request.name, request.variant).unwrap();
+    let source = run
+        .sources
+        .get(None, &request.name, request.variant)
+        .unwrap();
     let key = run.group_key(source, &request);
     let requests = [run.route(source, request).unwrap()];
-    let scan = run.scan(&key.roots, &requests, &root).unwrap();
+    let scan = run.scan(&key, &requests, &root).unwrap();
     assert!(scan.entries.iter().all(|e| e.meta.name != name));
     assert!(
         run.index_offers(
             &Need::Dep(Dep::Virtual("shell".parse().unwrap())),
-            &view::ViewOptions::default()
+            &view::ViewOptions::default(),
+            &run.sources.admission_for(None),
         )
         .is_empty()
     );
@@ -2619,11 +2638,12 @@ fn runner_admission_routes_a_masked_resident_to_its_merged_producer() {
     followed.name = "local".parse().unwrap();
     let indexes = [followed];
     run.indexes = &indexes;
-    run.sources.admission.allowed.insert(base_id);
+    run.sources.allowed.entry(None).or_default().insert(base_id);
     assert!(
         run.index_offers(
             &Need::Dep(Dep::Virtual("shell".parse().unwrap())),
-            &view::ViewOptions::default()
+            &view::ViewOptions::default(),
+            &run.sources.admission_for(None),
         )
         .is_empty()
     );
@@ -2776,7 +2796,7 @@ fn merged_split_dependency(same_group: bool, reject_split: bool) {
         let result = run(
             &env,
             std::slice::from_ref(&request),
-            Sources::new(&snapshots, &merged, &indexes).unwrap(),
+            system_sources(&snapshots, &merged, &indexes),
             &indexes,
             &build_options(),
             &values,
@@ -2813,7 +2833,7 @@ fn merged_split_dependency(same_group: bool, reject_split: bool) {
         let built = run(
             &env,
             std::slice::from_ref(&request),
-            Sources::new(&snapshots, &merged, &indexes).unwrap(),
+            system_sources(&snapshots, &merged, &indexes),
             &indexes,
             &build_options(),
             &BTreeMap::new(),
@@ -3012,7 +3032,7 @@ mod runtime_closure {
         run(
             &env,
             &[request],
-            Sources::new(&snapshots, &merged, &indexes).unwrap(),
+            system_sources(&snapshots, &merged, &indexes),
             &indexes,
             &build_options(),
             &BTreeMap::new(),
@@ -3350,6 +3370,17 @@ fn coalescing_views(dep_options: laft_config::DepOptions) {
     assert_eq!(built.names, [hello]);
 }
 
+fn system_sources<'a>(
+    snapshots: &'a SnapshotMap,
+    merged: &'a overlays::Merged,
+    indexes: &[RepoIndex],
+) -> Sources<'a> {
+    Sources::new(
+        snapshots,
+        overlays::ViewRoutes::system_only(merged, indexes).unwrap(),
+    )
+}
+
 /// The recipe repository of a path overlay for `hello`, whose explicit
 /// subpackages follow its `llvm` option: the default declares
 /// `hello-extra`, `llvm = true` declares `hello-tools` instead.
@@ -3477,7 +3508,7 @@ fn producers_authorize_the_split_the_request_values_declare() {
     let snapshots = SnapshotMap::new();
     let mut run = Run {
         env: &env,
-        sources: Sources::new(&snapshots, &configured, &indexes).expect("the routes index"),
+        sources: system_sources(&snapshots, &configured, &indexes),
         indexes: &indexes,
         options: &build_options(),
         values: &BTreeMap::new(),
@@ -3487,7 +3518,7 @@ fn producers_authorize_the_split_the_request_values_declare() {
     };
     let source = run
         .sources
-        .get(&origin, Variant::default())
+        .get(None, &origin, Variant::default())
         .expect("the merged route");
     let routed = run
         .route(
@@ -3505,7 +3536,7 @@ fn producers_authorize_the_split_the_request_values_declare() {
         routed.merged.is_some(),
         "the routed recipe records its inputs"
     );
-    let admission = run.group_admission(&[routed]);
+    let admission = run.group_admission(None, &[routed]);
     assert!(
         admission.owned.contains(&tools) && admission.owned.contains(&extra),
         "both names are reserved for the origin: {:?}",
@@ -3589,7 +3620,7 @@ fn a_later_group_uses_the_published_id_of_a_split_declared_at_request_values() {
     };
     let mut run = Run {
         env: &env,
-        sources: Sources::new(&snapshots, &configured, &indexes).unwrap(),
+        sources: system_sources(&snapshots, &configured, &indexes),
         indexes: &indexes,
         options: &build_options(),
         values: &BTreeMap::new(),
@@ -3597,7 +3628,13 @@ fn a_later_group_uses_the_published_id_of_a_split_declared_at_request_values() {
         built: Built::default(),
         seeded: BTreeSet::new(),
     };
-    assert!(run.sources.overlays.get(&tools, request.variant).is_none());
+    assert!(
+        run.sources
+            .overlays
+            .system()
+            .get(&tools, request.variant)
+            .is_none()
+    );
     let consumer = Request {
         name: worker,
         ..request.clone()
@@ -3605,10 +3642,13 @@ fn a_later_group_uses_the_published_id_of_a_split_declared_at_request_values() {
     request
         .values
         .insert("llvm".to_owned(), OptionValue::Bool(true));
-    let source = run.sources.get(&request.name, request.variant).unwrap();
-    let roots = run.roots(source);
+    let source = run
+        .sources
+        .get(None, &request.name, request.variant)
+        .unwrap();
+    let key = run.group_key(source, &request);
     let routed = run.route(source, request).unwrap();
-    run.build(&roots, &[routed], &root)
+    run.build(&key, &[routed], &root)
         .expect("the producer builds");
     let index = Local::of(env.root.path()).index().unwrap().unwrap();
     let split = index
@@ -3618,17 +3658,20 @@ fn a_later_group_uses_the_published_id_of_a_split_declared_at_request_values() {
         .unwrap();
     assert_ne!(split.id, stale.id);
     assert!(
-        run.sources.admission.admits(&tools, split.id),
+        run.sources.admission_for(None).admits(&tools, split.id),
         "the verified split must be admitted without a configured route"
     );
-    assert!(!run.sources.admission.admits(&tools, stale.id));
+    assert!(!run.sources.admission_for(None).admits(&tools, stale.id));
 
-    let source = run.sources.get(&consumer.name, consumer.variant).unwrap();
+    let source = run
+        .sources
+        .get(None, &consumer.name, consumer.variant)
+        .unwrap();
     let key = run.group_key(source, &consumer);
     let requests = [run.route(source, consumer).unwrap()];
     let plan = run.group_plan(&key, &requests, &root, false).unwrap();
     assert!(plan.upstream.is_empty() && plan.imports.is_empty());
-    run.build(&key.roots, &requests, &root)
+    run.build(&key, &requests, &root)
         .expect("the later group uses the admitted split");
     let sidecar = root.out().join("worker-1.0-r1.buildinfo.json");
     let info = Buildinfo::from_json(&fs::read(sidecar).unwrap()).unwrap();
@@ -3639,4 +3682,338 @@ fn a_later_group_uses_the_published_id_of_a_split_declared_at_request_values() {
         .map(|entry| entry.id)
         .collect();
     assert_eq!(ids, [split.id]);
+}
+
+#[test]
+fn named_view_build_discovers_and_uses_its_verified_split_without_leaking_it() {
+    let dir = laft_test::tempdir();
+    let Some(Round {
+        env,
+        mut snapshots,
+        mut indexes,
+        mut request,
+        www,
+        ..
+    }) = round_of(dir.path())
+    else {
+        return;
+    };
+    let name = |text: &str| text.parse::<Name>().unwrap();
+    let system = name(crate::resolve::SYSTEM);
+    let tools = name("tools");
+    let core = name("core");
+    let custom = name("custom");
+    let origin = name("greet");
+    let extra = name("greet-extra");
+    let enabled = BTreeMap::from([("extras".to_owned(), OptionValue::Bool(true))]);
+    let disabled = BTreeMap::from([("extras".to_owned(), OptionValue::Bool(false))]);
+
+    let consumer = br#"package hello {
+  version = "1.0"
+  summary = "The split consumer"
+  license = [MIT]
+  build_deps = [greet-extra]
+  empty = true
+  build custom {}
+  env = { LD_LIBRARY_PATH = "/usr/lib" }
+  phases {
+    install = "test -f /usr/share/greet/extra.txt"
+  }
+}
+"#;
+    let bytes = archive_of(
+        dir.path(),
+        &[
+            ("recipes.stav", b"recipe_repo core {}\n"),
+            ("recipes/hello/package.stav", consumer),
+        ],
+    );
+    let hash = Blake3Hash::of(&bytes);
+    let snapshot = laft_index::RecipeSnapshot {
+        file: format!("recipes/{hash}.tar.zst"),
+        size: bytes.len() as u64,
+        blake3: hash,
+    };
+    fs::write(www.join(&snapshot.file), bytes).unwrap();
+    snapshots
+        .get_mut(&(request.name.clone(), request.variant))
+        .unwrap()
+        .snapshot = snapshot.clone();
+    indexes[0].accepted.index.recipes = Some(snapshot);
+    indexes[0].accepted.index.options.insert(
+        origin.clone(),
+        vec![laft_index::OptionDecl {
+            name: "extras".to_owned(),
+            kind: laft_index::OptionType::Bool("bool".to_owned()),
+            default: OptionValue::Bool(false),
+            doc: "Include the extra output.".to_owned(),
+        }],
+    );
+
+    let base = dir.path().join("base");
+    let overlay = dir.path().join("custom");
+    for (root, descriptor, recipe) in [
+        (
+            &base,
+            "recipe_repo core {}\n",
+            r#"package greet {
+  version = "1.0"
+  summary = "The greeting package"
+  license = [MIT]
+  empty = true
+  build custom {}
+  env = { LD_LIBRARY_PATH = "/usr/lib" }
+}
+"#,
+        ),
+        (
+            &overlay,
+            "recipe_repo custom { extends = [\"core\"] }\n",
+            r#"import "laft/options" as opt
+
+package greet {
+  if opt.extras {
+    subpackage extra { files = ["usr/share/greet/extra.txt"] }
+  }
+  phases {
+    install = "mkdir -p \"$DESTDIR/usr/share/greet\" && printf overlay > \"$DESTDIR/usr/share/greet/extra.txt\""
+  }
+}
+"#,
+        ),
+    ] {
+        let recipes = root.join("recipes/greet");
+        fs::create_dir_all(&recipes).unwrap();
+        fs::write(root.join("recipes.stav"), descriptor).unwrap();
+        fs::write(recipes.join("package.stav"), recipe).unwrap();
+    }
+    fs::write(
+        base.join("recipes/greet/options.stav"),
+        "struct Options {\n  ## Include the extra output.\n  extras: Bool = false\n}\n",
+    )
+    .unwrap();
+
+    let config = dir.path().join("system.stav");
+    fs::write(
+        &config,
+        r#"system {
+  fs "/" { device = "UUID=1", fstype = ext4 }
+  fs "/boot" { device = "UUID=2", fstype = vfat }
+  package.greet.extras = default(false)
+  view tools {
+    inherit = none
+    package.greet.extras = default(true)
+  }
+}
+"#,
+    )
+    .unwrap();
+    let discovery = laft_config::discover(
+        dir.path(),
+        &config,
+        &|_| Ok(Vec::new()),
+        laft_config::LoadOptions {
+            allow_unsafe_permissions: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let declarations = crate::env::options_of(&indexes);
+    let prepared = discovery.prepare(&declarations).unwrap();
+    let values = prepared.view_options();
+    assert_eq!(values[&system].preferred[&origin], disabled);
+    assert_eq!(values[&tools].preferred[&origin], enabled);
+    assert!(values[&system].fixed.is_empty());
+    assert!(values[&tools].fixed.is_empty());
+
+    let overlays = [overlays::Overlay {
+        name: custom,
+        path: overlay,
+        extends: vec![core.clone()],
+        names: BTreeSet::from([origin.clone()]),
+    }];
+    let (contributors, ignored) =
+        overlays::contributors(&overlays, &BTreeMap::from([(origin.clone(), core.clone())]));
+    assert!(ignored.is_empty());
+    let merged = overlays::merge_all(
+        &overlays,
+        contributors,
+        &BTreeMap::from([(core.clone(), base)]),
+        &|name| values[&system].preferred[name].clone(),
+    )
+    .unwrap();
+    let merges = overlays::ViewMerges::of(merged, &values[&system], values).unwrap();
+    let variant = request.variant;
+    let named_routes = overlays::Routes::for_view(&merges.system, &merges.named()[&tools]).unwrap();
+    let inputs = named_routes
+        .get(&extra, variant)
+        .unwrap()
+        .recipe
+        .recipe_inputs;
+    assert!(inputs.is_some());
+
+    let fallback = name("fallback");
+    let publication = Publication {
+        repo_names: BTreeSet::from([core, fallback.clone()]),
+        ..Default::default()
+    };
+    let run_requests = |requests: &[Request], indexes: &[RepoIndex]| {
+        run(
+            &env,
+            requests,
+            Sources::new(
+                &snapshots,
+                overlays::ViewRoutes::of(&merges, indexes).unwrap(),
+            ),
+            indexes,
+            &build_options(),
+            values,
+            &publication,
+        )
+    };
+
+    request.view = tools.to_string();
+    let built = run_requests(std::slice::from_ref(&request), &indexes)
+        .expect("tools must discover and admit greet-extra before building hello");
+    assert_eq!(built.names, [extra.clone(), request.name.clone()]);
+    let local = Local::of(env.root.path());
+    let local_index = local
+        .index()
+        .unwrap()
+        .expect("the run published a local index");
+    let split = local_index
+        .packages
+        .iter()
+        .find(|entry| entry.meta.name == extra && entry.meta.variant == variant)
+        .expect("the merged split was published");
+    assert_eq!(split.meta.origin, origin);
+    assert_eq!(split.meta.options, enabled);
+    let producer = local
+        .overlay_buildinfo(&split.meta, split.id, &publication.repo_names)
+        .expect("the published sidecar verifies the exact split output");
+    assert_eq!(producer.recipe_inputs, inputs);
+    let root = ensure_build_root(&env).unwrap();
+    let info =
+        Buildinfo::from_json(&fs::read(root.out().join("hello-1.0-r1.buildinfo.json")).unwrap())
+            .expect("the consumer wrote buildinfo");
+    let selected: Vec<_> = info
+        .build_view
+        .iter()
+        .filter(|package| package.name == extra)
+        .map(|package| package.id)
+        .collect();
+    assert_eq!(selected, [split.id]);
+
+    // The other index cannot contribute ownership through the system merge.
+    let mut ordinary_meta = meta_of(extra.as_str(), "1.0");
+    ordinary_meta.origin = origin;
+    ordinary_meta.options = disabled;
+    let ordinary = publish_with_meta(
+        &www,
+        ordinary_meta,
+        &[("usr/share/greet/extra.txt", b"ordinary", 0o444)],
+    );
+    assert_ne!(ordinary.id, split.id);
+    root.store()
+        .insert(&www.join(&ordinary.file), &ordinary.id, &root.tmp())
+        .unwrap();
+    let ordinary_id = ordinary.id;
+    let residents = view::store_entries(&root.store()).unwrap();
+    for id in [split.id, ordinary_id] {
+        assert!(residents.iter().any(|entry| entry.id == id));
+    }
+    let mut fallback_index = index_of(&indexes[0].repo.url, ordinary);
+    fallback_index.accepted.index.repo = fallback.clone();
+    fallback_index.name = fallback;
+    indexes.push(fallback_index);
+    assert!(
+        !overlays::Routes::of(&merges.system, &indexes)
+            .unwrap()
+            .owns(&extra)
+    );
+
+    let mut explicit = Request {
+        name: extra,
+        variant,
+        values: enabled,
+        view: tools.to_string(),
+        reasons: Vec::new(),
+    };
+    for view in [crate::resolve::SYSTEM, crate::resolve::INITRD] {
+        request.view = view.to_owned();
+        let error = run_requests(std::slice::from_ref(&request), &indexes)
+            .expect_err("the view cannot discover, import or reuse the split");
+        assert_eq!(
+            error.message, "the merged recipes do not build greet-extra",
+            "{view}"
+        );
+
+        explicit.view = view.to_owned();
+        let error = run_requests(std::slice::from_ref(&explicit), &indexes)
+            .expect_err("explicit option values cannot grant a route from another view");
+        assert_eq!(
+            error.message, "the merged recipes do not build greet-extra",
+            "{view}"
+        );
+    }
+    request.view = tools.to_string();
+    let reused = run_requests(std::slice::from_ref(&request), &indexes)
+        .expect("tools can reuse the retained split in its current route");
+    assert_eq!(reused.names, [request.name.clone()]);
+
+    explicit.view = tools.to_string();
+    let built = run_requests(std::slice::from_ref(&explicit), &indexes)
+        .expect("tools can explicitly request the split from its merged origin");
+    assert_eq!(built.names, [explicit.name.clone()]);
+
+    let mut options = build_options();
+    options.dep_options = laft_config::DepOptions::Defaults;
+    let mut runner = Run {
+        env: &env,
+        sources: Sources::new(
+            &snapshots,
+            overlays::ViewRoutes::of(&merges, &indexes).unwrap(),
+        ),
+        indexes: &indexes,
+        options: &options,
+        values,
+        publication: &publication,
+        built: Built::default(),
+        seeded: BTreeSet::new(),
+    };
+    let consumer_source = runner
+        .sources
+        .get(None, &request.name, request.variant)
+        .unwrap();
+    request.view = system.to_string();
+    let system_key = runner.group_key(consumer_source, &request);
+    let system_request = request.clone();
+    request.view = tools.to_string();
+    let tools_key = runner.group_key(consumer_source, &request);
+    assert_ne!(
+        tools_key, system_key,
+        "defaults must not coalesce consumers with different routes"
+    );
+    assert_eq!(tools_key.dependencies, system_key.dependencies);
+
+    let scope = runner.sources.overlays.scope(&explicit.view);
+    let source = runner
+        .sources
+        .get(scope.as_ref(), &explicit.name, explicit.variant)
+        .unwrap();
+    let key = runner.group_key(source, &explicit);
+    let routed = runner.route(source, explicit).unwrap();
+    runner.build(&key, &[routed], &root).unwrap();
+
+    let routed = runner.route(consumer_source, system_request).unwrap();
+    let Err(error) = runner.group_plan(&system_key, &[routed], &root, false) else {
+        panic!("the system must not see the split just admitted in tools");
+    };
+    assert_eq!(error.message, "the merged recipes do not build greet-extra");
+
+    let routed = runner.route(consumer_source, request).unwrap();
+    let plan = runner
+        .group_plan(&tools_key, &[routed], &root, false)
+        .unwrap();
+    assert!(plan.upstream.is_empty() && plan.imports.is_empty());
 }

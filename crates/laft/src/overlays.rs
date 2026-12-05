@@ -17,13 +17,16 @@ use std::path::{Path, PathBuf};
 
 use laft_build::{Evaluation, Recipe, Report, Repos};
 use laft_config::{OptionValues, OverlaySource};
-use laft_core::{Name, OptionValue, StoreId, Variant};
+#[cfg(test)]
+use laft_core::StoreId;
+use laft_core::{Name, OptionValue, Variant};
 
 use laft_store::Lock;
 
 use crate::builds;
 use crate::env::{Env, RepoIndex, SyncMode};
 use crate::failure::{Failure, exit};
+#[cfg(test)]
 use crate::local::Local;
 
 /// An overlaid name: who contributes to its recipe, and what merging
@@ -87,12 +90,92 @@ pub(crate) fn matches_artifact(
 }
 
 /// Verified overlay provenance and whether the current merged recipe can reuse it.
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Artifact {
     /// The exact output matches the current merged recipe and variant.
     Current,
     /// The output came from an overlay but does not match a current route.
     Stale,
+}
+
+/// Executable routes by view, with a single checked owner for each output.
+#[derive(Default)]
+pub(crate) struct ViewRoutes<'a> {
+    origins: BTreeMap<Name, &'a Name>,
+    system: Routes<'a>,
+    named: BTreeMap<Name, Routes<'a>>,
+}
+
+impl<'a> ViewRoutes<'a> {
+    /// Indexes retained evaluations, including owner-indexed removed outputs.
+    ///
+    /// # Errors
+    ///
+    /// Fails on invalid output names or conflicting owners across views.
+    pub(crate) fn of(merges: &'a ViewMerges, indexes: &[RepoIndex]) -> Result<Self, Failure> {
+        Self::from_views(&merges.system, merges.named(), indexes)
+    }
+
+    /// Indexes just the system evaluation for a single-context fixture.
+    #[cfg(test)]
+    pub(crate) fn system_only(system: &'a Merged, indexes: &[RepoIndex]) -> Result<Self, Failure> {
+        Self::from_views(system, std::iter::empty(), indexes)
+    }
+
+    fn from_views(
+        system: &'a Merged,
+        views: impl IntoIterator<Item = (&'a Name, &'a Merged)>,
+        indexes: &[RepoIndex],
+    ) -> Result<Self, Failure> {
+        let system_routes = Routes::of(system, indexes)?;
+        let mut origins = system_routes.origins().clone();
+        let mut named = BTreeMap::new();
+        for (view, overrides) in views {
+            let routes = Routes::for_view(system, overrides)?;
+            for (name, &origin) in routes.origins() {
+                claim(&mut origins, name.clone(), origin)?;
+            }
+            named.insert(view.clone(), routes);
+        }
+        Ok(Self {
+            origins,
+            system: system_routes,
+            named,
+        })
+    }
+
+    /// The globally reserved outputs and their exact owning origins.
+    pub(crate) fn origins(&self) -> &BTreeMap<Name, &'a Name> {
+        &self.origins
+    }
+
+    /// The table used by system, initrd and views without overrides.
+    pub(crate) fn system(&self) -> &Routes<'a> {
+        &self.system
+    }
+
+    /// Tables with retained view-specific overrides.
+    pub(crate) fn named(&self) -> &BTreeMap<Name, Routes<'a>> {
+        &self.named
+    }
+
+    /// Selects a named route context, or the shared system context.
+    pub(crate) fn scope(&self, view: &str) -> Option<Name> {
+        if view == crate::resolve::INITRD {
+            return None;
+        }
+        view.parse::<Name>()
+            .ok()
+            .filter(|name| self.named.contains_key(name))
+    }
+
+    /// Selects one table without filling missing routes from other views.
+    pub(crate) fn routes(&self, scope: Option<&Name>) -> &Routes<'a> {
+        scope
+            .and_then(|view| self.named.get(view))
+            .unwrap_or(&self.system)
+    }
 }
 
 /// Ownership by output name and executable routes by output and variant.
@@ -174,6 +257,7 @@ impl<'a> Routes<'a> {
     }
 
     /// Whether a name is owned even if no route builds the requested variant.
+    #[cfg(test)]
     pub(crate) fn owns(&self, name: &Name) -> bool {
         self.origins.contains_key(name)
     }
@@ -183,6 +267,7 @@ impl<'a> Routes<'a> {
     /// `None`. The caller must supply metadata already verified for that ID
     /// and all configured repository names, including disabled ones.
     /// This does not authorize replacing the artifact in the local index.
+    #[cfg(test)]
     pub(crate) fn artifact(
         &self,
         local: &Local,
@@ -191,13 +276,22 @@ impl<'a> Routes<'a> {
         repo_names: &BTreeSet<Name>,
     ) -> Option<Artifact> {
         let info = local.overlay_buildinfo(meta, id, repo_names)?;
-        let current = self.get(&meta.name, meta.variant).is_some_and(|route| {
-            route.recipe.name == meta.origin && matches_artifact(route.source, meta, &info)
-        });
+        let current = self.matches_artifact(meta, &info);
         Some(if current {
             Artifact::Current
         } else {
             Artifact::Stale
+        })
+    }
+
+    /// Tests reuse in this table after the exact published sidecar is verified.
+    pub(crate) fn matches_artifact(
+        &self,
+        meta: &laft_pkg::Meta,
+        info: &laft_build::Buildinfo,
+    ) -> bool {
+        self.get(&meta.name, meta.variant).is_some_and(|route| {
+            route.recipe.name == meta.origin && matches_artifact(route.source, meta, info)
         })
     }
 

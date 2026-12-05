@@ -141,6 +141,7 @@ struct GroupKey {
     roots: Roots,
     values: BTreeMap<String, OptionValue>,
     dependencies: BTreeMap<Name, DependencyOptions>,
+    route_view: Option<Name>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -154,42 +155,32 @@ pub(crate) struct Sources<'a> {
     /// The ordinary routes, masked for overlay-owned names.
     snapshots: &'a SnapshotMap,
     /// The routes and name ownership of the enabled overlays.
-    overlays: overlays::Routes<'a>,
-    /// Which packaged outputs may satisfy dependencies of this build round.
+    overlays: overlays::ViewRoutes<'a>,
+    /// Restrictions common to every group in this round.
     admission: view::StoreAdmission,
+    /// Verified exact IDs, keyed by consuming route context (None for system).
+    allowed: BTreeMap<Option<Name>, BTreeSet<StoreId>>,
 }
 
 impl<'a> Sources<'a> {
-    /// Indexes the available origins and separates ownership from variants.
-    ///
-    /// # Errors
-    ///
-    /// Fails if merged origins disagree about ownership of an output.
-    pub(crate) fn new(
-        snapshots: &'a SnapshotMap,
-        merged: &'a BTreeMap<Name, overlays::Overlaid>,
-        indexes: &[RepoIndex],
-    ) -> Result<Self, Failure> {
-        let overlays = overlays::Routes::of(merged, indexes)?;
+    /// Combines ordinary routes with the globally checked overlay inventory.
+    pub(crate) fn new(snapshots: &'a SnapshotMap, overlays: overlays::ViewRoutes<'a>) -> Self {
         let admission = view::StoreAdmission {
             owned: overlays.origins().keys().cloned().collect(),
             ..view::StoreAdmission::default()
         };
-        Ok(Self {
+        Self {
             snapshots,
             overlays,
             admission,
-        })
+            allowed: BTreeMap::new(),
+        }
     }
 
     #[cfg(test)]
     /// Snapshot-only routing, without overlay ownership.
     pub(crate) fn snapshots(snapshots: &'a SnapshotMap) -> Self {
-        Self {
-            snapshots,
-            overlays: overlays::Routes::default(),
-            admission: view::StoreAdmission::default(),
-        }
+        Self::new(snapshots, overlays::ViewRoutes::default())
     }
 
     fn qualify(
@@ -217,26 +208,43 @@ impl<'a> Sources<'a> {
             if !checked.insert(id) {
                 continue;
             }
-            match self.overlays.artifact(local, id, meta, repo_names) {
-                Some(overlays::Artifact::Current) => {
-                    self.admission.allowed.insert(id);
+            let Some(info) = local.overlay_buildinfo(meta, id, repo_names) else {
+                continue;
+            };
+            self.admission.hidden.insert(id);
+            if self.overlays.system().matches_artifact(meta, &info) {
+                self.allowed.entry(None).or_default().insert(id);
+            }
+            for (view, routes) in self.overlays.named() {
+                if routes.matches_artifact(meta, &info) {
+                    self.allowed
+                        .entry(Some(view.clone()))
+                        .or_default()
+                        .insert(id);
                 }
-                Some(overlays::Artifact::Stale) => {
-                    self.admission.hidden.insert(id);
-                }
-                None => {}
             }
         }
         Ok(())
+    }
+
+    fn admission_for(&self, route_view: Option<&Name>) -> view::StoreAdmission {
+        let mut policy = self.admission.clone();
+        if let Some(allowed) = self.allowed.get(&route_view.cloned()) {
+            policy.allowed.clone_from(allowed);
+        }
+        policy
     }
 
     fn restricts_store(&self) -> bool {
         !self.admission.owned.is_empty() || !self.admission.hidden.is_empty()
     }
 
-    fn get(&self, name: &Name, variant: Variant) -> Option<Source<'a>> {
-        if self.overlays.owns(name) {
-            self.overlays.get(name, variant).map(Source::Merged)
+    fn get(&self, route_view: Option<&Name>, name: &Name, variant: Variant) -> Option<Source<'a>> {
+        if self.overlays.origins().contains_key(name) {
+            self.overlays
+                .routes(route_view)
+                .get(name, variant)
+                .map(Source::Merged)
         } else {
             self.snapshots
                 .get(&(name.clone(), variant))
@@ -245,7 +253,7 @@ impl<'a> Sources<'a> {
     }
 
     fn missing_owned(&self, name: &Name, item: impl std::fmt::Display) -> Option<Failure> {
-        self.overlays.owns(name).then(|| {
+        self.overlays.origins().contains_key(name).then(|| {
             Failure::general(format!("the merged recipes do not build {item}"))
                 .hint("adjust or disable the overlay that owns this package")
         })
@@ -354,7 +362,11 @@ pub(crate) fn run(
                     "the builds the configuration needs keep asking for new dependencies",
                 ));
             }
-            let Some(source) = run.sources.get(&request.name, request.variant) else {
+            let route_view = run.sources.overlays.scope(&request.view);
+            let Some(source) = run
+                .sources
+                .get(route_view.as_ref(), &request.name, request.variant)
+            else {
                 if let Some(error) = run.sources.missing_owned(&request.name, request.item()) {
                     return Err(error);
                 }
@@ -508,6 +520,7 @@ impl<'a> Run<'a> {
             roots: self.roots(source),
             values: request.values.clone(),
             dependencies,
+            route_view: self.sources.overlays.scope(&request.view),
         }
     }
 
@@ -565,14 +578,12 @@ impl<'a> Run<'a> {
         })
     }
 
-    fn admits_index(&self, entry: &laft_index::IndexEntry, index: &RepoIndex) -> bool {
-        let admission = &self.sources.admission;
-        admission.admits(&entry.meta.name, entry.id)
-            && (!admission.owned.contains(&entry.meta.name) || index.implicit_local)
-    }
-
-    fn group_admission(&self, requests: &[Routed]) -> view::StoreAdmission {
-        let mut admission = self.sources.admission.clone();
+    fn group_admission(
+        &self,
+        route_view: Option<&Name>,
+        requests: &[Routed],
+    ) -> view::StoreAdmission {
+        let mut admission = self.sources.admission_for(route_view);
         for routed in requests {
             let Some(merged) = &routed.merged else {
                 continue;
@@ -593,8 +604,8 @@ impl<'a> Run<'a> {
     /// requests of the build views themselves, which the store must also
     /// hold: the base packages, the build and link dependencies and, in
     /// a static build, the static toolchain.
-    fn scan(&self, roots: &Roots, requests: &[Routed], root: &BuildRoot) -> Result<Scan, Failure> {
-        let repos = Repos::open_as(roots).map_err(usage)?;
+    fn scan(&self, key: &GroupKey, requests: &[Routed], root: &BuildRoot) -> Result<Scan, Failure> {
+        let repos = Repos::open_as(&key.roots).map_err(usage)?;
         let cache = SourceCache::new(root.sources(), self.env.fetcher());
         let mut recipes = Vec::new();
         let mut evaluated = BTreeSet::new();
@@ -619,7 +630,7 @@ impl<'a> Run<'a> {
             recipes.push(recipe);
         }
         let mut builder = Builder::new(&repos, &cache, root, Mode::Store);
-        builder.admission = self.group_admission(requests);
+        builder.admission = self.group_admission(key.route_view.as_ref(), requests);
         builder.options.values = self.group_context(requests);
         let options = builder.view_options().map_err(build_failure)?;
         let entries = builder.usable_entries().map_err(build_failure)?;
@@ -658,7 +669,7 @@ impl<'a> Run<'a> {
         root: &BuildRoot,
         discover: bool,
     ) -> Result<GroupPlan, Failure> {
-        let scan = self.scan(&key.roots, requests, root)?;
+        let scan = self.scan(key, requests, root)?;
         let names: BTreeSet<_> = scan.entries.iter().map(|e| e.meta.name.clone()).collect();
         let mut plan = GroupPlan::default();
         let mut in_views = std::collections::HashSet::new();
@@ -818,7 +829,9 @@ impl<'a> Run<'a> {
                     if !looked_up.contains(&need) {
                         looked_up.push(need.clone());
                         let old = imports.len();
-                        for (entry, index) in self.index_offers(&need, &scan.options) {
+                        for (entry, index) in
+                            self.index_offers(&need, &scan.options, &scan.admission)
+                        {
                             if !scan.entries.iter().any(|resident| resident.id == entry.id) {
                                 imports
                                     .entry(entry.id)
@@ -834,7 +847,7 @@ impl<'a> Run<'a> {
                     if offers.len() == old {
                         if let Need::View(reference) = need {
                             return Err(self.sources.missing_owned(reference.name(), &reference).filter(|_| {
-                                self.sources.get(reference.name(), reference.variant()).is_none()
+                                self.sources.get(input.key.route_view.as_ref(), reference.name(), reference.variant()).is_none()
                             }).unwrap_or_else(|| Failure::general(format!(
                                 "{reference} is neither published nor built by any recipe snapshot"
                             ))));
@@ -858,7 +871,7 @@ impl<'a> Run<'a> {
         for _ in 0..LIMIT {
             let plan = self.group_plan(key, requests, root, false)?;
             if plan.imports.is_empty() {
-                return self.build(&key.roots, requests, root);
+                return self.build(key, requests, root);
             }
             let mut fresh = false;
             for (id, (entry, mirrors)) in plan.imports {
@@ -880,6 +893,7 @@ impl<'a> Run<'a> {
         &self,
         need: &Need,
         options: &view::ViewOptions,
+        admission: &view::StoreAdmission,
     ) -> Vec<(&laft_index::IndexEntry, &RepoIndex)> {
         let mut out: Vec<_> = self
             .indexes
@@ -891,7 +905,9 @@ impl<'a> Run<'a> {
                     .packages
                     .iter()
                     .filter(move |entry| {
-                        self.admits_index(entry, index) && need.matches(&entry.meta, options)
+                        admission.admits(&entry.meta.name, entry.id)
+                            && (!admission.owned.contains(&entry.meta.name) || index.implicit_local)
+                            && need.matches(&entry.meta, options)
                     })
                     .map(move |entry| (entry, index))
             })
@@ -954,7 +970,10 @@ impl<'a> Run<'a> {
             if !input.discover {
                 continue;
             }
-            let Some(source) = self.sources.get(name, variant) else {
+            let Some(source) = self
+                .sources
+                .get(input.key.route_view.as_ref(), name, variant)
+            else {
                 continue;
             };
             if let Source::Snapshot(snapshot) = source {
@@ -1025,7 +1044,7 @@ impl<'a> Run<'a> {
     /// longer match the record, the item is built again.
     fn build(
         &mut self,
-        roots: &Roots,
+        key: &GroupKey,
         requests: &[Routed],
         root: &BuildRoot,
     ) -> Result<(), Failure> {
@@ -1038,10 +1057,11 @@ impl<'a> Run<'a> {
         self.env
             .ui
             .phase("building", format!("{names} from {source}"));
-        let policy = self.group_admission(requests);
+        let policy = self.group_admission(key.route_view.as_ref(), requests);
         let policy_file = self.admission_file(&policy)?;
         let admission = policy_file.as_ref().map(tempfile::NamedTempFile::path);
-        let arguments = self.build_arguments(roots, requests, root, admission, &BTreeSet::new());
+        let arguments =
+            self.build_arguments(&key.roots, requests, root, admission, &BTreeSet::new());
         let report = self.build_once(&arguments, &names)?;
         let mut pairs = self.reported(root, &report)?;
         let mut checked = BTreeSet::new();
@@ -1066,7 +1086,7 @@ impl<'a> Run<'a> {
                 pairs.clear();
             }
             let names = item_labels(requests.iter().filter(|r| stale_items.contains(&r.item())));
-            let again = self.build_arguments(roots, requests, root, admission, &stale_items);
+            let again = self.build_arguments(&key.roots, requests, root, admission, &stale_items);
             let report = self.build_once(&again, &names)?;
             for item in stale_items {
                 if !report.contains_key(&item.to_string()) {
@@ -1101,8 +1121,9 @@ impl<'a> Run<'a> {
                 }
             }
             self.sources
-                .admission
                 .allowed
+                .entry(key.route_view.clone())
+                .or_default()
                 .extend(merged.into_iter().map(|output| output.id));
         }
         let mut names: Vec<Name> = Vec::new();

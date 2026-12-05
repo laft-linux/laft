@@ -151,7 +151,8 @@ pub(crate) fn check(env: &Env, file: Option<&Path>, refresh: bool) -> Result<u8,
     let host = laft_activate::Host::detect(&loaded.config.boot, env.root.path());
     let (buildable, _snapshots) = resolve::buildables(&indexes);
     let no_merges = crate::overlays::ViewMerges::default();
-    let overlays = resolve::OverlayInputs::of(&no_merges, &indexes)?;
+    let no_routes = crate::overlays::ViewRoutes::of(&no_merges, &indexes)?;
+    let overlays = resolve::OverlayInputs::of(&no_routes);
     let context = resolve::ViewContext {
         options: &loaded.options,
         buildable: &buildable,

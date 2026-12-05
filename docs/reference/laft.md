@@ -203,7 +203,7 @@ When `check` reads only the cache, a missing index fails with `C1710` and status
 
 When Laft validates package references against an index, it also recognizes the output names that the merged recipes declare under the system or any named view's option values. Recognizing a name does not guarantee that the requested variant is available or that a split will contain files. The name check does not make the merged recipes candidates for `check`, `plan` or `apply`.
 
-When the build runner receives a merged recipe, it authorizes only the outputs that the origin owns and declares at the requested options and variant. Later builds can use their verified store IDs only after those packages enter the build store.
+When the build runner receives merged recipes, it uses the requesting view's routes for both direct requests and discovered dependencies. The initrd uses the system routes. An owned name with no route in the selected view does not fall back to a recipe snapshot. The runner authorizes only the outputs that the origin owns and declares at the requested options and variant. Later groups in that route context can use their verified store IDs only after those packages enter the build store. Groups with different route contexts stay separate even with `dep_options = defaults`.
 
 `laft doctor` discovers repositories without typing package options. It reports an enabled repository with a missing or unusable cached index as an index health problem.
 
