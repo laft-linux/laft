@@ -1,6 +1,6 @@
 //! Turning the configuration into resolver inputs and resolving every view.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use laft_config::SystemConfig;
 use laft_core::{Name, OptionValue, PkgRef, StoreId, Variant, Version};
@@ -307,7 +307,6 @@ pub(crate) fn view_requests(
     (requests, alternatives)
 }
 
-/// Resolves the system view and every declared view of `config`.
 /// What the views resolve with besides their requests.
 pub(crate) struct ViewContext<'a> {
     /// The fixed and preferred option values, by view name, the system
@@ -318,6 +317,34 @@ pub(crate) struct ViewContext<'a> {
     /// Whether the views may select a package that a recipe snapshot
     /// builds after the resolution.
     pub(crate) allow_builds: bool,
+    /// Merged ownership and eligible local artifacts, by output name.
+    pub(crate) overlaid: &'a BTreeMap<Name, laft_resolve::Overlaid>,
+    /// Verified overlay IDs that ordinary resolution must not select.
+    pub(crate) overlay_artifacts: &'a BTreeSet<StoreId>,
+}
+
+impl ViewContext<'_> {
+    fn input<'a>(
+        &self,
+        view: &str,
+        option_view: &Name,
+        installed: &'a InstalledMetas,
+        upgrade: &Upgrade,
+    ) -> ResolveInput<'a> {
+        let mut input = ResolveInput::new(view);
+        input.installed = installed.view(view);
+        input.upgrade = upgrade.clone();
+        input.options = self
+            .options
+            .get(option_view)
+            .map(option_request)
+            .unwrap_or_default();
+        input.buildable = self.buildable.to_vec();
+        input.allow_builds = self.allow_builds;
+        input.overlaid = self.overlaid.clone();
+        input.overlay_artifacts = self.overlay_artifacts.clone();
+        input
+    }
 }
 
 /// Resolves the system view and every declared view of `config`.
@@ -327,7 +354,9 @@ pub(crate) struct ViewContext<'a> {
 /// so that a package in both closures, the kernel included, is built the
 /// same. When `allow_builds` is false, selecting a package that
 /// `buildable` can build fails with S011, and when it is true, the
-/// resolution carries the build requests to run.
+/// resolution carries the build requests to run. All views share the
+/// same overlay ownership and artifact evidence. Merged builds are
+/// explicit requests and do not depend on `allow_builds`.
 pub(crate) fn resolve<'a>(
     universe: &Universe<'a>,
     config: &SystemConfig,
@@ -337,25 +366,13 @@ pub(crate) fn resolve<'a>(
     upgrade: &Upgrade,
     host: &laft_activate::Host,
 ) -> Result<Resolved<'a>, Failure> {
-    let ViewContext {
-        options,
-        buildable,
-        allow_builds,
-    } = *context;
+    let system_name = SYSTEM.parse().expect("a valid name");
     let requests = system_requests(config, services);
-    let mut input = ResolveInput::new(SYSTEM);
+    let mut input = context.input(SYSTEM, &system_name, installed, upgrade);
     input.requests = requests.clone();
     input.alternatives = config.alternatives.clone();
-    input.installed = installed.view(SYSTEM);
-    input.upgrade = upgrade.clone();
-    input.options = options
-        .get(&SYSTEM.parse().expect("a valid name"))
-        .map(option_request)
-        .unwrap_or_default();
-    input.buildable = buildable.to_vec();
-    input.allow_builds = allow_builds;
     let system = universe.resolve(&input)?;
-    let mut input = ResolveInput::new(INITRD);
+    let mut input = context.input(INITRD, &system_name, installed, upgrade);
     input.requests = laft_activate::initrd_packages(&config.boot, host)
         .into_iter()
         .map(|p| Request {
@@ -363,26 +380,13 @@ pub(crate) fn resolve<'a>(
             origin: p.origin,
         })
         .collect();
-    input.installed = installed.view(INITRD);
-    input.upgrade = upgrade.clone();
-    input.options = options
-        .get(&SYSTEM.parse().expect("a valid name"))
-        .map(option_request)
-        .unwrap_or_default();
-    input.buildable = buildable.to_vec();
-    input.allow_builds = allow_builds;
     let initrd = universe.resolve(&input)?;
     let mut views = BTreeMap::new();
     for name in config.views.keys() {
         let (requests, alternatives) = view_requests(config, name, &requests);
-        let mut input = ResolveInput::new(name.as_str());
+        let mut input = context.input(name.as_str(), name, installed, upgrade);
         input.requests = requests;
         input.alternatives = alternatives;
-        input.installed = installed.view(name.as_str());
-        input.upgrade = upgrade.clone();
-        input.options = options.get(name).map(option_request).unwrap_or_default();
-        input.buildable = buildable.to_vec();
-        input.allow_builds = allow_builds;
         views.insert(name.clone(), universe.resolve(&input)?);
     }
     Ok(Resolved {

@@ -1,7 +1,7 @@
 //! `laft fmt`, `check`, `eval`, `options` and `explain`: the configuration
 //! language tools with Laft's prelude and catalog loaded.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -155,6 +155,8 @@ pub(crate) fn check(env: &Env, file: Option<&Path>, refresh: bool) -> Result<u8,
         options: &loaded.options,
         buildable: &buildable,
         allow_builds: loaded.config.build.missing == laft_config::Missing::Build,
+        overlaid: &BTreeMap::new(),
+        overlay_artifacts: &BTreeSet::new(),
     };
     resolve::resolve(
         &universe,

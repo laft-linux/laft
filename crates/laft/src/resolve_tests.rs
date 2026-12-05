@@ -456,6 +456,8 @@ fn the_initrd_resolves_with_the_systems_option_values_and_buildables() {
         options: &options,
         buildable: &[buildable(Variant::Dynamic), buildable(Variant::Static)],
         allow_builds: true,
+        overlaid: &BTreeMap::new(),
+        overlay_artifacts: &BTreeSet::new(),
     };
     let installed = InstalledMetas {
         views: BTreeMap::new(),
@@ -601,4 +603,144 @@ fn store_reasons_carry_the_option_deviation() {
             why: "needed by blender 4.5.0-r1 (mesa{vulkan=all})".into(),
         }]
     );
+}
+
+#[test]
+fn every_closure_shares_overlay_ownership_and_verified_ids() {
+    let mut config = config();
+    config.packages = vec![request("shell-extra", "system.stav")];
+    config.alternatives.clear();
+    let view_name: Name = "legacy".parse().unwrap();
+    config.views.retain(|name, _| *name == view_name);
+    config.views.get_mut(&view_name).unwrap().packages.clear();
+    let mut busybox = meta_of("busybox", "1.37.0", &[]);
+    busybox.variant = Variant::Static;
+    busybox.depends.push("shell-extra".parse().unwrap());
+    let mut fsck = meta_of("e2fsprogs", "1.47.0", &[]);
+    fsck.variant = Variant::Static;
+    let mut published = meta_of("shell-extra", "2.0", &[]);
+    published.origin = "shell".parse().unwrap();
+    let published = entry(published, "published split");
+    let local_build = entry(
+        Meta {
+            version: "1.0".parse().unwrap(),
+            ..published.meta.clone()
+        },
+        "local split",
+    );
+    let core = repo_index(
+        "core",
+        1,
+        vec![
+            entry(busybox, "initrd shell"),
+            entry(fsck, "fsck"),
+            entry(meta_of("linux", "6.12.0", &[]), "kernel"),
+            entry(meta_of("intel-ucode", "20261001", &[]), "microcode"),
+            published.clone(),
+        ],
+        BTreeMap::new(),
+        false,
+    );
+    let services = services(&config).unwrap();
+    let host = laft_activate::Host {
+        cpu_vendor: Some("GenuineIntel".to_owned()),
+        ..Default::default()
+    };
+    let name = published.meta.name.clone();
+    let merged = Buildable {
+        name: name.clone(),
+        version: local_build.meta.version.clone(),
+        rev: local_build.meta.rev,
+        variant: Variant::Dynamic,
+        defaults: BTreeMap::new(),
+        replaces: Vec::new(),
+    };
+    let overlay = laft_resolve::Overlaid {
+        overlays: vec!["custom".parse().unwrap()],
+        buildable: BTreeMap::from([(Variant::Dynamic, merged.clone())]),
+        builds: BTreeSet::new(),
+    };
+    let options = BTreeMap::new();
+    let overlay_artifacts = BTreeSet::from([local_build.id]);
+    let empty = InstalledMetas::default();
+    let installed = InstalledMetas {
+        views: [SYSTEM, INITRD, view_name.as_str()]
+            .into_iter()
+            .map(|view| {
+                (
+                    view.to_owned(),
+                    BTreeMap::from([(name.clone(), (local_build.id, local_build.meta.clone()))]),
+                )
+            })
+            .collect(),
+    };
+    let mut local = repo_index(
+        "local",
+        i64::MAX,
+        vec![local_build.clone()],
+        BTreeMap::new(),
+        false,
+    );
+    local.implicit_local = true;
+    let indexes = [core, local];
+    let mut qualified = overlay.clone();
+    qualified.builds.insert(local_build.id);
+    for (overlaid, indexes, installed, expected) in [
+        (
+            BTreeMap::from([(name.clone(), overlay)]),
+            &indexes[..1],
+            &empty,
+            None,
+        ),
+        (
+            BTreeMap::from([(name.clone(), qualified)]),
+            &indexes[..],
+            &empty,
+            Some(local_build.id),
+        ),
+        (
+            BTreeMap::new(),
+            &indexes[..1],
+            &installed,
+            Some(published.id),
+        ),
+    ] {
+        let context = ViewContext {
+            options: &options,
+            buildable: &[],
+            allow_builds: false,
+            overlaid: &overlaid,
+            overlay_artifacts: &overlay_artifacts,
+        };
+        let resolved = resolve(
+            &universe(indexes),
+            &config,
+            &context,
+            &services,
+            installed,
+            &Upgrade::None,
+            &host,
+        )
+        .expect("every view resolves using the same overlay evidence");
+        for closure in [
+            &resolved.system,
+            &resolved.initrd,
+            &resolved.views[&view_name],
+        ] {
+            assert_eq!(
+                closure.packages.get(&name).map(|p| p.candidate.id),
+                expected,
+                "{}",
+                closure.view
+            );
+            if expected.is_some() {
+                assert!(closure.builds.is_empty(), "{}", closure.view);
+            } else {
+                let [build] = closure.builds.as_slice() else {
+                    panic!("{} needs exactly the merged split", closure.view)
+                };
+                assert_eq!(build.buildable, merged, "{}", closure.view);
+            }
+        }
+    }
 }
