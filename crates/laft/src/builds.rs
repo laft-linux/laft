@@ -30,7 +30,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::io::Write;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -42,7 +43,7 @@ use serde_json::Value;
 use crate::env::{Env, RepoIndex};
 use crate::failure::{Failure, exit};
 use crate::local::{
-    BUILDINFO_MAX_BYTES, ExpectedOutput, Local, PackageFile, Publication, write_new,
+    BUILDINFO_MAX_BYTES, ExpectedOutput, Local, PackageFile, Publication, Published, write_new,
 };
 use crate::overlays;
 use crate::resolve::{SnapshotMap, SnapshotSource};
@@ -135,6 +136,8 @@ pub(crate) struct Sources<'a> {
     snapshots: &'a SnapshotMap,
     /// The routes and name ownership of the enabled overlays.
     overlays: overlays::Routes<'a>,
+    /// Which packaged outputs may satisfy dependencies of this build round.
+    admission: view::StoreAdmission,
 }
 
 impl<'a> Sources<'a> {
@@ -148,9 +151,15 @@ impl<'a> Sources<'a> {
         merged: &'a BTreeMap<Name, overlays::Overlaid>,
         indexes: &[RepoIndex],
     ) -> Result<Self, Failure> {
+        let overlays = overlays::Routes::of(merged, indexes)?;
+        let admission = view::StoreAdmission {
+            owned: overlays.owned_names().clone(),
+            ..view::StoreAdmission::default()
+        };
         Ok(Self {
             snapshots,
-            overlays: overlays::Routes::of(merged, indexes)?,
+            overlays,
+            admission,
         })
     }
 
@@ -160,7 +169,12 @@ impl<'a> Sources<'a> {
         Self {
             snapshots,
             overlays: overlays::Routes::default(),
+            admission: view::StoreAdmission::default(),
         }
+    }
+
+    fn restricts_store(&self) -> bool {
+        !self.admission.owned.is_empty() || !self.admission.hidden.is_empty()
     }
 
     fn get(&self, name: &Name, variant: Variant) -> Option<Source<'a>> {
@@ -301,9 +315,9 @@ pub(crate) fn run(
         }
         let view = request.view.clone();
         let routed = run.route(source, request)?;
-        let references = run.scan(&here.0, std::slice::from_ref(&routed), &root)?;
+        let scan = run.scan(&here.0, std::slice::from_ref(&routed), &root)?;
         groups.entry(here.clone()).or_default().push(routed);
-        for reference in references {
+        for reference in scan.missing {
             match run.depends_on(&reference, &view)? {
                 Where::Published => {}
                 Where::Group { dependency, roots } => {
@@ -343,6 +357,11 @@ enum Where {
     Group { dependency: Request, roots: Roots },
     /// Nothing provides it.
     Nothing,
+}
+
+struct Scan {
+    missing: Vec<PkgRef>,
+    entries: Vec<view::StoreEntry>,
 }
 
 /// The state of one run.
@@ -411,9 +430,7 @@ impl<'a> Run<'a> {
     /// marked here: it is recorded only once it is actually seeded, so
     /// that the group that needs it seeds it.
     fn depends_on(&mut self, reference: &PkgRef, view: &str) -> Result<Where, Failure> {
-        if !self.sources.overlays.owns(reference.name())
-            && self.candidate(reference, view).is_some()
-        {
+        if self.candidate(reference, view).is_some() {
             return Ok(Where::Published);
         }
         match self.sources.get(reference.name(), reference.variant()) {
@@ -470,6 +487,12 @@ impl<'a> Run<'a> {
         })
     }
 
+    fn admits_index(&self, entry: &laft_index::IndexEntry, index: &RepoIndex) -> bool {
+        let admission = &self.sources.admission;
+        admission.admits(&entry.meta.name, entry.id)
+            && (!admission.owned.contains(&entry.meta.name) || index.implicit_local)
+    }
+
     /// The best published package of `reference`: the newest entry whose
     /// options hold every constraint of the reference and, with
     /// `dep_options = context`, every fixed value of `view`.
@@ -487,7 +510,9 @@ impl<'a> Run<'a> {
         let mut best: Option<(&laft_index::IndexEntry, &RepoIndex)> = None;
         for index in self.indexes {
             for entry in &index.accepted.index.packages {
-                if entry.meta.name != *reference.name() || entry.meta.variant != reference.variant()
+                if entry.meta.name != *reference.name()
+                    || entry.meta.variant != reference.variant()
+                    || !self.admits_index(entry, index)
                 {
                     continue;
                 }
@@ -532,12 +557,7 @@ impl<'a> Run<'a> {
     /// requests of the build views themselves, which the store must also
     /// hold: the base packages, the build and link dependencies and, in
     /// a static build, the static toolchain.
-    fn scan(
-        &self,
-        roots: &Roots,
-        requests: &[Routed],
-        root: &BuildRoot,
-    ) -> Result<Vec<PkgRef>, Failure> {
+    fn scan(&self, roots: &Roots, requests: &[Routed], root: &BuildRoot) -> Result<Scan, Failure> {
         let repos = Repos::open_as(roots).map_err(usage)?;
         let cache = SourceCache::new(root.sources(), self.env.fetcher());
         let mut recipes = Vec::new();
@@ -562,7 +582,9 @@ impl<'a> Run<'a> {
                 })?;
             recipes.push(recipe);
         }
-        let builder = Builder::new(&repos, &cache, root, Mode::Store);
+        let mut builder = Builder::new(&repos, &cache, root, Mode::Store);
+        builder.admission = self.sources.admission.clone();
+        let entries = builder.usable_entries().map_err(build_failure)?;
         let (_, _, mut unsatisfied) = builder
             .plan_open(
                 recipes.clone(),
@@ -571,10 +593,13 @@ impl<'a> Run<'a> {
                 &BTreeSet::new(),
             )
             .map_err(build_failure)?;
-        unsatisfied.extend(self.view_requests(&builder, root, &recipes)?);
+        unsatisfied.extend(Self::view_requests(&entries, &recipes));
         let mut seen = BTreeSet::new();
         unsatisfied.retain(|reference| seen.insert(reference.to_string()));
-        Ok(unsatisfied)
+        Ok(Scan {
+            missing: unsatisfied,
+            entries,
+        })
     }
 
     /// The requests of the build views of `recipes` that no usable
@@ -582,16 +607,7 @@ impl<'a> Run<'a> {
     /// `laft-build` asks for the same packages, so seeding them lets the
     /// view assemble where an empty or partial store would fail with
     /// `B050`.
-    fn view_requests(
-        &self,
-        builder: &Builder<'_>,
-        root: &BuildRoot,
-        recipes: &[Recipe],
-    ) -> Result<Vec<PkgRef>, Failure> {
-        let entries = view::usable(
-            view::store_entries(&root.store()).map_err(build_failure)?,
-            &builder.seeds().map_err(build_failure)?,
-        );
+    fn view_requests(entries: &[view::StoreEntry], recipes: &[Recipe]) -> Vec<PkgRef> {
         let held = |reference: &PkgRef| {
             entries.iter().any(|entry| {
                 entry.meta.name == *reference.name()
@@ -608,7 +624,7 @@ impl<'a> Run<'a> {
                 }
             }
         }
-        Ok(out)
+        out
     }
 
     /// Fetches the snapshot of `source` and unpacks it into the recipe
@@ -646,12 +662,18 @@ impl<'a> Run<'a> {
             }
         }
         for _ in 0..LIMIT {
-            let references = self.scan(roots, requests, root)?;
-            if references.is_empty() {
+            let Scan { missing, entries } = self.scan(roots, requests, root)?;
+            if missing.is_empty() {
                 return self.build(roots, requests, root);
             }
-            let entries = self.usable(root)?;
-            let mut pending: Vec<Need> = references.into_iter().map(Need::View).collect();
+            // Without admission, preserve the historical seed check against all
+            // residents, even seeds that would not be selected in a build view.
+            let entries = if self.sources.restricts_store() {
+                entries
+            } else {
+                view::store_entries(&root.store()).map_err(build_failure)?
+            };
+            let mut pending: Vec<Need> = missing.into_iter().map(Need::View).collect();
             let mut seen: BTreeSet<String> = BTreeSet::new();
             let mut fresh = false;
             while let Some(need) = pending.pop() {
@@ -681,12 +703,6 @@ impl<'a> Run<'a> {
             exit::FAILURE,
             "the dependencies of the builds do not settle, which is an internal error",
         ))
-    }
-
-    /// The usable packages of the store of `root`, which decide whether
-    /// a need is already satisfied.
-    fn usable(&self, root: &BuildRoot) -> Result<Vec<view::StoreEntry>, Failure> {
-        view::store_entries(&root.store()).map_err(build_failure)
     }
 
     /// The published entry that satisfies `need`, with its mirrors: for
@@ -731,7 +747,7 @@ impl<'a> Run<'a> {
         let mut best: Option<(&laft_index::IndexEntry, &RepoIndex)> = None;
         for index in self.indexes {
             for entry in &index.accepted.index.packages {
-                if !satisfies(&entry.meta, dep) {
+                if !self.admits_index(entry, index) || !satisfies(&entry.meta, dep) {
                     continue;
                 }
                 if best.is_none_or(|(current, current_index)| {
@@ -788,7 +804,9 @@ impl<'a> Run<'a> {
         self.env
             .ui
             .phase("building", format!("{names} from {source}"));
-        let arguments = self.build_arguments(roots, requests.iter(), root, false);
+        let policy = self.admission_file()?;
+        let admission = policy.as_ref().map(tempfile::NamedTempFile::path);
+        let arguments = self.build_arguments(roots, requests.iter(), root, admission, false);
         let report = self.build_once(&arguments, &names)?;
         let mut pairs = self.reported(root, &report)?;
         let mut checked = BTreeSet::new();
@@ -811,7 +829,7 @@ impl<'a> Run<'a> {
                 .filter(|r| stale_items.contains(&r.item()))
                 .collect();
             let names = item_labels(stale.iter().copied());
-            let again = self.build_arguments(roots, stale.iter().copied(), root, true);
+            let again = self.build_arguments(roots, stale.iter().copied(), root, admission, true);
             let report = self.build_once(&again, &names)?;
             for item in stale_items {
                 if !report.contains_key(&item.to_string()) {
@@ -822,7 +840,34 @@ impl<'a> Run<'a> {
             }
             pairs.extend(self.reported(root, &report)?);
         }
-        self.publish_outputs(&pairs, requests)?;
+        let published = self.publish_outputs(&pairs, requests)?;
+        let refs: Vec<&Path> = pairs.iter().map(|pair| pair.path.as_path()).collect();
+        self.exec_seed(root, &refs)?;
+        let merged = published
+            .merged
+            .into_iter()
+            .filter(|output| {
+                self.sources
+                    .overlays
+                    .get(&output.name, output.variant)
+                    .is_some_and(|route| route.recipe.name == output.origin)
+            })
+            .collect::<Vec<_>>();
+        if !merged.is_empty() {
+            let entries = view::store_entries(&root.store()).map_err(build_failure)?;
+            for output in &merged {
+                if !entries.iter().any(|entry| entry.id == output.id) {
+                    return Err(Failure::general(format!(
+                        "the verified output {} ({}) did not enter the build store",
+                        output.name, output.id
+                    )));
+                }
+            }
+            self.sources
+                .admission
+                .allowed
+                .extend(merged.into_iter().map(|output| output.id));
+        }
         let mut names: Vec<Name> = Vec::new();
         for routed in requests {
             if !names.contains(&routed.request.name) {
@@ -830,8 +875,46 @@ impl<'a> Run<'a> {
             }
         }
         self.built.names.extend(names);
-        let refs: Vec<&Path> = pairs.iter().map(|pair| pair.path.as_path()).collect();
-        self.exec_seed(root, &refs)
+        Ok(())
+    }
+
+    fn admission_file(&self) -> Result<Option<tempfile::NamedTempFile>, Failure> {
+        if !self.sources.restricts_store() {
+            return Ok(None);
+        }
+        let parent = self.env.path("/laft");
+        let failure = |error: &dyn std::fmt::Display| {
+            Failure::general(format!(
+                "{}: cannot pass the build store policy: {error}",
+                parent.display()
+            ))
+        };
+        // In a privileged run the child can read, but must not be able to
+        // replace, the file in the system root's Laft directory.
+        let directory = fs::symlink_metadata(&parent).map_err(|e| failure(&e))?;
+        if !directory.is_dir() {
+            return Err(failure(
+                &"the policy directory must be a directory, not a symbolic link",
+            ));
+        }
+        if directory.uid() != rustix::process::geteuid().as_raw() || directory.mode() & 0o022 != 0 {
+            return Err(failure(
+                &"the policy directory must be owned by the caller and not writable by its group or others",
+            ));
+        }
+        let bytes = self.sources.admission.to_json().map_err(|e| failure(&e))?;
+        let mut file = tempfile::Builder::new()
+            .prefix(".build-admission-")
+            .tempfile_in(&parent)
+            .map_err(|e| failure(&e))?;
+        file.as_file_mut()
+            .write_all(&bytes)
+            .and_then(|()| {
+                file.as_file()
+                    .set_permissions(fs::Permissions::from_mode(0o644))
+            })
+            .map_err(|e| failure(&e))?;
+        Ok(Some(file))
     }
 
     fn build_arguments<'r>(
@@ -839,6 +922,7 @@ impl<'a> Run<'a> {
         roots: &Roots,
         routed: impl Iterator<Item = &'r Routed>,
         root: &BuildRoot,
+        admission: Option<&Path>,
         rebuild: bool,
     ) -> Vec<OsString> {
         let mut arguments = vec!["--json".into(), "--root".into(), root.path().into()];
@@ -867,6 +951,9 @@ impl<'a> Run<'a> {
                 .map(OsString::from),
         );
         arguments.push("build".into());
+        if let Some(file) = admission {
+            arguments.extend(["--store-admission".into(), file.into()]);
+        }
         if rebuild {
             arguments.push("--rebuild".into());
         }
@@ -878,7 +965,11 @@ impl<'a> Run<'a> {
         arguments
     }
 
-    fn publish_outputs(&self, pairs: &[PackageFile], requests: &[Routed]) -> Result<(), Failure> {
+    fn publish_outputs(
+        &self,
+        pairs: &[PackageFile],
+        requests: &[Routed],
+    ) -> Result<Published, Failure> {
         let expected: Vec<_> = requests
             .iter()
             .map(|routed| ExpectedOutput {
@@ -889,8 +980,7 @@ impl<'a> Run<'a> {
                 overlay_inputs: routed.overlay_inputs,
             })
             .collect();
-        Local::of(self.env.root.path()).add(pairs, &expected, self.publication)?;
-        Ok(())
+        Local::of(self.env.root.path()).add(pairs, &expected, self.publication)
     }
 
     /// Runs `laft-build` with `arguments` and parses its JSON report,
@@ -1510,7 +1600,10 @@ pub(crate) fn readable_by_build_account(dir: &Path) -> Result<(), Failure> {
 /// `0700` when this process is root.
 fn ensure_build_root(env: &Env) -> Result<BuildRoot, Failure> {
     let path = env.path("/laft/build");
-    fs::create_dir_all(&path)
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o755)
+        .create(&path)
         .map_err(|e| Failure::new(exit::FAILURE, format!("{}: {e}", path.display())))?;
     if rustix::process::getuid().is_root() {
         rustix::fs::chown(

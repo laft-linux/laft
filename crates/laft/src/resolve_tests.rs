@@ -162,6 +162,7 @@ fn repo_index(
     index.options = options;
     index.recipes = recipes.then(snapshot);
     RepoIndex {
+        implicit_local: false,
         name: repo.parse().expect("a name"),
         repo: laft_config::Repo {
             url: "file:///tmp/none".to_owned(),

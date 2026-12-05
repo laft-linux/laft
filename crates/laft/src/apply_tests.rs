@@ -25,6 +25,7 @@ fn index(name: &str, generation: u64) -> RepoIndex {
         profile: None,
     };
     RepoIndex {
+        implicit_local: false,
         name: name.parse().expect("a name"),
         repo: laft_config::Repo {
             url: url.to_owned(),

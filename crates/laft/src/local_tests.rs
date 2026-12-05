@@ -397,7 +397,8 @@ fn adding_a_package_again_adds_nothing() {
                 &[],
                 &Publication::default()
             )
-            .expect("added"),
+            .expect("added")
+            .added,
         1
     );
     assert_eq!(
@@ -407,7 +408,8 @@ fn adding_a_package_again_adds_nothing() {
                 &[],
                 &Publication::default()
             )
-            .expect("added again"),
+            .expect("added again")
+            .added,
         0
     );
     let index = local.index().expect("readable").expect("an index");
@@ -727,7 +729,7 @@ fn check_replacement(
         &publication,
     );
     if replace {
-        assert_eq!(result.expect("the build replaces the old entry"), 1);
+        assert_eq!(result.expect("the build replaces the old entry").added, 1);
         let bytes = fs::read(local.entry()).unwrap();
         let signature = Signature::decode(&fs::read(signed(&local.entry())).unwrap()).unwrap();
         assert!(local.public_key().unwrap().verifies(&bytes, &signature));
@@ -789,7 +791,8 @@ fn changed_overlay_inputs_refresh_buildinfo_for_the_same_store_id() {
     assert_eq!(
         local
             .add(&[new], &[expected(&meta, Some(b"new"))], &publication())
-            .expect("buildinfo refreshed"),
+            .expect("buildinfo refreshed")
+            .added,
         0
     );
     assert_eq!(fs::read(local.entry()).unwrap(), before);

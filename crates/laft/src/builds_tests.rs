@@ -219,6 +219,7 @@ fn index_of(url: &str, entry: laft_index::IndexEntry) -> RepoIndex {
         profile: None,
     };
     RepoIndex {
+        implicit_local: false,
         name: "core".parse().expect("a name"),
         repo: laft_config::Repo {
             url: url.to_owned(),
@@ -763,9 +764,17 @@ fn publish_pkg(
     summary: &str,
     files: &[(&str, &[u8], u32)],
 ) -> laft_index::IndexEntry {
-    let payload = laft_test::tempdir();
     let mut meta = meta_of(name, "1.0");
     meta.summary = summary.to_owned();
+    publish_with_meta(repo, meta, files)
+}
+
+fn publish_with_meta(
+    repo: &Path,
+    mut meta: laft_pkg::Meta,
+    files: &[(&str, &[u8], u32)],
+) -> laft_index::IndexEntry {
+    let payload = laft_test::tempdir();
     for (path, content, mode) in files {
         let full = payload.path().join(path);
         fs::create_dir_all(full.parent().expect("a file has a parent")).expect("writable");
@@ -2241,4 +2250,315 @@ fn the_origins_fixed_options_reject_a_published_split_with_other_values() {
         panic!("the published split disagrees with the origin's fixed option");
     };
     assert_eq!(dependency.values["llvm"], OptionValue::Bool(true));
+}
+
+#[test]
+fn runner_admission_seeds_and_builds_with_the_eligible_package_even_on_retry() {
+    let dir = laft_test::tempdir();
+    let Some(Round {
+        env,
+        snapshots,
+        mut indexes,
+        request,
+        www,
+        ..
+    }) = unseeded_round_of(dir.path())
+    else {
+        return;
+    };
+    let good = indexes[0]
+        .accepted
+        .index
+        .packages
+        .iter()
+        .find(|entry| entry.meta.name.as_str() == "dash")
+        .unwrap()
+        .clone();
+    let mut local_index = index_of(&format!("file://{}", www.display()), good.clone());
+    local_index.name = "local".parse().unwrap();
+    local_index.implicit_local = true;
+    indexes.push(local_index);
+    let stale = publish_with_meta(&www, meta_of("dash", "2.0"), &[]);
+    let root = ensure_build_root(&env).unwrap();
+    root.store()
+        .insert(&www.join(&stale.file), &stale.id, &root.tmp())
+        .unwrap();
+
+    let run_once = || {
+        let mut sources = Sources::snapshots(&snapshots);
+        sources.admission.owned.insert(good.meta.name.clone());
+        sources.admission.allowed.insert(good.id);
+        run(
+            &env,
+            std::slice::from_ref(&request),
+            sources,
+            &indexes,
+            &build_options(),
+            &BTreeMap::new(),
+            &Publication::default(),
+        )
+        .expect("the parent seeds the admitted shell and the child uses it");
+    };
+    let sidecar = root.out().join("hello-1.0-r1.buildinfo.json");
+    let checked = || {
+        let info = Buildinfo::from_json(&fs::read(&sidecar).unwrap()).unwrap();
+        let dash = info
+            .build_view
+            .iter()
+            .find(|entry| entry.name.as_str() == "dash")
+            .unwrap();
+        assert_eq!(dash.id, good.id);
+        info
+    };
+    run_once();
+    let mut info = checked();
+    let original_key = info.build_key;
+    info.build_key = Blake3Hash::of(b"different record");
+    fs::write(&sidecar, info.to_json()).unwrap();
+    run_once();
+    assert_eq!(checked().build_key, original_key);
+}
+
+#[test]
+fn runner_admission_routes_a_masked_resident_to_its_merged_producer() {
+    let dir = laft_test::tempdir();
+    let Some(Round {
+        env,
+        snapshots,
+        mut indexes,
+        request,
+        www,
+        ..
+    }) = round_of(dir.path())
+    else {
+        return;
+    };
+    let name: Name = "dash".parse().unwrap();
+    let stale = publish_empty(&www, "dash", "An old resident shell");
+    let root = ensure_build_root(&env).unwrap();
+    root.store()
+        .insert(&www.join(&stale.file), &stale.id, &root.tmp())
+        .unwrap();
+    let published = indexes[0]
+        .accepted
+        .index
+        .packages
+        .iter_mut()
+        .find(|entry| entry.meta.name == name)
+        .unwrap();
+    let base_id = published.id;
+    assert_ne!(stale.id, base_id);
+    published
+        .meta
+        .provides
+        .push(Provide::Virtual("shell".parse().unwrap()));
+
+    let overlay = dir.path().join("overlay");
+    let recipes = overlay.join("recipes/dash");
+    fs::create_dir_all(&recipes).unwrap();
+    fs::write(overlay.join("recipes.stav"), "recipe_repo custom {}\n").unwrap();
+    fs::write(
+        recipes.join("package.stav"),
+        "package dash {\n version = \"1.0\"\n summary = \"The merged shell\"\n license = [MIT]\n empty = true\n build custom {}\n}\n",
+    )
+    .unwrap();
+    let overlay_name: Name = "custom".parse().unwrap();
+    let merged = overlays::merge_all(
+        &[overlays::Overlay {
+            name: overlay_name.clone(),
+            path: overlay.clone(),
+            extends: Vec::new(),
+            names: BTreeSet::from([name.clone()]),
+        }],
+        BTreeMap::from([(
+            name.clone(),
+            overlays::Contributors {
+                owner: None,
+                overlays: vec![overlay_name.clone()],
+            },
+        )]),
+        &BTreeMap::new(),
+        &|_| BTreeMap::new(),
+    )
+    .unwrap();
+    let mut run = Run {
+        env: &env,
+        sources: Sources::new(&snapshots, &merged, &indexes).unwrap(),
+        indexes: &indexes,
+        options: &build_options(),
+        values: &BTreeMap::new(),
+        publication: &Publication::default(),
+        built: Built::default(),
+        seeded: BTreeSet::new(),
+    };
+    let source = run.sources.get(&request.name, request.variant).unwrap();
+    let roots = run.roots(source);
+    let routed = run.route(source, request).unwrap();
+    let scan = run.scan(&roots, &[routed], &root).unwrap();
+    let reference = scan
+        .missing
+        .iter()
+        .find(|r| r.name() == &name)
+        .expect("neither resident shell is eligible");
+    assert!(scan.entries.iter().all(|e| e.meta.name != name));
+    assert!(
+        run.provider(&Dep::Virtual("shell".parse().unwrap()))
+            .is_none()
+    );
+    let Where::Group { dependency, roots } = run.depends_on(reference, "system").unwrap() else {
+        panic!("the masked published shell must not satisfy the reference");
+    };
+    assert_eq!(dependency.name, name);
+    assert_eq!(roots, vec![(overlay_name, overlay)]);
+
+    // Following a served repository named local does not make it the
+    // local index. Even an allowed ID must not turn it into a seed source.
+    let mut followed = index_of(
+        &indexes[0].repo.url,
+        indexes[0]
+            .accepted
+            .index
+            .packages
+            .iter()
+            .find(|entry| entry.id == base_id)
+            .unwrap()
+            .clone(),
+    );
+    followed.name = "local".parse().unwrap();
+    let indexes = [followed];
+    run.indexes = &indexes;
+    run.sources.admission.allowed.insert(base_id);
+    assert!(
+        run.provider(&Dep::Virtual("shell".parse().unwrap()))
+            .is_none()
+    );
+}
+
+#[test]
+fn a_later_group_uses_the_verified_split_from_the_merged_producer() {
+    let dir = laft_test::tempdir();
+    let Some(Round {
+        env,
+        mut snapshots,
+        mut indexes,
+        request,
+        www,
+        ..
+    }) = round_of(dir.path())
+    else {
+        return;
+    };
+    let bytes = archive_of(
+        dir.path(),
+        &[
+            ("recipes.stav", b"recipe_repo snapshot {}\n"),
+            (
+                "recipes/hello/package.stav",
+                br#"package hello {
+  version = "1.0"
+  summary = "The split consumer"
+  license = [MIT]
+  build_deps = [greet-extra]
+  empty = true
+  build custom {}
+  env = { LD_LIBRARY_PATH = "/usr/lib" }
+  phases {
+    install = "test -f /usr/share/greet/extra.txt"
+  }
+}
+"#,
+            ),
+        ],
+    );
+    let hash = Blake3Hash::of(&bytes);
+    let source = snapshots
+        .get_mut(&(request.name.clone(), request.variant))
+        .unwrap();
+    source.snapshot = laft_index::RecipeSnapshot {
+        file: format!("recipes/{hash}.tar.zst"),
+        size: bytes.len() as u64,
+        blake3: hash,
+    };
+    fs::write(www.join(&source.snapshot.file), bytes).unwrap();
+    indexes[0].accepted.index.recipes = Some(source.snapshot.clone());
+
+    let stale = publish_empty(&www, "greet-extra", "The stale split");
+    let root = ensure_build_root(&env).unwrap();
+    root.store()
+        .insert(&www.join(&stale.file), &stale.id, &root.tmp())
+        .unwrap();
+    indexes[0].accepted.index.packages.push(stale.clone());
+
+    let overlay = dir.path().join("overlay");
+    let recipes = overlay.join("recipes/greet");
+    fs::create_dir_all(&recipes).unwrap();
+    fs::write(overlay.join("recipes.stav"), "recipe_repo custom {}\n").unwrap();
+    fs::write(
+        recipes.join("package.stav"),
+        br#"package greet {
+  version = "1.0"
+  summary = "The merged producer"
+  license = [MIT]
+  empty = true
+  build custom {}
+  subpackage extra { files = ["usr/share/greet/extra.txt"] }
+  env = { LD_LIBRARY_PATH = "/usr/lib" }
+  phases {
+    install = "mkdir -p \"$DESTDIR/usr/share/greet\" && printf overlay > \"$DESTDIR/usr/share/greet/extra.txt\""
+  }
+}
+"#,
+    )
+    .unwrap();
+    let overlay_name: Name = "custom".parse().unwrap();
+    let origin: Name = "greet".parse().unwrap();
+    let merged = overlays::merge_all(
+        &[overlays::Overlay {
+            name: overlay_name.clone(),
+            path: overlay,
+            extends: Vec::new(),
+            names: BTreeSet::from([origin.clone()]),
+        }],
+        BTreeMap::from([(
+            origin,
+            overlays::Contributors {
+                owner: None,
+                overlays: vec![overlay_name],
+            },
+        )]),
+        &BTreeMap::new(),
+        &|_| BTreeMap::new(),
+    )
+    .unwrap();
+    let policy = Publication {
+        repo_names: BTreeSet::from([indexes[0].name.clone()]),
+        masked_overlays: BTreeSet::new(),
+    };
+    for _ in 0..2 {
+        run(
+            &env,
+            std::slice::from_ref(&request),
+            Sources::new(&snapshots, &merged, &indexes).unwrap(),
+            &indexes,
+            &build_options(),
+            &BTreeMap::new(),
+            &policy,
+        )
+        .expect("the producer must be verified and admitted before the consumer builds");
+        let index = Local::of(env.root.path()).index().unwrap().unwrap();
+        let split = index
+            .packages
+            .iter()
+            .find(|e| e.meta.name == stale.meta.name)
+            .unwrap();
+        assert_ne!(split.id, stale.id);
+        let sidecar = root.out().join("hello-1.0-r1.buildinfo.json");
+        let info = Buildinfo::from_json(&fs::read(&sidecar).unwrap()).unwrap();
+        let got = info
+            .build_view
+            .iter()
+            .find(|e| e.name == split.meta.name)
+            .unwrap();
+        assert_eq!(got.id, split.id);
+    }
 }

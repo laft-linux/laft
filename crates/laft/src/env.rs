@@ -107,6 +107,8 @@ pub(crate) fn options_of(indexes: &[RepoIndex]) -> IndexOptions {
 /// The accepted index of one enabled repository.
 #[derive(Debug)]
 pub(crate) struct RepoIndex {
+    /// Whether this comes from the system's implicit local index, not a configured repository.
+    pub(crate) implicit_local: bool,
     /// The repository name.
     pub(crate) name: Name,
     /// Its configuration.
@@ -525,6 +527,7 @@ impl Env {
                         ),
                     );
                     RepoIndex {
+                        implicit_local: false,
                         name: name.clone(),
                         repo: repo.clone(),
                         accepted: synced.index,
@@ -539,6 +542,7 @@ impl Env {
                         ));
                     }
                     RepoIndex {
+                        implicit_local: false,
                         name: name.clone(),
                         repo: repo.clone(),
                         accepted: cached.index,

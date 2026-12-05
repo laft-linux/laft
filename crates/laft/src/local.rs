@@ -88,6 +88,28 @@ impl ExpectedOutput<'_> {
     }
 }
 
+/// The result of a verified local publication batch.
+#[derive(Debug, Default)]
+pub(crate) struct Published {
+    /// The number of new or replaced index entries.
+    pub(crate) added: usize,
+    /// Verified outputs of merged routes, including already listed entries.
+    pub(crate) merged: Vec<MergedOutput>,
+}
+
+/// A verified output of an explicitly routed merged build.
+#[derive(Debug)]
+pub(crate) struct MergedOutput {
+    /// The recipe that produced the package.
+    pub(crate) origin: Name,
+    /// The output package name.
+    pub(crate) name: Name,
+    /// The build variant.
+    pub(crate) variant: Variant,
+    /// The verified store ID.
+    pub(crate) id: StoreId,
+}
+
 /// Configuration and ownership evidence for publishing local build results.
 #[derive(Default)]
 pub(crate) struct Publication {
@@ -231,6 +253,7 @@ impl Local {
             allow_http: true,
         };
         Ok(Some(RepoIndex {
+            implicit_local: true,
             name,
             repo,
             accepted: laft_index::AcceptedIndex {
@@ -277,12 +300,12 @@ impl Local {
         packages: &[PackageFile],
         expected: &[ExpectedOutput<'_>],
         publication: &Publication,
-    ) -> Result<usize, Failure> {
+    ) -> Result<Published, Failure> {
         let mut index = self.index()?.unwrap_or_else(empty_index);
         let mut writes = Vec::new();
         let mut seen = BTreeSet::new();
         let mut missing: Vec<_> = expected.iter().collect();
-        let mut added = 0;
+        let mut published = Published::default();
         for package in packages {
             let bytes = read_regular(&package.path, PACKAGE_MAX_BYTES)
                 .map_err(|e| self.failed(format!("{}: {e}", package.path.display())))?;
@@ -326,6 +349,14 @@ impl Local {
                     )));
                 }
                 continue;
+            }
+            if merged.is_some() {
+                published.merged.push(MergedOutput {
+                    origin: entry.meta.origin.clone(),
+                    name: entry.meta.name.clone(),
+                    variant: entry.meta.variant,
+                    id,
+                });
             }
             if let Some(pos) = previous {
                 let old = &index.packages[pos];
@@ -384,7 +415,7 @@ impl Local {
             } else {
                 index.packages.push(entry);
             }
-            added += 1;
+            published.added += 1;
         }
         if let Some(output) = missing.first() {
             let values = output
@@ -402,7 +433,7 @@ impl Local {
                 output.origin, output.variant, output.name
             )));
         }
-        if added != 0 {
+        if published.added != 0 {
             index.packages.sort_by(IndexEntry::cmp_order);
             index.generation += 1;
             index.timestamp = Timestamp::now();
@@ -413,10 +444,10 @@ impl Local {
         for (path, bytes) in writes {
             write_file(&path, &bytes, 0o644)?;
         }
-        if added != 0 {
+        if published.added != 0 {
             self.write(index)?;
         }
-        Ok(added)
+        Ok(published)
     }
 
     /// Re-signs the index with a fresh expiry when it expires within

@@ -237,6 +237,7 @@ fn the_options_of_the_synced_indexes_follow_the_repository_priority() {
         Mirrors::new("file:///tmp/none", &none, false).expect("a mirror")
     };
     let repo = |name: &str, priority: i64, index| RepoIndex {
+        implicit_local: false,
         name: name.parse().expect("a name"),
         repo: laft_config::Repo {
             url: "file:///tmp/none".to_owned(),
@@ -278,6 +279,7 @@ fn an_equal_priority_tie_breaks_by_the_first_name() {
     let none: Vec<String> = Vec::new();
     let mirrors = Mirrors::new("file:///tmp/none", &none, false).expect("a mirror");
     let repo = |name: &str, index| RepoIndex {
+        implicit_local: false,
         name: name.parse().expect("a name"),
         repo: laft_config::Repo {
             url: "file:///tmp/none".to_owned(),

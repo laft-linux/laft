@@ -108,6 +108,11 @@ impl<'a> Routes<'a> {
         })
     }
 
+    /// The output names held by merged origins, even without a buildable variant.
+    pub(crate) fn owned_names(&self) -> &BTreeSet<Name> {
+        &self.names
+    }
+
     /// Whether a name is owned even if no route builds the requested variant.
     pub(crate) fn owns(&self, name: &Name) -> bool {
         self.names.contains(name)

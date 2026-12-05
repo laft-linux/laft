@@ -129,7 +129,7 @@ pub struct ViewOptions {
 }
 
 /// The caller's eligibility rules for packages in the build-side store.
-#[derive(Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct StoreAdmission {
     /// Owned output names, whose entries must be explicitly allowed.
