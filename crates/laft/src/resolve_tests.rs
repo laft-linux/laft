@@ -458,6 +458,7 @@ fn the_initrd_resolves_with_the_systems_option_values_and_buildables() {
         buildable: &[buildable(Variant::Dynamic), buildable(Variant::Static)],
         allow_builds: true,
         overlaid: &BTreeMap::new(),
+        overlay_origins: &BTreeMap::new(),
         overlay_artifacts: &BTreeSet::new(),
     };
     let installed = InstalledMetas {
@@ -625,6 +626,7 @@ fn every_closure_shares_overlay_ownership_and_verified_ids() {
     let local_build = entry(
         Meta {
             version: "1.0".parse().unwrap(),
+            options: BTreeMap::from([("mode".to_owned(), OptionValue::Tag("default".to_owned()))]),
             ..published.meta.clone()
         },
         "local split",
@@ -653,7 +655,7 @@ fn every_closure_shares_overlay_ownership_and_verified_ids() {
         version: local_build.meta.version.clone(),
         rev: local_build.meta.rev,
         variant: Variant::Dynamic,
-        defaults: BTreeMap::new(),
+        defaults: BTreeMap::from([("mode".to_owned(), OptionValue::Tag("default".to_owned()))]),
         replaces: Vec::new(),
     };
     let overlay = laft_resolve::Overlaid {
@@ -661,7 +663,37 @@ fn every_closure_shares_overlay_ownership_and_verified_ids() {
         buildable: BTreeMap::from([(Variant::Dynamic, merged.clone())]),
         builds: BTreeSet::new(),
     };
-    let options = BTreeMap::new();
+    let origin = published.meta.origin.clone();
+    let options = BTreeMap::from([
+        (
+            SYSTEM.parse().unwrap(),
+            laft_config::OptionValues {
+                fixed: BTreeMap::from([(
+                    origin.clone(),
+                    BTreeMap::from([(
+                        "mode".to_owned(),
+                        laft_config::FixedSetting {
+                            value: OptionValue::Tag("system".to_owned()),
+                            origin: "system.stav:8:5".to_owned(),
+                        },
+                    )]),
+                )]),
+                ..Default::default()
+            },
+        ),
+        (
+            view_name.clone(),
+            laft_config::OptionValues {
+                preferred: BTreeMap::from([(
+                    origin,
+                    BTreeMap::from([("mode".to_owned(), OptionValue::Tag("legacy".to_owned()))]),
+                )]),
+                ..Default::default()
+            },
+        ),
+    ]);
+    let no_options = BTreeMap::new();
+    let overlay_origins = BTreeMap::from([(name.clone(), &published.meta.origin)]);
     let overlay_artifacts = BTreeSet::from([local_build.id]);
     let empty = InstalledMetas::default();
     let installed = InstalledMetas {
@@ -707,14 +739,57 @@ fn every_closure_shares_overlay_ownership_and_verified_ids() {
         ),
     ] {
         let context = ViewContext {
-            options: &options,
+            options: if expected.is_none() {
+                &options
+            } else {
+                &no_options
+            },
             buildable: &[],
             allow_builds: false,
             overlaid: &overlaid,
+            overlay_origins: &overlay_origins,
             overlay_artifacts: &overlay_artifacts,
         };
+        let universe = universe(indexes);
+        if expected.is_none() {
+            let mut input = context
+                .input(SYSTEM, &SYSTEM.parse().unwrap(), installed, &Upgrade::None)
+                .unwrap();
+            input.requests = vec![request("shell-extra{mode=legacy}", "system.stav:12:7")];
+            let error = universe.resolve(&input).unwrap_err();
+            assert_eq!(error.code(), Some("S013"));
+            assert!(error.to_string().contains("system.stav:8:5"), "{error}");
+
+            let system_name: Name = SYSTEM.parse().unwrap();
+            let mut conflicting = options.clone();
+            conflicting.get_mut(&system_name).unwrap().fixed.insert(
+                name.clone(),
+                BTreeMap::from([(
+                    "mode".to_owned(),
+                    laft_config::FixedSetting {
+                        value: OptionValue::Tag("legacy".to_owned()),
+                        origin: "system.stav:9:5".to_owned(),
+                    },
+                )]),
+            );
+            let conflict_context = ViewContext {
+                options: &conflicting,
+                ..context
+            };
+            let failure = conflict_context
+                .input(SYSTEM, &system_name, installed, &Upgrade::None)
+                .unwrap_err();
+            assert_eq!(failure.exit, crate::failure::exit::CONFIG);
+            assert_eq!(
+                failure.context,
+                [
+                    "shell.mode was fixed at system.stav:8:5",
+                    "shell-extra.mode was fixed at system.stav:9:5"
+                ]
+            );
+        }
         let resolved = resolve(
-            &universe(indexes),
+            &universe,
             &config,
             &context,
             &services,
@@ -741,6 +816,17 @@ fn every_closure_shares_overlay_ownership_and_verified_ids() {
                     panic!("{} needs exactly the merged split", closure.view)
                 };
                 assert_eq!(build.buildable, merged, "{}", closure.view);
+                let mode = if closure.view == view_name.as_str() {
+                    "legacy"
+                } else {
+                    "system"
+                };
+                assert_eq!(
+                    build.values["mode"],
+                    OptionValue::Tag(mode.to_owned()),
+                    "the split uses its origin's option values in {}",
+                    closure.view
+                );
             }
         }
     }

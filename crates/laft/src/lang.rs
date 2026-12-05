@@ -155,6 +155,7 @@ pub(crate) fn check(env: &Env, file: Option<&Path>, refresh: bool) -> Result<u8,
         buildable: &buildable,
         allow_builds: loaded.config.build.missing == laft_config::Missing::Build,
         overlaid: &BTreeMap::new(),
+        overlay_origins: &BTreeMap::new(),
         overlay_artifacts: &BTreeSet::new(),
     };
     resolve::resolve(

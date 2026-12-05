@@ -90,7 +90,7 @@ pub(crate) enum Artifact {
 /// Ownership by output name and executable routes by output and variant.
 #[derive(Default)]
 pub(crate) struct Routes<'a> {
-    names: BTreeSet<Name>,
+    origins: BTreeMap<Name, &'a Name>,
     outputs: BTreeMap<(Name, Variant), Route<'a>>,
 }
 
@@ -139,20 +139,17 @@ impl<'a> Routes<'a> {
                 }
             }
         }
-        Ok(Self {
-            names: origins.into_keys().collect(),
-            outputs,
-        })
+        Ok(Self { origins, outputs })
     }
 
-    /// The output names held by merged origins, even without a buildable variant.
-    pub(crate) fn owned_names(&self) -> &BTreeSet<Name> {
-        &self.names
+    /// The merged origin of every owned output, even without a buildable variant.
+    pub(crate) fn origins(&self) -> &BTreeMap<Name, &'a Name> {
+        &self.origins
     }
 
     /// Whether a name is owned even if no route builds the requested variant.
     pub(crate) fn owns(&self, name: &Name) -> bool {
-        self.names.contains(name)
+        self.origins.contains_key(name)
     }
 
     /// The owned output names routed to this origin and variant.

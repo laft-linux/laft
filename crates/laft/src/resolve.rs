@@ -323,6 +323,8 @@ pub(crate) struct ViewContext<'a> {
     pub(crate) allow_builds: bool,
     /// Merged ownership and eligible local artifacts, by output name.
     pub(crate) overlaid: &'a BTreeMap<Name, laft_resolve::Overlaid>,
+    /// Recipe origins of the overlay-owned outputs, including removed splits.
+    pub(crate) overlay_origins: &'a BTreeMap<Name, &'a Name>,
     /// Verified overlay IDs that ordinary resolution must not select.
     pub(crate) overlay_artifacts: &'a BTreeSet<StoreId>,
 }
@@ -334,7 +336,7 @@ impl ViewContext<'_> {
         option_view: &Name,
         installed: &'a InstalledMetas,
         upgrade: &Upgrade,
-    ) -> ResolveInput<'a> {
+    ) -> Result<ResolveInput<'a>, Failure> {
         let mut input = ResolveInput::new(view);
         input.installed = installed.view(view);
         input.upgrade = upgrade.clone();
@@ -343,11 +345,46 @@ impl ViewContext<'_> {
             .get(option_view)
             .map(option_request)
             .unwrap_or_default();
+        let mut aliases = Vec::new();
+        for (name, &origin) in self.overlay_origins {
+            let Some(overlay) = self.overlaid.get(name) else {
+                continue;
+            };
+            if name == origin {
+                continue;
+            }
+            let mut request = input.options.get(origin).cloned().unwrap_or_default();
+            if let Some(output) = input.options.get(name) {
+                for (option, fixed) in &output.fixed {
+                    if let Some(previous) = request.fixed.get(option) {
+                        if previous.value != fixed.value {
+                            return Err(Failure::new(
+                                crate::failure::exit::CONFIG,
+                                format!("{name} has conflicting fixed values for {option} in {option_view}"),
+                            )
+                            .context(format!("{origin}.{option} was fixed at {}", previous.origin))
+                            .context(format!("{name}.{option} was fixed at {}", fixed.origin)));
+                        }
+                    } else {
+                        request.fixed.insert(option.clone(), fixed.clone());
+                    }
+                }
+                request.preferred.extend(output.preferred.clone());
+            }
+            request.preferred.retain(|option, _| {
+                overlay
+                    .buildable
+                    .values()
+                    .any(|build| build.defaults.contains_key(option))
+            });
+            aliases.push((name.clone(), request));
+        }
+        input.options.extend(aliases);
         input.buildable = self.buildable.to_vec();
         input.allow_builds = self.allow_builds;
         input.overlaid = self.overlaid.clone();
         input.overlay_artifacts = self.overlay_artifacts.clone();
-        input
+        Ok(input)
     }
 }
 
@@ -359,8 +396,9 @@ impl ViewContext<'_> {
 /// same. When `allow_builds` is false, selecting a package that
 /// `buildable` can build fails with S011, and when it is true, the
 /// resolution carries the build requests to run. All views share the
-/// same overlay ownership and artifact evidence. Merged builds are
-/// explicit requests and do not depend on `allow_builds`.
+/// same overlay ownership and artifact evidence. Overlay outputs inherit
+/// their recipe's option settings in each view. Merged builds are explicit
+/// requests and do not depend on `allow_builds`.
 pub(crate) fn resolve<'a>(
     universe: &Universe<'a>,
     config: &SystemConfig,
@@ -372,11 +410,11 @@ pub(crate) fn resolve<'a>(
 ) -> Result<Resolved<'a>, Failure> {
     let system_name = SYSTEM.parse().expect("a valid name");
     let requests = system_requests(config, services);
-    let mut input = context.input(SYSTEM, &system_name, installed, upgrade);
+    let mut input = context.input(SYSTEM, &system_name, installed, upgrade)?;
     input.requests = requests.clone();
     input.alternatives = config.alternatives.clone();
     let system = universe.resolve(&input)?;
-    let mut input = context.input(INITRD, &system_name, installed, upgrade);
+    let mut input = context.input(INITRD, &system_name, installed, upgrade)?;
     input.requests = laft_activate::initrd_packages(&config.boot, host)
         .into_iter()
         .map(|p| Request {
@@ -388,7 +426,7 @@ pub(crate) fn resolve<'a>(
     let mut views = BTreeMap::new();
     for name in config.views.keys() {
         let (requests, alternatives) = view_requests(config, name, &requests);
-        let mut input = context.input(name.as_str(), name, installed, upgrade);
+        let mut input = context.input(name.as_str(), name, installed, upgrade)?;
         input.requests = requests;
         input.alternatives = alternatives;
         views.insert(name.clone(), universe.resolve(&input)?);

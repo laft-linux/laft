@@ -156,7 +156,7 @@ impl<'a> Sources<'a> {
     ) -> Result<Self, Failure> {
         let overlays = overlays::Routes::of(merged, indexes)?;
         let admission = view::StoreAdmission {
-            owned: overlays.owned_names().clone(),
+            owned: overlays.origins().keys().cloned().collect(),
             ..view::StoreAdmission::default()
         };
         Ok(Self {

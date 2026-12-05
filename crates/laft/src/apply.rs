@@ -119,6 +119,7 @@ fn compute<'i>(
         buildable: &buildable,
         allow_builds: allow_builds(&loaded.config, builds_allowed),
         overlaid: &BTreeMap::new(),
+        overlay_origins: &BTreeMap::new(),
         overlay_artifacts: &BTreeSet::new(),
     };
     let resolved = resolve::resolve(
