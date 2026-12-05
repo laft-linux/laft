@@ -313,28 +313,28 @@ impl Env {
 
     /// Discovers repositories and overlays, gets their indexes, and validates
     /// the captured configuration against indexed and merged recipe outputs.
-    /// Returns that same merge to the caller.
+    /// Returns the system and named-view evaluations to the caller.
     pub(crate) fn load_with_indexes(
         &self,
         mode: SyncMode,
         lock: Option<&Lock>,
-    ) -> Result<(Loaded, Vec<RepoIndex>, overlays::Merged), Failure> {
+    ) -> Result<(Loaded, Vec<RepoIndex>, overlays::ViewMerges), Failure> {
         let started = std::time::Instant::now();
         let discovery = self.discover()?;
         let indexes = self.indexes(discovery.repos(), mode, lock)?;
         let overlays = overlays::open_enabled(self, &discovery, mode, lock)?;
         let options = config_options(&discovery, &indexes, &overlays)?;
         let prepared = discovery.prepare(&options)?;
-        let (merged, outputs) = if overlays.is_empty() {
-            (overlays::Merged::new(), BTreeSet::new())
+        let merged = if overlays.is_empty() {
+            overlays::ViewMerges::default()
         } else {
             let system = crate::resolve::SYSTEM.parse::<Name>().expect("a view name");
             let options = prepared.view_options();
             let system_options = &options[&system];
             let merged = overlays::evaluate(self, system_options, &indexes, overlays, lock)?;
-            let outputs = overlays::output_catalog(&merged, system_options, options)?;
-            (merged, outputs)
+            overlays::ViewMerges::of(merged, system_options, options)?
         };
+        let outputs = merged.output_catalog()?;
         let mut loaded = prepared.finish(&|pkg| known(&indexes, &outputs, pkg))?;
         self.rebase_loaded(&mut loaded);
         crate::report::emit(&self.ui, &loaded.warnings);

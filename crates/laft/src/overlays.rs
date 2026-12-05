@@ -45,6 +45,16 @@ pub(crate) struct Overlaid {
 /// Evaluated merged recipes, by their origin package name.
 pub(crate) type Merged = BTreeMap<Name, Overlaid>;
 
+/// The retained recipe evaluations for the system and its named views.
+#[derive(Debug, Default)]
+pub(crate) struct ViewMerges {
+    /// The system evaluation, also used by the initrd.
+    pub(crate) system: Merged,
+    /// Evaluations at different option values, by named view and origin.
+    /// An origin absent here uses the system evaluation.
+    pub(crate) named: BTreeMap<Name, Merged>,
+}
+
 /// The merged recipe and source stack for one output and variant.
 #[derive(Clone, Copy)]
 pub(crate) struct Route<'a> {
@@ -702,39 +712,63 @@ fn snapshot(
     Ok(dir)
 }
 
-/// The output names declared in the system merge or in a named view's
-/// evaluation. This catalog does not assign ownership or promise a route.
-///
-/// # Errors
-///
-/// Fails when a named view's merged recipe cannot be evaluated or a split
-/// name is invalid.
-pub(crate) fn output_catalog(
-    system: &Merged,
-    system_options: &OptionValues,
-    options: &BTreeMap<Name, OptionValues>,
-) -> Result<BTreeSet<Name>, Failure> {
-    let mut outputs = BTreeSet::new();
-    for (origin, source) in system {
-        for recipe in &source.recipes {
-            outputs.extend(output_names(recipe)?);
-        }
-        let system_values = values(system_options, origin);
-        for (view_name, options) in options {
-            if view_name.as_str() == crate::resolve::SYSTEM {
-                continue;
-            }
-            let selected = values(options, origin);
-            if selected != system_values {
+impl ViewMerges {
+    /// Retains the system merge and reevaluates only origins whose option
+    /// values change in a named view, using the same ordered recipe roots.
+    ///
+    /// # Errors
+    ///
+    /// Fails when a named view's merged recipe cannot be evaluated.
+    pub(crate) fn of(
+        system: Merged,
+        system_options: &OptionValues,
+        options: &BTreeMap<Name, OptionValues>,
+    ) -> Result<Self, Failure> {
+        let mut named = BTreeMap::<Name, Merged>::new();
+        for (origin, source) in &system {
+            let system_values = values(system_options, origin);
+            for (view_name, options) in options {
+                if view_name.as_str() == crate::resolve::SYSTEM {
+                    continue;
+                }
+                let selected = values(options, origin);
+                if selected == system_values {
+                    continue;
+                }
                 let evaluation = merged(&source.roots, origin, &selected)
                     .map_err(|e| e.context(format!("evaluating {origin} for view {view_name}")))?;
-                for recipe in &evaluation.recipes {
-                    outputs.extend(output_names(recipe)?);
-                }
+                named.entry(view_name.clone()).or_default().insert(
+                    origin.clone(),
+                    Overlaid {
+                        contributors: source.contributors.clone(),
+                        roots: source.roots.clone(),
+                        defaults: source.defaults.clone(),
+                        recipes: evaluation.recipes,
+                        warnings: evaluation.warnings,
+                    },
+                );
             }
         }
+        Ok(Self { system, named })
     }
-    Ok(outputs)
+
+    /// The names declared in any retained evaluation. The catalog does not
+    /// assign ownership or promise a route in a particular view.
+    ///
+    /// # Errors
+    ///
+    /// Fails when a split name is invalid.
+    pub(crate) fn output_catalog(&self) -> Result<BTreeSet<Name>, Failure> {
+        let sources = self
+            .system
+            .values()
+            .chain(self.named.values().flat_map(Merged::values));
+        let mut outputs = BTreeSet::new();
+        for recipe in sources.flat_map(|source| &source.recipes) {
+            outputs.extend(output_names(recipe)?);
+        }
+        Ok(outputs)
+    }
 }
 
 /// The option values the view sets for `name`, with fixed values taking

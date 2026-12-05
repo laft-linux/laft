@@ -606,6 +606,11 @@ fn typed_load_path_overlay_accepts_a_split_emitted_only_by_a_named_view() {
     package.admission.extras = true
     packages = [admission-extra:static]
   }
+  view plain {
+    inherit = none
+    package.admission.extras = false
+    packages = [admission-doc]
+  }
 }
 "#,
         ]
@@ -613,10 +618,11 @@ fn typed_load_path_overlay_accepts_a_split_emitted_only_by_a_named_view() {
     )
     .expect("writable");
 
-    let (loaded, _, merged) = env
+    let (loaded, indexes, merged) = env
         .load_with_indexes(SyncMode::Cached, None)
         .expect("the named view's evaluated static split is known");
-    let view = &loaded.config.views[&"tools".parse::<laft_core::Name>().expect("a view name")];
+    let tools = "tools".parse::<laft_core::Name>().expect("a view name");
+    let view = &loaded.config.views[&tools];
     let requests: Vec<_> = view
         .packages
         .iter()
@@ -624,12 +630,35 @@ fn typed_load_path_overlay_accepts_a_split_emitted_only_by_a_named_view() {
         .collect();
     assert_eq!(requests, ["admission-extra:static"]);
 
-    for recipe in merged.values().flat_map(|origin| &origin.recipes) {
-        let outputs = overlays::output_names(recipe).expect("valid system output names");
-        assert!(
-            !outputs
-                .iter()
-                .any(|name| name.as_str() == "admission-extra")
-        );
-    }
+    let extra = "admission-extra".parse().expect("a split name");
+    let system = overlays::Routes::of(&merged.system, &indexes).expect("system routes");
+    assert!(system.get(&extra, laft_core::Variant::Static).is_none());
+
+    let plain = "plain".parse().expect("a view name");
+    assert!(loaded.config.views.contains_key(&plain));
+    assert!(
+        !merged.named.contains_key(&plain),
+        "reuse the system evaluation"
+    );
+
+    let named = merged
+        .named
+        .get(&tools)
+        .expect("retain the evaluated recipes for tools");
+    let routes = overlays::Routes::of(named, &indexes).expect("tools routes");
+    let route = routes
+        .get(&extra, laft_core::Variant::Static)
+        .expect("the named view emits the split");
+    assert_eq!(route.recipe.name.as_str(), "admission");
+    assert_eq!(
+        route.recipe.option_values["extras"],
+        laft_core::OptionValue::TRUE
+    );
+    assert!(routes.get(&extra, laft_core::Variant::Dynamic).is_none());
+    let automatic = "admission-doc".parse().expect("a split name");
+    assert!(
+        routes
+            .get(&automatic, laft_core::Variant::Dynamic)
+            .is_some()
+    );
 }
