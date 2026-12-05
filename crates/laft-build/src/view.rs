@@ -11,6 +11,7 @@ use laft_resolve::{
     Installed, OptionRequest, Repository, Request, ResolveInput, Universe, compare_options,
 };
 use laft_store::{PackageInput, Store};
+use serde::{Deserialize, Serialize};
 
 use crate::error::BuildError;
 use crate::{Item, KeyInputs, LinkInput, Recipe, StaticInput, ViewPackage};
@@ -128,7 +129,8 @@ pub struct ViewOptions {
 }
 
 /// The caller's eligibility rules for packages in the build-side store.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct StoreAdmission {
     /// Owned output names, whose entries must be explicitly allowed.
     pub owned: BTreeSet<Name>,
@@ -138,7 +140,42 @@ pub struct StoreAdmission {
     pub hidden: BTreeSet<StoreId>,
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct AdmissionRecord<A> {
+    format: u32,
+    admission: A,
+}
+
 impl StoreAdmission {
+    /// The JSON record for passing a policy to a builder process.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the record cannot be serialized.
+    pub fn to_json(&self) -> Result<Vec<u8>, serde_json::Error> {
+        serde_json::to_vec(&AdmissionRecord {
+            format: 1,
+            admission: self,
+        })
+    }
+
+    /// Reads a versioned JSON record from bounded input supplied by the caller.
+    ///
+    /// # Errors
+    ///
+    /// Fails for a malformed record or an unsupported version.
+    pub fn from_json(bytes: &[u8]) -> Result<Self, serde_json::Error> {
+        let record: AdmissionRecord<Self> = serde_json::from_slice(bytes)?;
+        if record.format != 1 {
+            return Err(serde::de::Error::custom(format!(
+                "unsupported store admission format {}",
+                record.format
+            )));
+        }
+        Ok(record.admission)
+    }
+
     /// Whether this package name and store id may satisfy a dependency.
     pub fn admits(&self, name: &Name, id: StoreId) -> bool {
         if self.owned.contains(name) {

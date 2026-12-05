@@ -745,3 +745,49 @@ fn named_recipe_roots_merge_under_the_names_supplied_on_the_command_line() {
     assert!(!bare_overlay.status.success(), "{bare_overlay:?}");
     assert!(String::from_utf8_lossy(&bare_overlay.stderr).contains("extends unrelated-base"));
 }
+
+#[test]
+fn a_bad_admission_file_fails_closed() {
+    let dir = laft_test::tempdir();
+    let missing = dir.path().join("absent.json");
+    let malformed = dir.path().join("malformed.json");
+    std::fs::write(
+        &malformed,
+        br#"{"format":1,"admission":{"owned":["CORE"],"allowed":[],"hidden":[]}}"#,
+    )
+    .unwrap();
+    let future = dir.path().join("future.json");
+    std::fs::write(
+        &future,
+        br#"{"format":2,"admission":{"owned":[],"allowed":[],"hidden":[]}}"#,
+    )
+    .unwrap();
+    let target = dir.path().join("policy.json");
+    std::fs::write(
+        &target,
+        br#"{"format":1,"admission":{"owned":[],"allowed":[],"hidden":[]}}"#,
+    )
+    .unwrap();
+    let link = dir.path().join("symlink.json");
+    std::os::unix::fs::symlink(target, &link).unwrap();
+    let large = dir.path().join("large.json");
+    std::fs::File::create(&large)
+        .unwrap()
+        .set_len((4 << 20) + 1)
+        .unwrap();
+    for command in ["plan", "build"] {
+        for file in [&missing, &malformed, &future, &link, &large] {
+            let file = file.to_str().unwrap();
+            let output = laft_build(
+                dir.path(),
+                &[command, "zlib:static", "--store-admission", file],
+            );
+            assert_eq!(output.status.code(), Some(2), "{output:?}");
+            let text = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                text.contains("--store-admission") && text.contains(file),
+                "{text}"
+            );
+        }
+    }
+}

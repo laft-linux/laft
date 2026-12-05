@@ -46,6 +46,7 @@ use std::process::ExitCode;
 use std::time::{Duration, SystemTime};
 
 use clap::Parser;
+use laft_build::view::StoreAdmission;
 use laft_build::{
     BuildError, BuildRoot, Builder, Buildinfo, Cutoff, Db, DepOptions, Event, Item, LOCK_ENV, Mode,
     OptionContext, Outcome, Recipe, Repos, RootLock, SourceCache, Stage, StageEvent, StageOptions,
@@ -539,9 +540,26 @@ fn eval(cx: &Context, package: &str) -> Result<(), Failure> {
     Ok(())
 }
 
+fn store_admission(planning: &Planning) -> Result<StoreAdmission, Failure> {
+    let Some(path) = &planning.store_admission else {
+        return Ok(StoreAdmission::default());
+    };
+    const LIMIT: u64 = 4 << 20;
+    let failure = |error: &dyn fmt::Display| {
+        Failure::Usage(format!("--store-admission {}: {error}", path.display()))
+    };
+    let bytes = laft_store::read_regular(path, LIMIT).map_err(|e| failure(&e))?;
+    if bytes.len() as u64 > LIMIT {
+        return Err(failure(&"the store admission record exceeds 4 MiB"));
+    }
+    StoreAdmission::from_json(&bytes).map_err(|e| failure(&e))
+}
+
 fn plan(cx: &Context, packages: &[String], planning: &Planning) -> Result<(), Failure> {
+    let admission = store_admission(planning)?;
     let recipes = recipes(cx, packages)?;
-    let builder = builder(cx, Mode::Store, None);
+    let mut builder = builder(cx, Mode::Store, None);
+    builder.admission = admission;
     let forced = if planning.rebuild {
         recipes.iter().map(Item::of).collect()
     } else {
@@ -591,9 +609,11 @@ fn build(
     keep_work: bool,
     shell_on_failure: bool,
 ) -> Result<(), Failure> {
+    let admission = store_admission(planning)?;
     check_space(cx.root.path())?;
     let recipes = recipes(cx, packages)?;
     let mut builder = builder(cx, Mode::Store, Some(options));
+    builder.admission = admission;
     builder.keep_work = keep_work;
     builder.share_jobs()?;
     let forced = if planning.rebuild {

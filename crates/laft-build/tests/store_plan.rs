@@ -179,3 +179,62 @@ fn a_plan_demands_the_options_a_link_dependency_records() {
     assert_eq!(reference.name().as_str(), "greet");
     assert_eq!(reference.options().to_string(), "{tool}");
 }
+
+#[test]
+fn the_admission_file_controls_which_residents_can_satisfy_the_plan() {
+    let dir = laft_test::tempdir();
+    let repo = support::write_repo(
+        &dir.path().join("core"),
+        "core",
+        "",
+        &[(
+            "recipes/hello/package.stav",
+            &support::recipe(
+                "hello",
+                &format!("{SOURCE}  build_deps = [greet]\n  build custom {{}}"),
+            ),
+        )],
+    );
+    let root = BuildRoot::new(dir.path().join("root"));
+    seed_with(&root, "greet", "1.0", &[]);
+    let entries = laft_build::view::store_entries(&root.store()).unwrap();
+    let [entry] = entries.as_slice() else {
+        panic!("expected exactly one seed");
+    };
+    let file = dir.path().join("admission.json");
+    let plan = |admit: bool| {
+        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_laft-build"));
+        cmd.arg("--root")
+            .arg(root.path())
+            .arg("--recipes")
+            .arg(&repo)
+            .args(["plan", "hello"]);
+        if admit {
+            cmd.arg("--store-admission").arg(&file);
+        }
+        cmd.output().unwrap()
+    };
+    assert!(plan(false).status.success());
+    fs::write(
+        &file,
+        br#"{"format":1,"admission":{"owned":["greet"],"allowed":[],"hidden":[]}}"#,
+    )
+    .unwrap();
+    let masked = plan(true);
+    assert_eq!(masked.status.code(), Some(2), "{masked:?}");
+    let text = String::from_utf8_lossy(&masked.stderr);
+    assert!(text.contains("R021") && text.contains("greet"), "{text}");
+    fs::write(
+        &file,
+        laft_build::view::StoreAdmission {
+            owned: BTreeSet::from(["greet".parse().unwrap()]),
+            allowed: BTreeSet::from([entry.id]),
+            hidden: BTreeSet::new(),
+        }
+        .to_json()
+        .unwrap(),
+    )
+    .unwrap();
+    let admitted = plan(true);
+    assert!(admitted.status.success(), "{admitted:?}");
+}

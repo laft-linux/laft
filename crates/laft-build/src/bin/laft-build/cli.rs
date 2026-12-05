@@ -245,6 +245,9 @@ pub(crate) enum Command {
 /// How a run is planned.
 #[derive(Debug, Args)]
 pub(crate) struct Planning {
+    /// A per-invocation resident store policy supplied by the build runner.
+    #[arg(long, hide = true, value_name = "FILE")]
+    pub(crate) store_admission: Option<PathBuf>,
     /// Build the named packages even when they are up to date.
     #[arg(long)]
     pub(crate) rebuild: bool,
