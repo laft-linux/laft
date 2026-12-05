@@ -587,3 +587,49 @@ fn typed_load_path_overlay_rejects_only_the_disabled_split_at_its_reference() {
         "admission-extra:static"
     );
 }
+
+#[test]
+fn typed_load_path_overlay_accepts_a_split_emitted_only_by_a_named_view() {
+    let dir = laft_test::tempdir();
+    let env = path_overlay_admission_env(dir.path(), false);
+    let config = fs::read_to_string(&env.config).expect("read the admission fixture");
+    let config = config
+        .strip_suffix("  packages = [admission, admission-doc, admission-extra:static]\n}\n")
+        .expect("the fixture requests the static split in the system");
+    fs::write(
+        &env.config,
+        [
+            config,
+            r#"  packages = [admission, admission-doc]
+  view tools {
+    inherit = none
+    package.admission.extras = true
+    packages = [admission-extra:static]
+  }
+}
+"#,
+        ]
+        .concat(),
+    )
+    .expect("writable");
+
+    let (loaded, _, merged) = env
+        .load_with_indexes(SyncMode::Cached, None)
+        .expect("the named view's evaluated static split is known");
+    let view = &loaded.config.views[&"tools".parse::<laft_core::Name>().expect("a view name")];
+    let requests: Vec<_> = view
+        .packages
+        .iter()
+        .map(|request| request.pkg.to_string())
+        .collect();
+    assert_eq!(requests, ["admission-extra:static"]);
+
+    for recipe in merged.values().flat_map(|origin| &origin.recipes) {
+        let outputs = overlays::output_names(recipe).expect("valid system output names");
+        assert!(
+            !outputs
+                .iter()
+                .any(|name| name.as_str() == "admission-extra")
+        );
+    }
+}

@@ -501,12 +501,13 @@ pub fn load_with_options(
     let mut found = Vec::new();
     let overlays = convert::overlays(&cx, &mut found);
     validate::check_overlays(&cx, &overlays, recipe_repo, &trust, &mut found);
+    let view_options = options::values(&evaluation, options);
     assemble(
         root_dir,
         evaluation,
         packages,
         overlays,
-        options,
+        view_options,
         package_module,
         found,
     )
@@ -517,7 +518,7 @@ fn assemble(
     evaluation: Evaluation,
     packages: &dyn Fn(&PkgRef) -> Result<(), PkgError>,
     overlays: BTreeMap<Name, Overlay>,
-    options: &IndexOptions,
+    view_options: BTreeMap<Name, OptionValues>,
     package_module: String,
     mut found: Vec<stav::FileDiagnostic>,
 ) -> Result<Loaded, Report> {
@@ -539,17 +540,14 @@ fn assemble(
         })
         .collect();
     match config {
-        Some(config) if !report.has_errors() => {
-            let options = options::values(&checked, &evaluated, options, &config.views);
-            Ok(Loaded {
-                config,
-                warnings: report,
-                value: system_json(&checked, &evaluated),
-                files,
-                package_module,
-                options,
-            })
-        }
+        Some(config) if !report.has_errors() => Ok(Loaded {
+            config,
+            warnings: report,
+            value: system_json(&checked, &evaluated),
+            files,
+            package_module,
+            options: view_options,
+        }),
         _ => Err(report),
     }
 }

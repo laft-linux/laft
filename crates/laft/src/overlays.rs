@@ -705,8 +705,43 @@ fn snapshot(
     Ok(dir)
 }
 
-/// The option values the configuration sets for `name` in the system
-/// view: the preferred values, with the fixed values over them.
+/// The output names declared in the system merge or in a named view's
+/// evaluation. This catalog does not assign ownership or promise a route.
+///
+/// # Errors
+///
+/// Fails when a named view's merged recipe cannot be evaluated or a split
+/// name is invalid.
+pub(crate) fn output_catalog(
+    system: &Merged,
+    system_options: &OptionValues,
+    options: &BTreeMap<Name, OptionValues>,
+) -> Result<BTreeSet<Name>, Failure> {
+    let mut outputs = BTreeSet::new();
+    for (origin, source) in system {
+        for recipe in &source.recipes {
+            outputs.extend(output_names(recipe)?);
+        }
+        let system_values = values(system_options, origin);
+        for (view_name, options) in options {
+            if view_name.as_str() == crate::resolve::SYSTEM {
+                continue;
+            }
+            let selected = values(options, origin);
+            if selected != system_values {
+                let evaluation = merged(&source.roots, origin, &selected)
+                    .map_err(|e| e.context(format!("evaluating {origin} for view {view_name}")))?;
+                for recipe in &evaluation.recipes {
+                    outputs.extend(output_names(recipe)?);
+                }
+            }
+        }
+    }
+    Ok(outputs)
+}
+
+/// The option values the view sets for `name`, with fixed values taking
+/// precedence over preferences.
 fn values(view: &OptionValues, name: &Name) -> BTreeMap<String, OptionValue> {
     let mut out = view.preferred.get(name).cloned().unwrap_or_default();
     if let Some(fixed) = view.fixed.get(name) {

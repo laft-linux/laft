@@ -31,25 +31,22 @@ pub struct Discovery {
 
 /// A typed evaluation of the discovered sources, ready for validation.
 ///
-/// Use [`Self::system_options`] to build the package catalog before passing
+/// Use [`Self::view_options`] to build the package catalog before passing
 /// its package reference checker to [`Self::finish`].
 #[derive(Debug)]
 pub struct Prepared<'a> {
     discovery: &'a Discovery,
-    options: &'a IndexOptions,
     evaluation: Evaluation,
+    view_options: BTreeMap<Name, OptionValues>,
     package_module: String,
 }
 
 impl Prepared<'_> {
-    /// Returns the effective package options for the system view, including
-    /// profile values and declared defaults. It does not validate the configuration.
-    pub fn system_options(&self) -> OptionValues {
-        options::system_values(
-            &self.evaluation.checked,
-            &self.evaluation.evaluated,
-            self.options,
-        )
+    /// Returns the effective package options by view name, including the system
+    /// view, with profile values and declared defaults applied. Invalid view
+    /// labels are omitted and are reported by [`Self::finish`].
+    pub fn view_options(&self) -> &BTreeMap<Name, OptionValues> {
+        &self.view_options
     }
 
     /// Validates and converts the evaluated configuration, checking package
@@ -67,7 +64,7 @@ impl Prepared<'_> {
             self.evaluation,
             packages,
             self.discovery.overlays.clone(),
-            self.options,
+            self.view_options,
             self.package_module,
             Vec::new(),
         )?)
@@ -129,8 +126,8 @@ impl Discovery {
     }
 
     /// Evaluates the discovered sources with the now-known package options.
-    /// The result retains the evaluation so callers can read system options
-    /// before validating package references.
+    /// The result retains the evaluation and the effective options for each
+    /// view so callers can build a catalog before validating package references.
     ///
     /// # Errors
     ///
@@ -139,23 +136,32 @@ impl Discovery {
     /// # Examples
     ///
     /// ```
-    /// use laft_config::{Discovery, IndexOptions, OptionValues, ReplayError};
+    /// use std::collections::BTreeMap;
     ///
-    /// fn options_for_overlays(
+    /// use laft_config::{Discovery, IndexOptions, Loaded, OptionValues, PkgError, ReplayError};
+    /// use laft_core::{Name, PkgRef};
+    ///
+    /// fn load_with_catalog<F>(
     ///     discovery: &Discovery,
     ///     options: &IndexOptions,
-    /// ) -> Result<OptionValues, ReplayError> {
+    ///     build_checker: impl FnOnce(&BTreeMap<Name, OptionValues>) -> F,
+    /// ) -> Result<Loaded, ReplayError>
+    /// where
+    ///     F: Fn(&PkgRef) -> Result<(), PkgError>,
+    /// {
     ///     let prepared = discovery.prepare(options)?;
-    ///     Ok(prepared.system_options())
+    ///     let check_package = build_checker(prepared.view_options());
+    ///     prepared.finish(&check_package)
     /// }
     /// ```
-    pub fn prepare<'a>(&'a self, options: &'a IndexOptions) -> Result<Prepared<'a>, ReplayError> {
+    pub fn prepare(&self, options: &IndexOptions) -> Result<Prepared<'_>, ReplayError> {
         let (package_module, notes) = options::render(options);
         let evaluation = self.replay(&package_module, &notes)?;
+        let view_options = options::values(&evaluation, options);
         Ok(Prepared {
             discovery: self,
-            options,
             evaluation,
+            view_options,
             package_module,
         })
     }

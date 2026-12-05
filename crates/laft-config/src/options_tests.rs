@@ -228,12 +228,7 @@ fn values_collect_fixed_preferred_and_profile_contributions() {
         },
     )
     .expect("the file evaluates");
-    let values = options::values(
-        &evaluation.checked,
-        &evaluation.evaluated,
-        &options,
-        &BTreeMap::new(),
-    );
+    let values = options::values(&evaluation, &options);
     let system = &values[&"system".parse::<Name>().expect("a name")];
     assert_eq!(system.fixed[&name]["llvm"].value, OptionValue::Bool(false));
     assert_eq!(
@@ -278,12 +273,7 @@ fn values_prefer_nothing_a_fixed_value_already_holds() {
         },
     )
     .expect("the file evaluates");
-    let values = options::values(
-        &evaluation.checked,
-        &evaluation.evaluated,
-        &options,
-        &BTreeMap::new(),
-    );
+    let values = options::values(&evaluation, &options);
     let system = &values[&"system".parse::<Name>().expect("a name")];
     assert_eq!(system.fixed[&name]["llvm"].value, OptionValue::Bool(false));
     assert_eq!(

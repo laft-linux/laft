@@ -201,7 +201,7 @@ The same as `laft rescue`, with the mounted system given as `DIR`.
 
 When `check` reads only the cache, a missing index fails with `C1710` and status 11. Run `laft repo sync`, or run `laft check --refresh` to sync while checking. A repository or overlay declaration that depends on package options fails with `C1707`, because Laft must find those declarations before it knows the option types. You can set an option declared by a recipe supplied only by an overlay in the same edit that adds the overlay. If the index is cached but a needed recipe snapshot is not, the command reports `C1712` and status 11. Run `laft check --refresh` to fetch and verify the snapshot. `repo sync` fetches indexes, not recipe snapshots.
 
-When Laft validates package references against an index, it also recognizes the output names of merged recipes evaluated with the system view's option values. Recognizing a name does not guarantee that the requested variant is available or that a split will contain files.
+When Laft validates package references against an index, it also recognizes the output names that the merged recipes declare under the system or any named view's option values. Recognizing a name does not guarantee that the requested variant is available or that a split will contain files.
 
 `laft doctor` discovers repositories without typing package options. It reports an enabled repository with a missing or unusable cached index as an index health problem.
 

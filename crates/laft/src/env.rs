@@ -325,15 +325,16 @@ impl Env {
         let overlays = overlays::open_enabled(self, &discovery, mode, lock)?;
         let options = config_options(&discovery, &indexes, &overlays)?;
         let prepared = discovery.prepare(&options)?;
-        let merged = if overlays.is_empty() {
-            overlays::Merged::new()
+        let (merged, outputs) = if overlays.is_empty() {
+            (overlays::Merged::new(), BTreeSet::new())
         } else {
-            overlays::evaluate(self, &prepared.system_options(), &indexes, overlays, lock)?
+            let system = crate::resolve::SYSTEM.parse::<Name>().expect("a view name");
+            let options = prepared.view_options();
+            let system_options = &options[&system];
+            let merged = overlays::evaluate(self, system_options, &indexes, overlays, lock)?;
+            let outputs = overlays::output_catalog(&merged, system_options, options)?;
+            (merged, outputs)
         };
-        let mut outputs = BTreeSet::new();
-        for recipe in merged.values().flat_map(|origin| &origin.recipes) {
-            outputs.extend(overlays::output_names(recipe)?);
-        }
         let mut loaded = prepared.finish(&|pkg| known(&indexes, &outputs, pkg))?;
         self.rebase_loaded(&mut loaded);
         crate::report::emit(&self.ui, &loaded.warnings);

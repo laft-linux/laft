@@ -434,18 +434,29 @@ struct ViewFields {
     groups: BTreeSet<String>,
 }
 
+/// Pairs each declared view label with its parsed name, if valid and not reserved.
+pub(crate) fn view_names(evaluated: &Evaluated) -> impl Iterator<Item = (&str, Option<Name>)> {
+    let entries = match evaluated.value().at(&AttrPath::new(["system", "views"])) {
+        Some(Value::Map(entries)) => entries.as_slice(),
+        _ => &[],
+    };
+    entries.iter().map(|(label, _)| {
+        let name = label
+            .parse::<Name>()
+            .ok()
+            .filter(|n| !matches!(n.as_str(), "system" | "initrd"));
+        (label.as_str(), name)
+    })
+}
+
 /// Converts the views, after recording every view name that is not a
 /// package name or is `system` or `initrd`, which name the system view and
 /// the packages of the initramfs (`C0903`), and every invalid alternatives
 /// choice.
 pub(crate) fn views(cx: &Cx<'_>, found: &mut Vec<FileDiagnostic>) -> BTreeMap<Name, View> {
     let mut out = BTreeMap::new();
-    for (label, _) in entries(cx, &["system", "views"]) {
+    for (label, name) in view_names(cx.evaluated) {
         let path = ["system", "views", label];
-        let name = label
-            .parse::<Name>()
-            .ok()
-            .filter(|n| !matches!(n.as_str(), "system" | "initrd"));
         let Some(name) = name else {
             found.push(cx.error(
                 "C0903",

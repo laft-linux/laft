@@ -12,7 +12,7 @@ use laft_core::{Name, OptionValue, is_valid_name};
 use laft_index::OptionType;
 use stav::{AttrPath, Evaluated, Priority, Value};
 
-use crate::{FixedSetting, IndexOptions, OptionValues, View};
+use crate::{Evaluation, FixedSetting, IndexOptions, OptionValues, convert};
 
 /// The name of the generated module in diagnostics.
 pub(crate) const MODULE_NAME: &str = "<prelude>/package-options.stav";
@@ -248,45 +248,36 @@ mod tests;
 
 const SYSTEM_PACKAGE: [&str; 2] = ["system", "package"];
 
-/// The effective package option values for the system view.
-pub(crate) fn system_values(
-    checked: &stav::Checked,
-    evaluated: &Evaluated,
-    options: &IndexOptions,
-) -> OptionValues {
-    complete(contributions(checked, evaluated, &SYSTEM_PACKAGE), options)
-}
-
 /// The option values each view resolves with, by view name, the system
 /// view included.
 ///
 /// A value written plainly or with `force(...)`, in the system or in a
 /// view, is fixed. A value written with `default(...)` is preferred, over
-/// the values of the profiles and the declared defaults. A view that
-/// inherits from the system starts from its contributions, and its own
-/// values merge over them: a plain value of the view overrides a fixed
-/// value of the system, and a `default(...)` of the view overrides a
-/// preferred value of the system unless the system fixed the option.
+/// the values of the profiles and the declared defaults. Every view starts
+/// from the system's option contributions, even with `inherit = none`.
+/// A plain value of the view overrides a fixed value of the system, and
+/// a `default(...)` of the view overrides a preferred value of the system
+/// unless the system fixed the option.
 pub(crate) fn values(
-    checked: &stav::Checked,
-    evaluated: &Evaluated,
+    evaluation: &Evaluation,
     options: &IndexOptions,
-    views: &BTreeMap<Name, View>,
 ) -> BTreeMap<Name, OptionValues> {
+    let Evaluation {
+        checked, evaluated, ..
+    } = evaluation;
     let system = contributions(checked, evaluated, &SYSTEM_PACKAGE);
     let system_name = "system".parse::<Name>().expect("a valid name");
     let mut out = BTreeMap::new();
-    out.insert(system_name, complete(system.clone(), options));
-    for name in views.keys() {
+    for (label, name) in convert::view_names(evaluated) {
+        let Some(name) = name else {
+            continue;
+        };
         let mut merged = system.clone();
-        let own = contributions(
-            checked,
-            evaluated,
-            &["system", "views", name.as_str(), "package"],
-        );
+        let own = contributions(checked, evaluated, &["system", "views", label, "package"]);
         merged.merge_over(own);
-        out.insert(name.clone(), complete(merged, options));
+        out.insert(name, complete(merged, options));
     }
+    out.insert(system_name, complete(system, options));
     out
 }
 
