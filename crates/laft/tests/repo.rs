@@ -52,6 +52,75 @@ fn repositories(core_enabled: bool) -> TempDir {
 }
 
 #[test]
+fn repository_commands_discover_repositories_before_options_are_available() {
+    require_fixture_runner!();
+    let dir = repositories(true);
+    let root = dir.path().join("root");
+    let entry = root.join("etc/laft/system.stav");
+    let text = fs::read_to_string(&entry).expect("the written configuration");
+    fs::write(
+        &entry,
+        text.replace("repo dormant", "repo extra")
+            .replace("enable = false", "enable = true")
+            .replacen("system {", "system {\n  package.probe.flags = true", 1),
+    )
+    .expect("the configuration is writable");
+    let laft = |args: &[&str]| {
+        let mut command = vec!["--root", s(&root), "--offline"];
+        command.extend_from_slice(args);
+        run(&command)
+    };
+    let checked = laft(&["check"]).expect(11);
+    assert!(checked.stderr.contains("C1710"), "{}", checked.stderr);
+    assert!(
+        checked.stderr.contains("laft repo sync"),
+        "{}",
+        checked.stderr
+    );
+    laft(&["repo", "reset", "extra", "-y"]).expect(0);
+    laft(&["repo", "sync", "core"]).expect(0);
+    let listed = laft(&["--json", "repo", "list"]).expect(0).json();
+    let repos = listed["repos"].as_array().expect("the repository rows");
+    assert_eq!(repos[0]["name"], "core");
+    assert_eq!(repos[0]["status"], "ok");
+    assert_eq!(repos[1]["name"], "extra");
+    assert_eq!(repos[1]["status"], "not synced");
+    let checked = laft(&["check"]).expect(11);
+    assert!(checked.stderr.contains("C1710"), "{}", checked.stderr);
+    assert!(checked.stderr.contains("repo extra"), "{}", checked.stderr);
+}
+
+#[test]
+fn doctor_reports_a_discovered_repository_without_an_index() {
+    require_fixture_runner!();
+    let dir = repositories(true);
+    let root = dir.path().join("root");
+    let entry = root.join("etc/laft/system.stav");
+    let text = fs::read_to_string(&entry).expect("the written configuration");
+    fs::write(
+        entry,
+        text.replacen("system {", "system {\n  package.probe.flags = true", 1),
+    )
+    .expect("the configuration is writable");
+    let report = run(&["--root", s(&root), "--offline", "--json", "doctor"])
+        .expect(9)
+        .json();
+    let indexes = report["checks"]
+        .as_array()
+        .expect("the health checks")
+        .iter()
+        .find(|check| check["check"] == "indexes")
+        .expect("the index health check");
+    assert_eq!(indexes["passed"], false);
+    assert!(
+        indexes["detail"]
+            .as_str()
+            .expect("the index failure detail")
+            .contains("repo core")
+    );
+}
+
+#[test]
 fn explicit_disabled_repository_is_an_error_without_state_changes() {
     require_fixture_runner!();
     let dir = repositories(true);

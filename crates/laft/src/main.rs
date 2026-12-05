@@ -65,7 +65,6 @@ mod ui;
 mod verify;
 mod worker;
 
-use std::collections::BTreeSet;
 use std::process::ExitCode;
 
 use clap::Parser;
@@ -137,7 +136,7 @@ fn run(env: &Env, global: &cli::Global, command: Command) -> Result<u8, Failure>
                     Upgrade::None
                 },
                 args,
-                rebuild: BTreeSet::new(),
+                rebuild: apply::Rebuild::None,
             },
         ),
         Command::Upgrade { names, apply, .. } => {
@@ -159,18 +158,20 @@ fn run(env: &Env, global: &cli::Global, command: Command) -> Result<u8, Failure>
                     command: "upgrade",
                     args,
                     upgrade,
-                    rebuild: BTreeSet::new(),
+                    rebuild: apply::Rebuild::None,
                 },
             )
         }
         Command::View(ViewCommand::Build { names, apply }) => {
             let rebuild = if names.is_empty() {
-                env.load(&|_| Ok(()))?.config.views.into_keys().collect()
+                apply::Rebuild::All
             } else {
-                names
-                    .iter()
-                    .map(|n| n.parse().map_err(|e| Failure::new(exit::USAGE, e)))
-                    .collect::<Result<_, _>>()?
+                apply::Rebuild::Named(
+                    names
+                        .iter()
+                        .map(|n| n.parse().map_err(|e| Failure::new(exit::USAGE, e)))
+                        .collect::<Result<_, _>>()?,
+                )
             };
             apply::apply(
                 env,

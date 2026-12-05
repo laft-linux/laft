@@ -32,7 +32,28 @@ pub(crate) struct Request {
     /// Which packages may move to newer versions.
     pub(crate) upgrade: Upgrade,
     /// Views to assemble again even when nothing about them changed.
-    pub(crate) rebuild: BTreeSet<Name>,
+    pub(crate) rebuild: Rebuild,
+}
+
+/// Which views to rebuild even when unchanged.
+#[derive(Debug, Clone)]
+pub(crate) enum Rebuild {
+    /// Keep unchanged views.
+    None,
+    /// Rebuild every view declared in the loaded configuration.
+    All,
+    /// Rebuild explicitly named views.
+    Named(BTreeSet<Name>),
+}
+
+impl Rebuild {
+    fn select(&self, loaded: &Loaded) -> BTreeSet<Name> {
+        match self {
+            Self::None => BTreeSet::new(),
+            Self::All => loaded.config.views.keys().cloned().collect(),
+            Self::Named(names) => names.clone(),
+        }
+    }
 }
 
 /// The upgrade mode of `--upgrade`.
@@ -195,7 +216,7 @@ fn private_accounts_match(
 /// `laft plan`: prints what `laft apply` would do and writes nothing but
 /// synced indexes.
 pub(crate) fn plan_command(env: &Env, args: &PlanArgs) -> Result<u8, Failure> {
-    plan_selected(env, args, &upgrade_mode(args.upgrade), &BTreeSet::new())
+    plan_selected(env, args, &upgrade_mode(args.upgrade), &Rebuild::None)
 }
 
 /// Prints the plan of an apply that moves the packages `upgrade` selects
@@ -204,7 +225,7 @@ fn plan_selected(
     env: &Env,
     args: &PlanArgs,
     upgrade: &Upgrade,
-    rebuild: &BTreeSet<Name>,
+    rebuild: &Rebuild,
 ) -> Result<u8, Failure> {
     let mode = match (env.can_write(), args.refresh) {
         (false, _) => SyncMode::Cached,
@@ -217,8 +238,8 @@ fn plan_selected(
         } else {
             Some(env.lock("plan")?)
         };
-        let (loaded, indexes) = env.load_with_indexes(mode, lock.as_ref())?;
-        crate::overlays::evaluate(env, &loaded, &indexes, mode, lock.as_ref())?;
+        let (loaded, indexes, overlays) = env.load_with_indexes(mode, lock.as_ref())?;
+        crate::overlays::evaluate(env, &loaded, &indexes, overlays, lock.as_ref())?;
         (loaded, indexes)
     };
     if mode == SyncMode::Cached {
@@ -237,13 +258,14 @@ fn plan_selected(
     }
     let active = env.active()?.map(|n| env.generation(n)).transpose()?;
     let installed = InstalledMetas::of(&env.root, active.as_ref());
+    let rebuild = rebuild.select(&loaded);
     let planned = compute(
         env,
         loaded,
         &indexes,
         &installed,
         upgrade,
-        rebuild,
+        &rebuild,
         args.build_missing,
     )?;
     if env.ui.json {
@@ -288,8 +310,9 @@ pub(crate) fn apply(env: &Env, request: &Request) -> Result<u8, Failure> {
     } else {
         SyncMode::IfStale
     };
-    let (loaded, mut indexes) = env.load_with_indexes(mode, Some(&lock))?;
-    crate::overlays::evaluate(env, &loaded, &indexes, mode, Some(&lock))?;
+    let (loaded, mut indexes, overlays) = env.load_with_indexes(mode, Some(&lock))?;
+    crate::overlays::evaluate(env, &loaded, &indexes, overlays, Some(&lock))?;
+    let rebuild = request.rebuild.select(&loaded);
     let active = env.active()?.map(|n| env.generation(n)).transpose()?;
     let installed = InstalledMetas::of(&env.root, active.as_ref());
     let mut planned = compute(
@@ -298,11 +321,11 @@ pub(crate) fn apply(env: &Env, request: &Request) -> Result<u8, Failure> {
         &indexes,
         &installed,
         &request.upgrade,
-        &request.rebuild,
+        &rebuild,
         args.build_missing,
     )?;
     let plan = &planned.plan;
-    let forced = args.force || !request.rebuild.is_empty();
+    let forced = args.force || !rebuild.is_empty();
     if plan.nothing_to_do && !forced {
         env.ui
             .event(json!({"event": "plan", "plan": plan.to_json()}));
@@ -386,7 +409,7 @@ pub(crate) fn apply(env: &Env, request: &Request) -> Result<u8, Failure> {
             &indexes,
             &installed,
             &request.upgrade,
-            &request.rebuild,
+            &rebuild,
             args.build_missing,
         )?;
     }
@@ -418,11 +441,9 @@ fn build_and_activate(
         .views
         .keys()
         .filter(|name| {
-            request.rebuild.contains(*name)
-                || plan
-                    .views
-                    .iter()
-                    .any(|v| v.name == name.as_str() && v.keep.is_none())
+            plan.views
+                .iter()
+                .any(|v| v.name == name.as_str() && v.keep.is_none())
         })
         .cloned()
         .collect();

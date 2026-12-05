@@ -62,6 +62,62 @@ fn apply_builds_activates_and_makes_the_generation_the_default() {
 }
 
 #[test]
+fn view_build_dry_run_syncs_before_selecting_all_views() {
+    let fx = fixture!(hello());
+    fx.configure("", "  view dev { packages = [hello] }");
+
+    let plan = fx
+        .laft(&["view", "build", "--dry-run", "--json"])
+        .expect(0)
+        .json();
+    assert!(
+        plan["views"]["dev"]["added"]
+            .as_array()
+            .expect("packages added to the view")
+            .iter()
+            .any(|package| package["name"] == "hello"),
+        "{plan}"
+    );
+    assert!(!fx.root().join("laft/gens/1").exists());
+}
+
+#[test]
+fn view_build_syncs_before_rebuilding_all_views_and_respects_named_selection() {
+    let fx = fixture!(hello());
+    fx.configure(
+        "",
+        "  view dev { packages = [hello] }\n  view tools { packages = [hello] }",
+    );
+
+    fx.laft(&["view", "build", "-y"]).expect(0);
+    let views = |generation| {
+        let record: serde_json::Value =
+            serde_json::from_str(&fx.read(&format!("laft/gens/{generation}/gen.json")))
+                .expect("a generation record");
+        record["views"].clone()
+    };
+    let initial = views(1);
+
+    fx.laft(&["view", "build", "dev", "-y"]).expect(0);
+    let named = views(2);
+    assert_ne!(named["dev"], initial["dev"]);
+    assert_eq!(named["tools"], initial["tools"]);
+
+    fx.laft(&["plan", "--exit-code"]).expect(0);
+    let plan = fx
+        .laft(&["view", "build", "--dry-run", "--json"])
+        .expect(0)
+        .json();
+    assert_eq!(plan["generation"], 3);
+    assert!(!fx.root().join("laft/gens/3").exists());
+
+    fx.laft(&["view", "build", "-y"]).expect(0);
+    let all = views(3);
+    assert_ne!(all["dev"], named["dev"]);
+    assert_ne!(all["tools"], named["tools"]);
+}
+
+#[test]
 fn upgrade_rollback_and_gc_move_between_generations() {
     let fx = fixture!(hello());
     fx.configure(", hello", "");

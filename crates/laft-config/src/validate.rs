@@ -15,15 +15,11 @@ use crate::trust::Trust;
 use crate::{Overlay, OverlaySource, PkgError, SystemConfig};
 
 /// Validates and converts the evaluated configuration of `cx`, resolving
-/// every package reference with `resolve`. Every enabled path overlay is
-/// checked with `trust` and then read with `recipe_repo`. Every problem is
-/// added to `found`. Returns the configuration when every part of it
-/// converted.
+/// every package reference with `resolve`. Adds every problem to `found`.
 pub(crate) fn validate(
     cx: &Cx<'_>,
     resolve: &dyn Fn(&PkgRef) -> Result<(), PkgError>,
-    recipe_repo: &dyn Fn(&Path) -> Result<Vec<Name>, String>,
-    trust: &Trust,
+    overlays: BTreeMap<Name, Overlay>,
     found: &mut Vec<FileDiagnostic>,
 ) -> Option<SystemConfig> {
     packages(cx, resolve, found);
@@ -48,8 +44,6 @@ pub(crate) fn validate(
     if let Some(etc) = &etc {
         check_view_members(cx, etc, found);
     }
-    let overlays = convert::overlays(cx, found);
-    check_overlays(cx, &overlays, recipe_repo, trust, found);
     let config = SystemConfig {
         extra_locales: cx.get(&["system", "extra_locales"], found)?,
         session: cx.get(&["system", "session"], found)?,
@@ -557,7 +551,7 @@ fn check_view_members(cx: &Cx<'_>, etc: &EtcConfig, found: &mut Vec<FileDiagnost
 /// the configuration (`C1304`) and is a recipe repository (`C1703`) that
 /// extends only repositories of enabled `repo` blocks (`C1702`). The recipe
 /// repository is read only when every file of it is trusted.
-fn check_overlays(
+pub(crate) fn check_overlays(
     cx: &Cx<'_>,
     overlays: &BTreeMap<Name, Overlay>,
     recipe_repo: &dyn Fn(&Path) -> Result<Vec<Name>, String>,

@@ -11,15 +11,15 @@ use laft_pkg::{Entry, Manifest, Reader};
 use laft_store::{Generation, PackageRecord, Reason};
 use serde_json::{Value, json};
 
-use crate::env::{Env, RepoIndex, SyncMode, options_of};
+use crate::env::{Env, RepoIndex, options_of};
 use crate::failure::{Failure, exit};
 use crate::resolve::SYSTEM;
 use crate::ui::{self, table};
 
 /// The cached indexes of the configured repositories.
 fn cached_indexes(env: &Env) -> Result<Vec<RepoIndex>, Failure> {
-    let loaded = env.load(&|_| Ok(()))?;
-    env.indexes(&loaded.config.repos, SyncMode::Cached, None)
+    let (_, indexes) = env.load_cached(&|_| Ok(()))?;
+    Ok(indexes)
 }
 
 /// The active generation, if any.
@@ -618,8 +618,7 @@ fn etc_owner(
 /// The source location of the `file` block for the absolute path `path`
 /// in the configuration, as `file:line:column`.
 fn file_block_location(env: &Env, path: &str) -> Option<String> {
-    let dir = env.config_dir();
-    let evaluation = laft_config::evaluate(&dir, &env.config, &env.cached_options()).ok()?;
+    let evaluation = env.evaluate_config(None).ok()?;
     let attr = stav::AttrPath::new(["system", "files", path]);
     let span = evaluation.evaluated.spans(&attr).into_iter().next()?;
     let name = evaluation

@@ -126,17 +126,9 @@ fn split(file: &Path) -> Result<(PathBuf, PathBuf), Failure> {
 /// `laft check`.
 pub(crate) fn check(env: &Env, file: Option<&Path>, refresh: bool) -> Result<u8, Failure> {
     if let Some(file) = file {
-        let (dir, file) = split(file)?;
-        let evaluation = laft_config::evaluate_with_options(
-            &dir,
-            &file,
-            &env.cached_options(),
-            env.load_options,
-        )
-        .map_err(Failure::config)?;
-        if !evaluation.warnings.is_empty() {
-            crate::report::emit(&env.ui, &evaluation.warnings);
-        }
+        let (_, file) = split(file)?;
+        let evaluation = env.evaluate_config(Some(&file))?;
+        crate::report::emit(&env.ui, &evaluation.warnings);
         report_valid(env, &file.display().to_string());
         return Ok(0);
     }
@@ -150,8 +142,8 @@ pub(crate) fn check(env: &Env, file: Option<&Path>, refresh: bool) -> Result<u8,
     } else {
         SyncMode::Cached
     };
-    let (loaded, indexes) = env.load_with_indexes(mode, lock.as_ref())?;
-    crate::overlays::evaluate(env, &loaded, &indexes, mode, lock.as_ref())?;
+    let (loaded, indexes, overlays) = env.load_with_indexes(mode, lock.as_ref())?;
+    crate::overlays::evaluate(env, &loaded, &indexes, overlays, lock.as_ref())?;
     drop(lock);
     let active = env.active()?.map(|n| env.generation(n)).transpose()?;
     let installed = InstalledMetas::of(&env.root, active.as_ref());
@@ -192,13 +184,10 @@ pub(crate) fn eval(
     file: Option<&Path>,
     format: EvalFormat,
 ) -> Result<u8, Failure> {
-    let (dir, entry) = match file {
-        Some(file) => split(file)?,
-        None => (env.config_dir(), env.config.clone()),
-    };
-    let evaluation =
-        laft_config::evaluate_with_options(&dir, &entry, &env.cached_options(), env.load_options)
-            .map_err(Failure::config)?;
+    let entry = file
+        .map(|file| split(file).map(|(_, entry)| entry))
+        .transpose()?;
+    let evaluation = env.evaluate_config(entry.as_deref())?;
     crate::report::emit(&env.ui, &evaluation.warnings);
     let mut keys = vec!["system".to_owned()];
     if let Some(attr) = attr.filter(|a| !a.is_empty()) {

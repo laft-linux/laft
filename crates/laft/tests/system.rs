@@ -39,11 +39,7 @@ fn a_stale_option_cache_recovers_at_the_next_refresh() {
 
     fx.configure("", "package.mesa.vulkan = amd\n");
     let stale = fx.laft(&["check"]).expect(11);
-    assert!(
-        stale.stderr.contains("repo sync"),
-        "the stale failure names the recovery: {}",
-        stale.stderr
-    );
+    assert!(stale.stderr.contains("E0302"), "{}", stale.stderr);
     let available = std::process::Command::new("unshare")
         .args(["--user", "--map-root-user", "true"])
         .output()

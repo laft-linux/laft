@@ -23,6 +23,17 @@ const STD: [(&str, &str); 2] = [
     ("services", include_str!("../stav/std/services.stav")),
 ];
 
+/// Replays the checked configuration inputs without reading the filesystem.
+pub(crate) fn replay(checked: &stav::Checked) -> stav::MemoryLoader {
+    let loader = checked
+        .inputs()
+        .fold(stav::MemoryLoader::new(), |loader, (path, text)| {
+            loader.with_file(path, text)
+        });
+    STD.into_iter()
+        .fold(loader, |loader, (name, text)| loader.with_std(name, text))
+}
+
 /// Serves the std catalog from the binary and every other file from the
 /// configuration directory.
 #[derive(Debug, Clone)]

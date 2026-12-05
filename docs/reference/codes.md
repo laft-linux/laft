@@ -87,8 +87,11 @@ Stav checks types, refinements, required fields and references. Before root eval
 | `C1704` | An overlay's `url` is not an `https://` or `file://` URL. | Publish the overlay over `https://`, or use `file://` for a local copy. |
 | `C1705` | An overlay's `key` is not a minisign public key. | Paste the base64 line of the overlay repository's `.pub` file. |
 | `C1706` | An overlay name is not a package name, or a `repo` block has the same name. Builds record overlays and repositories by name, so the two must differ. | Rename the overlay, using lowercase letters, digits and `-`. |
+| `C1707` | Finding repositories and overlays requires reading a package option. Their declarations must be available before Laft can type check package options. | Declare repositories and overlays independently of package options. |
 | `C1709` | (warning) An overlay has a recipe for a name that belongs to a repository the overlay does not extend, so the recipe takes no part. | Add that repository to the overlay's `extends`, or remove the recipe from the overlay. |
+| `C1710` | An enabled repository or URL overlay has no cached index. This command needs the index to type check the configuration. | Run `laft repo sync` as root. |
 | `C1711` | An overlay extends a repository whose recipe snapshot is itself an overlay of other repositories. Its files are not complete recipes, and an overlay cannot merge into another overlay. | Overlay a repository that publishes complete recipes, or move the recipe into a standalone overlay. |
+| `C1712` | A recipe snapshot needed by an enabled overlay is not cached. Syncing the index alone does not fetch its recipe snapshot. | Run `laft check --refresh` as root to fetch and verify the snapshot. |
 
 ## Resolution
 

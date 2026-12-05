@@ -307,7 +307,7 @@ fn an_equal_priority_tie_breaks_by_the_first_name() {
 }
 
 #[test]
-fn a_fresh_pass_failure_of_the_ok_branch_names_the_stale_cache() {
+fn typed_load_reports_a_missing_package_after_discovery() {
     let dir = laft_test::tempdir();
     let env = env_of(dir.path());
     put_index(&env, "core", &index_of("core", mesa_options(true), None));
@@ -326,14 +326,9 @@ fn a_fresh_pass_failure_of_the_ok_branch_names_the_stale_cache() {
     let failure = env
         .load_with_indexes(SyncMode::Cached, None)
         .expect_err("gone is not in the cached index");
-    assert!(
-        failure
-            .hints
-            .iter()
-            .any(|hint| hint.contains("stale") && hint.contains("laft repo sync")),
-        "{hints:?}",
-        hints = failure.hints
-    );
+    assert_eq!(failure.exit, exit::CONFIG);
+    let report = failure.report.expect("configuration diagnostics");
+    assert!(report.iter().any(|item| item.diagnostic.code == "C0901"));
 }
 
 #[test]
@@ -351,7 +346,7 @@ fn config_directory_preserves_the_symlink_path() {
 }
 
 #[test]
-fn unsafe_configuration_failure_is_not_replaced_by_repository_fallback() {
+fn discovery_reports_unsafe_configuration_permissions() {
     if !rustix::process::geteuid().is_root() {
         eprintln!("skipping root-only configuration trust check");
         return;
@@ -372,11 +367,11 @@ fn unsafe_configuration_failure_is_not_replaced_by_repository_fallback() {
             .iter()
             .any(|item| { item.diagnostic.code == "C1304" })
     );
-    assert!(failure.hints.is_empty(), "there is no stale-cache detour");
+    assert!(failure.hints.is_empty());
 }
 
 #[test]
-fn an_override_keeps_the_repository_fallback_for_missing_option_declarations() {
+fn typed_load_reports_unknown_options_after_discovery() {
     let dir = laft_test::tempdir();
     let env = env_of(dir.path());
     fs::create_dir_all(env.config_dir()).expect("writable");
@@ -390,10 +385,8 @@ fn an_override_keeps_the_repository_fallback_for_missing_option_declarations() {
     let failure = env
         .load_with_indexes(SyncMode::Cached, None)
         .expect_err("the index has no mesa declarations");
-    assert!(
-        failure.hints.iter().any(|hint| hint.contains("stale")),
-        "the repository-only load allows retrying with fresh declarations: {failure:?}"
-    );
+    let report = failure.report.expect("configuration diagnostics");
+    assert!(report.iter().any(|item| item.diagnostic.code == "E0302"));
 }
 
 #[test]
@@ -421,7 +414,7 @@ fn symlinked_roots_record_paths_as_seen_inside_the_system() {
     fs::create_dir_all(root.join("etc/laft")).expect("mkdir");
     fs::write(
         root.join("etc/laft/system.stav"),
-        "system {\n  packages = [tool]\n  fs \"/\" { device = \"UUID=3f1c\", fstype = ext4 }\n  fs \"/boot\" { device = \"UUID=1A2B\", fstype = vfat }\n}\n",
+        "system {\n  repo core { enable = false }\n  packages = [tool]\n  fs \"/\" { device = \"UUID=3f1c\", fstype = ext4 }\n  fs \"/boot\" { device = \"UUID=1A2B\", fstype = vfat }\n}\n",
     )
     .expect("write");
     let alias = dir.path().join("alias");

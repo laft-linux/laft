@@ -185,11 +185,17 @@ The same as `laft rescue`, with the mounted system given as `DIR`.
 | `laft repo list` | List the configured repositories. |
 | `laft repo serve [--listen <ADDR>]` | Serve the local repository, the packages this machine built, read-only over HTTP, until the process is stopped. `ADDR` is an address like `127.0.0.1:7979`, which is the default. |
 | `laft repo key <REPOSITORY>` | Print the public key of the local repository, generating the key when no local build has made one yet. It takes the lock, so it needs root. Only `local` has a key on the machine, and any other name exits with status 2. |
-| `laft repo reset <NAME>` | Forget the accepted index and keys of the repository and of the URL overlay of that name, whichever records exist. It does not read the configuration, so it works however broken that is, and it exits with status 2 when there is nothing to reset. |
+| `laft repo reset <NAME>` | Forget the accepted index and keys of the repository and of the URL overlay of that name, whichever records exist. Existing records can be cleared even if the configuration is broken. A configured name with no records succeeds without changing anything. An unknown name with no records exits with status 2. |
 | `laft view list` | List the views besides the system view. |
 | `laft view show <NAME>` | Show a view. |
 | `laft view build [NAMES]...` | Rebuild views with the system view pinned. Every view by default. Takes the options of `apply` except `--allow-unsafe-permissions`. |
 | `laft enter <VIEW> [-- <COMMAND>...]` | Run a command inside a view, through the setuid `laft-enter`. The login shell by default. |
+
+`repo sync` and `repo list` find the repositories without checking package option assignments. You can add a repository and set its options in the same edit, then sync that repository. With no cached index, `repo list` shows `not synced` and `repo reset` has nothing to do. Reset can still forget existing records when the configuration is broken.
+
+When `check` reads only the cache, a missing index fails with `C1710` and status 11. Run `laft repo sync`, or run `laft check --refresh` to sync while checking. A repository or overlay declaration that depends on package options fails with `C1707`, because Laft must find those declarations before it knows the option types. You can set an option declared by a recipe supplied only by an overlay in the same edit that adds the overlay. If the index is cached but a needed recipe snapshot is not, the command reports `C1712` and status 11. Run `laft check --refresh` to fetch and verify the snapshot. `repo sync` fetches indexes, not recipe snapshots.
+
+`laft doctor` discovers repositories without typing package options. It reports an enabled repository with a missing or unusable cached index as an index health problem.
 
 The local repository lives at `/laft/local`, and its index is signed with the key in `/laft/state/local.key`. Another machine adds a served repository like any other, with the output of `laft repo key local` as its `key` and `allow_http = true` for a plain `http://` URL. `laft repo serve` answers only `GET` and `HEAD` for regular files below the repository and resumes partial downloads. It lists no directories, follows no symlinks and accepts no uploads. It reports every request on standard error unless `--quiet` is given, and with `--json` it prints the address it listens on as one JSON document. Before it starts serving, it signs the index again when the index would expire within a day. See [sharing local builds](../guide/options#sharing-local-builds).
 

@@ -86,6 +86,7 @@
 #![forbid(unsafe_code)]
 
 mod convert;
+mod discovery;
 mod host;
 mod loader;
 mod options;
@@ -104,6 +105,7 @@ use laft_store::{ConfigFile, GcPolicy};
 use laft_svc::ServiceConfig;
 use serde::Deserialize;
 
+pub use discovery::{Discovery, ReplayError, discover};
 pub use redact::{SECRET_MARKER, redact_secrets, redact_secrets_checked, secret_paths};
 
 /// Diagnostics about a configuration, with the names and texts of the
@@ -124,7 +126,7 @@ pub struct LoadOptions {
     pub numeric_ids: bool,
 }
 
-/// Repositories discovered with the lenient package-options prelude.
+/// Repositories discovered without the package option declarations.
 #[derive(Debug)]
 pub struct Repositories {
     /// The configured repositories, by name.
@@ -483,10 +485,50 @@ pub fn load_with_options(
         host::host(root_dir, &package_module),
         load_options,
     )?;
+    let mut evaluation = Evaluation {
+        checked,
+        evaluated,
+        warnings,
+    };
+    evaluation.warnings = evaluation.warnings.with_items(
+        evaluation
+            .warnings
+            .iter()
+            .cloned()
+            .chain(option_notes(&notes)),
+    );
+    let cx = convert::Cx::new(&evaluation.checked, &evaluation.evaluated);
+    let mut found = Vec::new();
+    let overlays = convert::overlays(&cx, &mut found);
+    validate::check_overlays(&cx, &overlays, recipe_repo, &trust, &mut found);
+    assemble(
+        root_dir,
+        evaluation,
+        packages,
+        overlays,
+        options,
+        package_module,
+        found,
+    )
+}
+
+fn assemble(
+    root_dir: &Path,
+    evaluation: Evaluation,
+    packages: &dyn Fn(&PkgRef) -> Result<(), PkgError>,
+    overlays: BTreeMap<Name, Overlay>,
+    options: &IndexOptions,
+    package_module: String,
+    mut found: Vec<stav::FileDiagnostic>,
+) -> Result<Loaded, Report> {
+    let Evaluation {
+        checked,
+        evaluated,
+        warnings,
+    } = evaluation;
     let cx = convert::Cx::new(&checked, &evaluated);
-    let mut found = warnings.iter().cloned().collect::<Vec<_>>();
-    found.extend(option_notes(&notes));
-    let config = validate::validate(&cx, packages, recipe_repo, &trust, &mut found);
+    found.extend(warnings.iter().cloned());
+    let config = validate::validate(&cx, packages, overlays, &mut found);
     let report = evaluated.diagnostics(found);
     let files = checked
         .inputs()
@@ -543,53 +585,27 @@ fn system_json(checked: &stav::Checked, evaluated: &stav::Evaluated) -> Vec<u8> 
     value.to_canonical_json().into_bytes()
 }
 
-/// The repositories the configuration in `root_dir` declares, read with a
-/// prelude that accepts any package assignment, so that they are reachable
-/// even when the configuration does not type check against the cached
-/// option declarations, for example right after a repository declared an
-/// option the cache has never seen. The rest of the configuration is
-/// converted best effort; only the repositories are meaningful. Use
-/// [`repos_with_options`] to retain warnings as well as repositories.
+/// Discovers the repositories the configuration in `root_dir` declares,
+/// without knowing their package option declarations.
 ///
 /// # Errors
 ///
-/// Returns a [`Report`] when the configuration does not load or evaluate,
-/// or when it breaks a rule about repositories.
+/// Returns a [`Report`] when discovery fails or a repository is invalid.
 pub fn repos(root_dir: &Path) -> Result<BTreeMap<Name, Repo>, Report> {
     Ok(repos_with_options(root_dir, LoadOptions::default())?.repos)
 }
 
 /// Discovers repositories with explicit per-run permission controls and warnings.
 ///
-/// Like [`repos`], this accepts stale package option assignments. Permission
-/// checks still cover every source and path literal before evaluation.
+/// Like [`repos`], this does not type check contributions to `package`.
+/// The repositories and overlays must not depend on `package`.
 ///
 /// # Errors
 ///
 /// Returns diagnostics when loading, evaluation, permissions or repository
 /// validation fail. Any warnings are retained alongside the errors.
 pub fn repos_with_options(root_dir: &Path, options: LoadOptions) -> Result<Repositories, Report> {
-    let host = host::host_lenient(root_dir);
-    let (
-        Evaluation {
-            checked,
-            evaluated,
-            warnings,
-        },
-        _,
-    ) = evaluate_host(root_dir, &root_dir.join("system.stav"), host, options)?;
-    let cx = convert::Cx::new(&checked, &evaluated);
-    let mut found = warnings.iter().cloned().collect::<Vec<_>>();
-    let repos = convert::repos(&cx, &mut found);
-    let report = evaluated.diagnostics(found);
-    if report.has_errors() {
-        Err(report)
-    } else {
-        Ok(Repositories {
-            repos,
-            warnings: report,
-        })
-    }
+    discovery::repositories(root_dir, options)
 }
 
 /// The schema of the system configuration: the types of the prelude,
@@ -637,10 +653,7 @@ pub const INTERFACE: &str = "laft/system";
 /// ```
 pub fn interface() -> Result<String, stav::HostError> {
     let mut root = stav::RootSpec::new("Root", Vec::new(), Vec::new());
-    root.opaque = vec![
-        stav::FieldName::new("System", "package"),
-        stav::FieldName::new("View", "package"),
-    ];
+    root.opaque = discovery::opaque_fields();
     host::interface_host().interface(&root)
 }
 
@@ -740,29 +753,44 @@ fn evaluate_host(
 ) -> Result<(Evaluation, trust::Trust), Report> {
     let loader = loader::DiskLoader::with_options(root_dir, options);
     host.loader = Box::new(loader.clone());
-    let root = stav::RootSpec::new(
+    let root = config_root(root_dir, entry);
+    let (checked, warnings) = check_sources(root_dir, &loader, &host, &root)?;
+    let evaluated = checked
+        .eval(&stav::Limits::default())
+        .map_err(|errors| checked.diagnostics(errors.iter().chain(warnings.iter()).cloned()))?;
+    Ok((
+        Evaluation {
+            checked,
+            evaluated,
+            warnings,
+        },
+        loader.trust,
+    ))
+}
+
+fn config_root(root_dir: &Path, entry: &Path) -> stav::RootSpec {
+    stav::RootSpec::new(
         "Root",
         vec![entry.to_path_buf()],
         vec![stav::ImportRoot::new(root_dir)],
-    );
-    let checked = stav::check(&host, &root).map_err(|report| loader.trust.report(report))?;
-    let literals = path_literals(root_dir, &checked, &loader);
+    )
+}
+
+fn check_sources(
+    root_dir: &Path,
+    loader: &loader::DiskLoader,
+    host: &stav::Host,
+    root: &stav::RootSpec,
+) -> Result<(stav::Checked, Report), Report> {
+    let checked = stav::check(host, root).map_err(|report| loader.trust.report(report))?;
+    let literals = path_literals(root_dir, &checked, loader);
     let report = loader
         .trust
         .report(checked.diagnostics(checked.warnings().iter().cloned().chain(literals)));
     if report.has_errors() {
         return Err(report);
     }
-    let evaluated = checked
-        .eval(&stav::Limits::default())
-        .map_err(|errors| checked.diagnostics(errors.iter().chain(report.iter()).cloned()))?;
-    let warnings = report;
-    let evaluation = Evaluation {
-        checked,
-        evaluated,
-        warnings,
-    };
-    Ok((evaluation, loader.trust))
+    Ok((checked, report))
 }
 
 /// Checks path expressions in every source, including unused declarations.

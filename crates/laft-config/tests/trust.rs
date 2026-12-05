@@ -616,6 +616,66 @@ fn permission_override_does_not_allow_secret_imports_or_root_escape() {
 }
 
 #[test]
+fn discovery_replay_reports_a_permission_warning_once_at_its_original_span() {
+    privileged(
+        "discovery_replay_reports_a_permission_warning_once_at_its_original_span",
+        || {
+            let settings = format!("{DISKS}\nlet source = ./asset\n");
+            let dir = config_dir(&[
+                ("system.stav", "system { include \"./settings.stav\" }\n"),
+                ("settings.stav", &settings),
+                ("asset", "unsafe"),
+            ]);
+            let included = dir.path().join("settings.stav");
+            let asset = dir.path().join("asset");
+            mode(&asset, 0o666);
+            let discovery = laft_config::discover(
+                dir.path(),
+                &dir.path().join("system.stav"),
+                &support::recipe_repo,
+                support::fixture_options(),
+            )
+            .unwrap_or_else(|report| panic!("discovery failed:\n{report}"));
+
+            mode(&asset, 0o644);
+            mode(&included, 0o666);
+            let evaluation = discovery
+                .evaluate(&IndexOptions::default())
+                .unwrap_or_else(|error| panic!("typed evaluation failed:\n{error}"));
+            for report in [discovery.warnings(), &evaluation.warnings] {
+                let warnings: Vec<_> = report
+                    .iter()
+                    .filter(|item| item.diagnostic.code == "C1304")
+                    .filter(|item| {
+                        item.diagnostic
+                            .message
+                            .starts_with(&asset.display().to_string())
+                            || item
+                                .diagnostic
+                                .message
+                                .starts_with(&included.display().to_string())
+                    })
+                    .collect();
+                let [item] = warnings.as_slice() else {
+                    panic!("expected exactly one warning for the fixture files:\n{report}");
+                };
+                assert_eq!(item.diagnostic.severity, Severity::Warning);
+                assert!(
+                    item.diagnostic
+                        .message
+                        .starts_with(&asset.display().to_string())
+                );
+                let file = item.file.expect("the warning points to a source file");
+                assert_eq!(report.file_name(file), included.to_str());
+                let source = report.source(file).expect("the source is captured");
+                assert_eq!(source, settings);
+                assert_eq!(&source[item.diagnostic.span.range()], "./asset");
+            }
+        },
+    );
+}
+
+#[test]
 fn permission_warnings_survive_failed_evaluation() {
     privileged("permission_warnings_survive_failed_evaluation", || {
         let dir = config_dir(&[("system.stav", &system("gc.keep_days = 1 / 0"))]);

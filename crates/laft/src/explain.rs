@@ -314,14 +314,29 @@ const TEXTS: &[(&str, &str, &str)] = &[
         "Rename the overlay, using lowercase letters, digits and `-`.",
     ),
     (
+        "C1707",
+        "Repository and overlay discovery cannot read package options, because the repositories and overlays supply the declarations of those options.",
+        "Declare repositories and overlays independently of package options.",
+    ),
+    (
         "C1709",
         "An overlay has a recipe for a name that belongs to a repository the overlay does not extend, so the recipe takes no part.",
         "Add that repository to the overlay's `extends`, or remove the recipe from the overlay.",
     ),
     (
+        "C1710",
+        "An enabled repository or URL overlay has no cached index. This command needs the index to type check the configuration.",
+        "Run `laft repo sync` as root.",
+    ),
+    (
         "C1711",
         "An overlay extends a repository whose recipe snapshot is itself an overlay of other repositories. Its files are not complete recipes, and an overlay cannot merge into another overlay.",
         "Overlay a repository that publishes complete recipes, or move the recipe into a standalone overlay.",
+    ),
+    (
+        "C1712",
+        "A recipe snapshot needed by an enabled overlay is not cached. Syncing the index alone does not fetch its recipe snapshot.",
+        "Run `laft check --refresh` as root to fetch and verify the snapshot.",
     ),
     (
         "S001",

@@ -371,7 +371,8 @@ fn the_configuration_tools_format_check_and_print_it() {
     fx.laft(&["fmt", "--check"]).expect(1);
     fx.laft(&["fmt"]).expect(0);
     fx.laft(&["fmt", "--check"]).expect(0);
-    fx.laft(&["check"]).expect(5);
+    let cold = fx.laft(&["check"]).expect(11);
+    assert!(cold.stderr.contains("C1710"), "{}", cold.stderr);
     fx.laft(&["repo", "sync"]).expect(0);
     fx.laft(&["check"]).expect(0);
 
@@ -401,6 +402,100 @@ fn the_configuration_tools_format_check_and_print_it() {
     std::fs::write(&part, "system { hostname = 1 }\n").expect("writable");
     fx.laft(&["check", part.to_str().expect("UTF-8")])
         .expect(11);
+}
+
+#[test]
+fn eval_accepts_a_config_entry_with_another_name() {
+    let fx = fixture!(hello());
+    fx.configure("", "");
+    fx.laft(&["repo", "sync"]).expect(0);
+    let config = fx.root().join("etc/laft");
+    let other = config.join("other.stav");
+    fs::rename(config.join("system.stav"), &other).expect("the entry file can be renamed");
+    let output = fx
+        .laft(&["--config", support::s(&other), "eval", "hostname"])
+        .expect(0);
+    assert_eq!(output.stdout.trim(), "\"forge\"");
+}
+
+#[test]
+fn language_tools_replay_with_the_options_of_the_discovered_repositories() {
+    let fx = fixture!(hello());
+    fx.configure("", "");
+    fx.laft(&["repo", "sync", "core"]).expect(0);
+
+    let mesa = pkg("mesa", "1.0")
+        .file("usr/bin/mesa", b"m")
+        .option("x11", laft_core::OptionValue::Bool(false))
+        .option("vulkan", laft_core::OptionValue::Bool(false));
+    let extra = fx.publish_as("extra", vec![mesa], Some(&extra_recipes(fx.dir())));
+    fx.configure(
+        ", anything",
+        &format!(
+            "  repo extra {{ url = \"{extra}\", key = \"{}\" }}\n  package.mesa.vulkan = false",
+            fx.public_key()
+        ),
+    );
+    let text = fx.read("etc/laft/system.stav");
+    let entry = fx.dir().join("explicit.stav");
+    fs::write(&entry, &text).expect("writable");
+    let entry = support::s(&entry);
+
+    for args in [
+        &["eval", "package.mesa.vulkan"][..],
+        &["eval", "package.mesa.vulkan", "--file", entry],
+        &["check", entry],
+        &["search", "mesa"],
+    ] {
+        let cold = fx.laft(args).expect(11);
+        assert!(cold.stderr.contains("C1710"), "{:?}: {}", args, cold.stderr);
+        assert!(cold.stderr.contains("repo extra"), "{}", cold.stderr);
+    }
+
+    fx.laft(&["repo", "sync", "extra"]).expect(0);
+    let eval = fx.laft(&["eval", "package.mesa.vulkan"]).expect(0);
+    assert_eq!(eval.stdout.trim(), "false");
+    let search = fx.laft(&["search", "--json", "mesa"]).expect(0).json();
+    assert_eq!(search["results"][0]["repo"], "extra");
+
+    let system = fx.root().join("etc/laft/system.stav");
+    fs::write(&system, text.replace(", anything]", ", mesa]")).expect("writable");
+    fx.laft(&["check"]).expect(0);
+    fs::write(&system, "invalid!\n").expect("writable");
+    let eval = fx
+        .laft(&["eval", "package.mesa.vulkan", "--file", entry])
+        .expect(0);
+    assert_eq!(eval.stdout.trim(), "false");
+    fx.laft(&["check", entry]).expect(0);
+    let options = fx.laft(&["options", "package.mesa.vulkan"]).expect(0);
+    assert!(
+        options.stdout.contains("package.mesa.vulkan"),
+        "{}",
+        options.stdout
+    );
+}
+
+#[test]
+fn owns_falls_back_when_a_discovered_repository_is_not_cached() {
+    let fx = fixture!(hello());
+    let file = "  file \"/etc/motd\" { text = \"hi\\n\" }";
+    fx.configure("", file);
+    fx.laft(&["apply", "-y"]).expect(0);
+
+    let owns = fx.laft(&["owns", "--json", "/etc/motd"]).expect(0).json();
+    assert_eq!(owns["owner"]["kind"], "file");
+
+    fx.configure(
+        "",
+        &format!(
+            "{file}\n  repo extra {{ url = \"{}\", key = \"{}\" }}",
+            fx.url(),
+            fx.public_key()
+        ),
+    );
+    let owns = fx.laft(&["owns", "--json", "/etc/motd"]).expect(0);
+    assert_eq!(owns.json()["owner"]["kind"], "generated");
+    assert!(owns.stderr.is_empty(), "{}", owns.stderr);
 }
 
 #[test]

@@ -191,6 +191,15 @@ impl From<laft_activate::Error> for Failure {
     }
 }
 
+impl From<laft_config::ReplayError> for Failure {
+    fn from(error: laft_config::ReplayError) -> Self {
+        match error {
+            laft_config::ReplayError::Configuration(report) => Self::config(report),
+            laft_config::ReplayError::Diverged(_) => Self::general(error),
+        }
+    }
+}
+
 impl From<laft_fetch::Error> for Failure {
     fn from(error: laft_fetch::Error) -> Self {
         let mut failure = Self::new(exit::NETWORK, &error);

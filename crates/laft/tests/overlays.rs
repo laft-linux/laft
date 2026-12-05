@@ -51,6 +51,37 @@ fn overlay(root: &Path, extends: &str, files: &[(&str, &str)]) {
 }
 
 #[test]
+fn check_types_an_option_from_an_added_path_recipe_on_its_first_load() {
+    let fx = fixture!(pkg("hello", "1.0"));
+    fx.configure("", "");
+    fx.laft(&["repo", "sync"]).expect(0);
+    overlay(
+        &fx.root(),
+        "\"core\"",
+        &[(
+            "tool",
+            &format!("package tool {{\n  version = \"1\"\n{RECIPE}}}\n"),
+        )],
+    );
+    fs::write(
+        fx.root()
+            .join("etc/laft/overlays/mine/recipes/tool/options.stav"),
+        "struct Options {\n  ## Enable debug output.\n  debug: Bool = false\n}\n",
+    )
+    .expect("the recipe directory is writable");
+    let config = "overlay mine { path = ./overlays/mine }\n  package.tool.debug = true";
+    fx.configure("", config);
+    fx.laft(&["check"]).expect(0);
+    fx.configure("", &config.replace(".debug", ".debg"));
+    let typo = fx.laft(&["check"]).expect(11);
+    assert!(
+        typo.stderr.contains("did you mean `debug`"),
+        "{}",
+        typo.stderr
+    );
+}
+
+#[test]
 fn check_merges_an_overlay_into_the_recipe_snapshot_it_extends() {
     let fx = fixture!(pkg("hello", "1.0"));
     fx.publish_with_recipes(
@@ -71,7 +102,8 @@ fn check_merges_an_overlay_into_the_recipe_snapshot_it_extends() {
         ],
     );
     fx.configure("", "  overlay mine { path = ./overlays/mine }");
-    let cold = fx.laft(&["check"]).expect(1);
+    let cold = fx.laft(&["check"]).expect(11);
+    assert!(cold.stderr.contains("C1712"), "{}", cold.stderr);
     assert!(cold.stderr.contains("not in the cache"), "{}", cold.stderr);
     let warm = fx.laft(&["check", "--refresh"]).expect(0);
     assert!(
@@ -149,6 +181,45 @@ fn url_overlay(fx: &support::Fixture) {
             fx.public_key()
         ),
     );
+}
+
+#[test]
+fn refresh_types_an_option_from_an_added_url_recipe_using_its_snapshot() {
+    let fx = fixture!(pkg("hello", "1.0"));
+    let recipes = recipes(fx.dir(), "friends", &["tool"]);
+    fs::write(
+        recipes.join("recipes/tool/options.stav"),
+        "struct Options {\n  ## Enable debug output.\n  debug: Bool = false\n}\n",
+    )
+    .expect("the recipe directory is writable");
+    let url = fx.publish_as("friends", vec![pkg("gadget", "1.0")], Some(&recipes));
+    fx.configure("", "");
+    fx.laft(&["repo", "sync"]).expect(0);
+    fx.configure(
+        "",
+        &format!(
+            "overlay friends {{ url = \"{url}\", key = \"{}\" }}\n  package.tool.debug = true",
+            fx.public_key()
+        ),
+    );
+    let cold = fx.laft(&["check"]).expect(11);
+    assert!(cold.stderr.contains("C1710"), "{}", cold.stderr);
+    assert!(cold.stderr.contains("overlay friends"), "{}", cold.stderr);
+    fx.laft(&["repo", "sync", "friends"]).expect(0);
+    let needs_snapshot = fx.laft(&["eval", "package.tool.debug"]).expect(11);
+    assert!(
+        needs_snapshot.stderr.contains("C1712"),
+        "{}",
+        needs_snapshot.stderr
+    );
+    assert!(
+        needs_snapshot.stderr.contains("laft check --refresh"),
+        "{}",
+        needs_snapshot.stderr
+    );
+    fx.laft(&["check", "--refresh"]).expect(0);
+    let eval = fx.laft(&["eval", "package.tool.debug"]).expect(0);
+    assert_eq!(eval.stdout.trim(), "true");
 }
 
 #[test]

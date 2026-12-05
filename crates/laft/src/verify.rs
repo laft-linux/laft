@@ -14,7 +14,7 @@ use laft_store::{Generation, PackageRecord};
 use serde_json::{Value, json};
 
 use crate::cli::VerifyArgs;
-use crate::env::{Env, SyncMode};
+use crate::env::{Env, RepoIndex, SyncMode};
 use crate::failure::{Failure, exit};
 use crate::gens;
 use crate::ui::Sym;
@@ -394,7 +394,8 @@ fn skip(name: &'static str, detail: impl Into<String>) -> Check {
 /// `laft doctor`.
 pub(crate) fn doctor(env: &Env) -> Result<u8, Failure> {
     let live = env.live();
-    let mut checks = vec![
+    let (index_check, clock_check) = index_health(env);
+    let checks = [
         layout(env),
         etc_static(env),
         run_state(env, live),
@@ -403,11 +404,11 @@ pub(crate) fn doctor(env: &Env) -> Result<u8, Failure> {
         journal(env),
         tmp(env),
         space(env),
-        indexes(env),
+        index_check,
         boot_files(env),
         static_binaries(env),
+        clock_check,
     ];
-    checks.push(clock(env));
     let failed = checks.iter().filter(|c| c.passed == Some(false)).count();
     if env.ui.json {
         let list: Vec<Value> = checks
@@ -632,13 +633,24 @@ fn space(env: &Env) -> Check {
     check("space", low.is_empty(), low.join(", "))
 }
 
-fn indexes(env: &Env) -> Check {
-    let Ok(loaded) = env.load(&|_| Ok(())) else {
-        return skip("indexes", "the configuration does not load");
+fn index_health(env: &Env) -> (Check, Check) {
+    let discovery = match env.discover() {
+        Ok(discovery) => discovery,
+        Err(_) => {
+            return (
+                skip("indexes", "the repositories could not be discovered"),
+                clock(&[]),
+            );
+        }
     };
-    let Ok(indexes) = env.indexes(&loaded.config.repos, SyncMode::Cached, None) else {
-        return check("indexes", false, "an index is not synced");
-    };
+    crate::report::emit(&env.ui, discovery.warnings());
+    match env.indexes(discovery.repos(), SyncMode::Cached, None) {
+        Ok(loaded) => (indexes(&loaded), clock(&loaded)),
+        Err(error) => (check("indexes", false, error.message), clock(&[])),
+    }
+}
+
+fn indexes(indexes: &[RepoIndex]) -> Check {
     let soon = Timestamp::now().as_secs() + 3 * 86_400;
     let expiring: Vec<String> = indexes
         .iter()
@@ -734,12 +746,11 @@ fn static_binaries(env: &Env) -> Check {
     )
 }
 
-fn clock(env: &Env) -> Check {
-    let newest = env
-        .load(&|_| Ok(()))
-        .ok()
-        .and_then(|l| env.indexes(&l.config.repos, SyncMode::Cached, None).ok())
-        .and_then(|i| i.iter().map(|r| r.accepted.index.timestamp).max());
+fn clock(indexes: &[RepoIndex]) -> Check {
+    let newest = indexes
+        .iter()
+        .map(|repo| repo.accepted.index.timestamp)
+        .max();
     match newest {
         Some(newest) => {
             let ok = Timestamp::now() > newest;

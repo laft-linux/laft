@@ -73,49 +73,44 @@ pub(crate) struct Ignored {
     pub(crate) owner: Name,
 }
 
-/// Evaluates every overlaid name of the enabled overlays of `loaded`, and
-/// returns who contributes to each and the merged recipes.
-///
-/// The indexes of URL overlays are synced as `mode` says. Recipe
-/// snapshots are fetched and unpacked only under `lock`. Otherwise only
-/// snapshots already in the cache are used. Every recipe that takes no
-/// part is reported as warning `C1709`, and every overlaid name as a
-/// phase line.
-///
-/// # Errors
-///
-/// Fails when an overlay cannot be synced or opened, with `C1702` when a
-/// URL overlay extends a repository that no enabled `repo` block
-/// declares, with `S016` when an index has no recipe snapshot, when a
-/// snapshot cannot be fetched, does not match its hash or is missing from
-/// the cache, and with the location of the recipe when a merged recipe
-/// does not evaluate.
+/// Opens all enabled overlays in merge order. URL indexes follow `mode` and
+/// their verified snapshots are only fetched or unpacked under `lock`.
+pub(crate) fn open_enabled(
+    env: &Env,
+    discovery: &laft_config::Discovery,
+    mode: SyncMode,
+    lock: Option<&Lock>,
+) -> Result<Vec<Overlay>, Failure> {
+    let configured = discovery.overlays();
+    let mut opened = path_overlays(configured)?;
+    let urls = url_repos(configured);
+    let synced = env.overlay_indexes(&urls, mode, lock)?;
+    for index in &synced {
+        let path = snapshot(
+            env,
+            &synced,
+            index,
+            lock.is_some(),
+            &format!("overlay {}", index.name),
+        )?;
+        let overlay = open(&index.name, &path)?;
+        check_extends(&overlay, discovery.repos())?;
+        opened.push((configured[&index.name].order, overlay));
+    }
+    Ok(ordered(opened))
+}
+
+/// Evaluates every overlaid name from the opened overlays and the base
+/// snapshots. Reports ignored recipes and the contributors to each name.
+/// Without `lock`, only snapshots already in the cache are used.
 pub(crate) fn evaluate(
     env: &Env,
     loaded: &Loaded,
     indexes: &[RepoIndex],
-    mode: SyncMode,
+    overlays: Vec<Overlay>,
     lock: Option<&Lock>,
 ) -> Result<BTreeMap<Name, Overlaid>, Failure> {
     let fetch = lock.is_some();
-    let mut opened = path_overlays(&loaded.config.overlays)?;
-    let urls = url_repos(&loaded.config.overlays);
-    if !urls.is_empty() {
-        let synced = env.overlay_indexes(&urls, mode, lock)?;
-        for index in &synced {
-            let path = snapshot(
-                env,
-                &synced,
-                index,
-                fetch,
-                &format!("overlay {}", index.name),
-            )?;
-            let overlay = open(&index.name, &path)?;
-            check_extends(&overlay, &loaded.config.repos)?;
-            opened.push((loaded.config.overlays[&index.name].order, overlay));
-        }
-    }
-    let overlays = ordered(opened);
     if overlays.is_empty() {
         return Ok(BTreeMap::new());
     }
@@ -211,6 +206,58 @@ pub(crate) fn merge_all(
         );
     }
     Ok(out)
+}
+
+/// Adds declarations for recipes supplied only by enabled overlays.
+/// Published recipes keep the declarations from their repository indexes.
+pub(crate) fn added_options(
+    discovery: &laft_config::Discovery,
+    overlays: &[Overlay],
+    indexes: &[RepoIndex],
+    options: &mut laft_config::IndexOptions,
+) -> Result<(), Failure> {
+    if overlays.is_empty() {
+        return Ok(());
+    }
+    let mut published = BTreeSet::new();
+    for index in indexes
+        .iter()
+        .filter(|index| discovery.repos().contains_key(&index.name))
+    {
+        let index = &index.accepted.index;
+        published.extend(
+            index
+                .packages
+                .iter()
+                .flat_map(|p| [&p.meta.name, &p.meta.origin]),
+        );
+        published.extend(index.yanked.iter().map(|p| &p.name));
+        published.extend(index.options.keys());
+    }
+    let mut added: BTreeMap<&Name, Vec<(Name, PathBuf)>> = BTreeMap::new();
+    for overlay in overlays {
+        for name in overlay
+            .names
+            .iter()
+            .filter(|name| !published.contains(*name))
+        {
+            added
+                .entry(name)
+                .or_default()
+                .push((overlay.name.clone(), overlay.path.clone()));
+        }
+    }
+    for (name, repos) in added {
+        let declarations = Repos::open_as(&repos)
+            .and_then(|repos| repos.options(name))
+            .map_err(|error| Failure::new(exit::CONFIG, error))?;
+        if let Some(declarations) = declarations {
+            options
+                .options
+                .insert(name.clone(), declarations.declarations);
+        }
+    }
+    Ok(())
 }
 
 /// The enabled path overlays of `configured`, each with its `order`.
@@ -451,9 +498,10 @@ fn snapshot(
         builds::unpack_snapshot(env, indexes, &owner.name, snapshot, subject)?;
     } else if !dir.is_dir() {
         return Err(Failure::new(
-            exit::FAILURE,
+            exit::CONFIG,
             format!("the recipe snapshot of {subject} is not in the cache"),
         )
+        .code("C1712")
         .hint("`laft check --refresh`, `laft plan --refresh` or `laft apply` as root fetches it"));
     }
     Ok(dir)

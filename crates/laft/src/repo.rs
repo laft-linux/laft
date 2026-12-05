@@ -25,11 +25,12 @@ pub(crate) fn sync(env: &Env, wanted: &[String]) -> Result<u8, Failure> {
     let wanted = names(wanted)?;
     env.require_write("repo sync")?;
     env.ui.start("repo sync");
-    let loaded = env.load(&|_| Ok(()))?;
-    let mut overlays = crate::overlays::url_repos(&loaded.config.overlays);
+    let discovery = env.discover()?;
+    crate::report::emit(&env.ui, discovery.warnings());
+    let mut overlays = crate::overlays::url_repos(discovery.overlays());
     if let Some(unknown) = wanted
         .iter()
-        .find(|n| !loaded.config.repos.contains_key(*n) && !overlays.contains_key(*n))
+        .find(|n| !discovery.repos().contains_key(*n) && !overlays.contains_key(*n))
     {
         return Err(Failure::new(
             exit::USAGE,
@@ -38,7 +39,7 @@ pub(crate) fn sync(env: &Env, wanted: &[String]) -> Result<u8, Failure> {
     }
     if let Some(disabled) = wanted
         .iter()
-        .find(|n| loaded.config.repos.get(*n).is_some_and(|repo| !repo.enable))
+        .find(|n| discovery.repos().get(*n).is_some_and(|repo| !repo.enable))
     {
         return Err(Failure::new(
             exit::USAGE,
@@ -47,7 +48,7 @@ pub(crate) fn sync(env: &Env, wanted: &[String]) -> Result<u8, Failure> {
     }
     let lock = env.lock("repo sync")?;
     let picked = |name: &Name| wanted.is_empty() || wanted.contains(name);
-    let synced = env.indexes_of(&loaded.config.repos, SyncMode::Always, Some(&lock), &picked)?;
+    let synced = env.indexes_of(discovery.repos(), SyncMode::Always, Some(&lock), &picked)?;
     overlays.retain(|name, _| picked(name));
     let overlays = env.overlay_indexes(&overlays, SyncMode::Always, Some(&lock))?;
     let generations = |indexes: &[crate::env::RepoIndex]| -> Vec<serde_json::Value> {
@@ -124,13 +125,14 @@ pub(crate) fn key(env: &Env, repository: &str) -> Result<u8, Failure> {
 
 /// `laft repo list`.
 pub(crate) fn list(env: &Env) -> Result<u8, Failure> {
-    let loaded = env.load(&|_| Ok(()))?;
+    let discovery = env.discover()?;
+    crate::report::emit(&env.ui, discovery.warnings());
     let fetcher = env.fetcher();
     let state = env.index_state();
     let now = Timestamp::now();
     let mut rows = Vec::new();
     let mut docs = Vec::new();
-    for (name, repo) in &loaded.config.repos {
+    for (name, repo) in discovery.repos() {
         let trust = laft_index::Repo {
             name: name.clone(),
             channel: repo.channel.clone(),
@@ -221,6 +223,20 @@ pub(crate) fn reset(env: &Env, name: &str) -> Result<u8, Failure> {
     .filter(|(_, state)| state.holds(&name))
     .collect();
     if held.is_empty() {
+        if let Ok(discovery) = env.discover() {
+            crate::report::emit(&env.ui, discovery.warnings());
+            let overlay = discovery.overlays().get(&name).is_some_and(|overlay| {
+                matches!(overlay.source, laft_config::OverlaySource::Url { .. })
+            });
+            if discovery.repos().contains_key(&name) || overlay {
+                env.ui.event(
+                    json!({"event": "result", "repo": name, "overlay": overlay, "reset": false}),
+                );
+                env.ui
+                    .note(format!("repo {name} has no accepted records to reset"));
+                return Ok(0);
+            }
+        }
         return Err(Failure::new(
             exit::USAGE,
             format!("nothing to reset: no repository or URL overlay {name} has accepted records"),

@@ -7,7 +7,7 @@ use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use laft_config::{IndexOptions, LoadOptions, Loaded, PkgError, Repo, SystemConfig};
+use laft_config::{Discovery, IndexOptions, LoadOptions, Loaded, PkgError, Repo, SystemConfig};
 use laft_core::{Blake3Hash, Name, PkgRef, Timestamp};
 use laft_fetch::{Config as FetchConfig, Fetcher, Mirrors, Source, SyncRequest};
 use laft_index::{AcceptedIndex, Index, IndexRecord, IndexState, MAX_INDEX_SIZE, Records};
@@ -17,6 +17,7 @@ use serde_json::json;
 
 use crate::cli::Global;
 use crate::failure::{Failure, exit};
+use crate::overlays::{self, Overlay};
 use crate::ui::{self, Ui};
 
 /// How old an index may be before a command that writes syncs it again.
@@ -232,15 +233,39 @@ impl Env {
         &self,
         packages: &dyn Fn(&PkgRef) -> Result<(), PkgError>,
     ) -> Result<Loaded, Failure> {
-        let loaded = self.load_unreported(packages)?;
-        crate::report::emit(&self.ui, &loaded.warnings);
-        Ok(loaded)
+        Ok(self.load_cached(packages)?.0)
     }
 
-    fn load_unreported(
+    /// Loads and validates configuration using only cached indexes, and
+    /// returns those same indexes to the caller.
+    pub(crate) fn load_cached(
         &self,
         packages: &dyn Fn(&PkgRef) -> Result<(), PkgError>,
-    ) -> Result<Loaded, Failure> {
+    ) -> Result<(Loaded, Vec<RepoIndex>), Failure> {
+        let discovery = self.discover()?;
+        let indexes = self.indexes(discovery.repos(), SyncMode::Cached, None)?;
+        let overlays = overlays::open_enabled(self, &discovery, SyncMode::Cached, None)?;
+        let loaded = self.load_discovered(&discovery, &indexes, &overlays, packages)?;
+        crate::report::emit(&self.ui, &loaded.warnings);
+        Ok((loaded, indexes))
+    }
+
+    /// Type checks and evaluates the captured configuration without package
+    /// resolution or system-value validation. Reads only cached indexes.
+    pub(crate) fn evaluate_config(
+        &self,
+        entry: Option<&Path>,
+    ) -> Result<laft_config::Evaluation, Failure> {
+        let discovery = self.discover_at(entry.unwrap_or(&self.config))?;
+        let indexes = self.indexes(discovery.repos(), SyncMode::Cached, None)?;
+        let opened = overlays::open_enabled(self, &discovery, SyncMode::Cached, None)?;
+        let mut options = options_of(&indexes);
+        overlays::added_options(&discovery, &opened, &indexes, &mut options)?;
+        Ok(discovery.evaluate(&options)?)
+    }
+
+    /// Finds configured repositories and overlays before checking package options.
+    pub(crate) fn discover(&self) -> Result<Discovery, Failure> {
         let name = self.config.file_name().and_then(|n| n.to_str());
         if name != Some("system.stav") {
             return Err(Failure::new(
@@ -257,97 +282,44 @@ impl Env {
                 format!("{} does not exist", self.config.display()),
             ));
         }
-        let options = self.cached_options();
-        self.load_with(&options, packages)
+        self.discover_at(&self.config)
     }
 
-    /// Loads with explicit option declarations without emitting warnings.
-    fn load_with(
+    /// Discovers from an explicitly chosen entry file and its directory.
+    pub(crate) fn discover_at(&self, entry: &Path) -> Result<Discovery, Failure> {
+        let dir = entry.parent().unwrap_or(Path::new("/"));
+        laft_config::discover(dir, entry, &recipe_extends, self.load_options)
+            .map_err(Failure::config)
+    }
+
+    fn load_discovered(
         &self,
-        options: &IndexOptions,
+        discovery: &Discovery,
+        indexes: &[RepoIndex],
+        opened: &[Overlay],
         packages: &dyn Fn(&PkgRef) -> Result<(), PkgError>,
     ) -> Result<Loaded, Failure> {
-        let mut loaded = laft_config::load_with_options(
-            &self.config_dir(),
-            packages,
-            &recipe_extends,
-            options,
-            self.load_options,
-        )
-        .map_err(Failure::config)?;
+        let mut options = options_of(indexes);
+        overlays::added_options(discovery, opened, indexes, &mut options)?;
+        let mut loaded = discovery.load(packages, &options)?;
         let root = fs::canonicalize(self.root.path()).unwrap_or_else(|_| self.root.path().into());
         as_seen_from(&root, &self.lexical_root, &mut loaded);
         Ok(loaded)
     }
 
-    /// Loads the configuration and the indexes of its repositories,
-    /// syncing them as `mode` says under `lock`, and checks every package
-    /// reference against the indexes.
-    ///
-    /// The first pass type checks the configuration against the cached
-    /// option declarations. When that fails, the repositories are read
-    /// with a prelude that accepts any package assignment, the indexes
-    /// are synced as `mode` says, and the configuration is loaded again
-    /// with their declarations. A failure of the second load is reported
-    /// as authoritative, with a hint about the cache, because the cached
-    /// declarations were the reason for the detour.
+    /// Discovers repositories, gets their indexes as `mode` says under
+    /// `lock`, and type checks and validates the captured configuration.
     pub(crate) fn load_with_indexes(
         &self,
         mode: SyncMode,
         lock: Option<&Lock>,
-    ) -> Result<(Loaded, Vec<RepoIndex>), Failure> {
+    ) -> Result<(Loaded, Vec<RepoIndex>, Vec<Overlay>), Failure> {
         let started = std::time::Instant::now();
-        let (loaded, indexes) = match self.load_unreported(&|_| Ok(())) {
-            Ok(first) => {
-                let indexes = self.indexes(&first.config.repos, mode, lock)?;
-                let options = options_of(&indexes);
-                let loaded = self
-                    .load_with(&options, &|pkg| known(&indexes, pkg))
-                    .map_err(|failure| {
-                        failure.hint(format!(
-                            "the cached option declarations in {} may be stale; \
-                             `laft repo sync` refreshes them",
-                            self.path("/laft/cache/index").display()
-                        ))
-                    })?;
-                (loaded, indexes)
-            }
-            Err(first) => {
-                if first.report.as_ref().is_some_and(|report| {
-                    report.iter().any(|item| {
-                        item.diagnostic.code == "C1304"
-                            && item.diagnostic.severity == stav::Severity::Error
-                    })
-                }) {
-                    return Err(first);
-                }
-                let repositories =
-                    match laft_config::repos_with_options(&self.config_dir(), self.load_options) {
-                        Ok(repositories) => repositories,
-                        Err(report)
-                            if report.iter().any(|item| {
-                                item.diagnostic.code == "C1304"
-                                    && item.diagnostic.severity == stav::Severity::Error
-                            }) =>
-                        {
-                            return Err(Failure::config(report));
-                        }
-                        Err(_) => return Err(first),
-                    };
-                let indexes = self.indexes(&repositories.repos, mode, lock)?;
-                let options = options_of(&indexes);
-                let loaded = self
-                    .load_with(&options, &|pkg| known(&indexes, pkg))
-                    .map_err(|failure| {
-                        failure.hint(format!(
-                            "the cached option declarations in {} may be stale; \
-                             `laft repo sync` refreshes them",
-                            self.path("/laft/cache/index").display()
-                        ))
-                    })?;
-                (loaded, indexes)
-            }
-        };
+        let discovery = self.discover()?;
+        let indexes = self.indexes(discovery.repos(), mode, lock)?;
+        let overlays = overlays::open_enabled(self, &discovery, mode, lock)?;
+        let loaded =
+            self.load_discovered(&discovery, &indexes, &overlays, &|pkg| known(&indexes, pkg))?;
         crate::report::emit(&self.ui, &loaded.warnings);
         let files = loaded.files.len();
         self.ui.phase(
@@ -363,7 +335,7 @@ impl Env {
             json!({"event": "phase", "phase": "evaluate", "status": "done",
             "ms": started.elapsed().as_millis() as u64}),
         );
-        Ok((loaded, indexes))
+        Ok((loaded, indexes, overlays))
     }
 
     /// The index state records.
@@ -391,22 +363,9 @@ impl Env {
         Fetcher::new(config)
     }
 
-    /// The option declarations and profile values the cached indexes
-    /// publish, as the first guess a load type checks the configuration
-    /// against.
-    ///
-    /// The scan takes every repository directory and every channel and
-    /// profile record below the cache, with no filter against the
-    /// configuration, so entries of repositories the configuration no
-    /// longer lists and of channels or profiles it no longer follow keep
-    /// contributing. Repositories are read in name order and the
-    /// declarations of the later one win. The commands that rely on the
-    /// guess are the first type check of every command that loads indexes
-    /// (`laft check`, `laft plan`, `laft apply`, `laft upgrade`,
-    /// `laft view build`), the `laft why` lookups that locate a file
-    /// block, and `laft options`. A load that syncs replaces the guess
-    /// with the declarations of the indexes it just accepted, and a cache
-    /// that cannot be read contributes nothing.
+    /// The declarations available to schema inspection, which does not load
+    /// a configuration. Configuration evaluation uses discovered repositories
+    /// instead of scanning the cache.
     pub(crate) fn cached_options(&self) -> IndexOptions {
         let mut out = IndexOptions::default();
         let state = self.index_state();
@@ -534,8 +493,8 @@ impl Env {
                 now,
                 allow_expired: false,
             };
-            let cached = fetcher.cached(&request).ok();
-            let stale = cached.as_ref().is_none_or(|c| {
+            let cached = fetcher.cached(&request);
+            let stale = cached.as_ref().map_or(true, |c| {
                 SystemTime::now()
                     .duration_since(c.synced)
                     .is_ok_and(|age| age > STALE)
@@ -573,7 +532,7 @@ impl Env {
                         synced: Some(SystemTime::now()),
                     }
                 }
-                (_, _, Some(cached)) => {
+                (_, _, Ok(cached)) => {
                     if sync {
                         self.ui.warn(format!(
                             "{kind} {name}: the cached index is used, because syncing needs root"
@@ -587,18 +546,22 @@ impl Env {
                         synced: Some(cached.synced),
                     }
                 }
-                (_, _, None) => {
+                (_, _, Err(error)) => {
+                    if !matches!(error.kind(), laft_fetch::ErrorKind::NotFound) {
+                        return Err(Failure::from(error).hint(hint));
+                    }
                     let profile = match &repo.profile {
                         Some(profile) => format!(" profile {profile}"),
                         None => String::new(),
                     };
                     return Err(Failure::new(
-                        exit::NETWORK,
+                        exit::CONFIG,
                         format!(
                             "{kind} {name} channel {}/{ARCH}{profile}: no index has been synced yet",
                             repo.channel
                         ),
                     )
+                    .code("C1710")
                     .hint(hint));
                 }
             };

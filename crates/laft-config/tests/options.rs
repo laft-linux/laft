@@ -49,6 +49,230 @@ fn load(body: &str, options: &IndexOptions) -> Result<laft_config::Loaded, laft_
 }
 
 #[test]
+fn discovery_accepts_option_assignments_and_a_service_read() {
+    let dir = config_dir(&[
+        (
+            "system.stav",
+            &format!(
+                r#"fn display_options() -> Part<System> = part {{
+  package {{ mesa {{ llvm = false }} }}
+}}
+
+system {{
+  {DISKS}
+  include display_options()
+  package.mesa.vulkan = default(amd)
+  package {{ mesa {{ llvm = force(true) }} }}
+  view work {{ package.mesa.llvm = false }}
+  service display {{ enable = self.package.mesa.llvm, exec = ["/usr/bin/true"] }}
+  overlay local {{ path = ./overlay }}
+}}
+"#
+            ),
+        ),
+        ("overlay/recipes.stav", "extends = [\"core\"]\n"),
+    ]);
+    let discovered = laft_config::discover(
+        dir.path(),
+        &dir.path().join("system.stav"),
+        &support::recipe_repo,
+        support::fixture_options(),
+    )
+    .unwrap_or_else(|report| panic!("discovery failed:\n{report}"));
+    assert!(
+        discovered
+            .repos()
+            .contains_key(&"core".parse().expect("a valid name"))
+    );
+    assert!(
+        discovered
+            .overlays()
+            .contains_key(&"local".parse().expect("a valid name"))
+    );
+
+    let loaded = discovered
+        .load(&support::any_package, &mesa_options())
+        .unwrap_or_else(|error| panic!("typed load failed:\n{error}"));
+    assert_eq!(discovered.repos(), &loaded.config.repos);
+    assert_eq!(discovered.overlays(), &loaded.config.overlays);
+    assert!(loaded.config.services.services["display"].enable);
+    let mesa = &"mesa".parse::<Name>().expect("a valid name");
+    let system = &loaded.options[&"system".parse::<Name>().expect("a valid name")];
+    let work = &loaded.options[&"work".parse::<Name>().expect("a valid name")];
+    assert_eq!(system.fixed[mesa]["llvm"].value, OptionValue::Bool(true));
+    assert_eq!(
+        system.preferred[mesa]["vulkan"],
+        OptionValue::Tag("amd".into())
+    );
+    assert_eq!(work.fixed[mesa]["llvm"].value, OptionValue::Bool(false));
+}
+
+#[test]
+fn discovery_reports_a_repository_read_of_package_at_the_source() {
+    let dir = config_dir(&[(
+        "system.stav",
+        r#"system {
+  let use_mirror = self.package.mesa.llvm
+  repo core { url = if use_mirror { "https://example.org/mirror" } else { "https://example.org/core" } }
+}
+"#,
+    )]);
+    let report = laft_config::repos_with_options(dir.path(), support::fixture_options())
+        .expect_err("repositories cannot depend on package options");
+    let report = support::without_fixture_permissions(&report);
+    assert_eq!(support::codes(&report), ["C1707"]);
+    let diagnostic = &report
+        .iter()
+        .next()
+        .expect("the discovery diagnostic")
+        .diagnostic;
+    assert!(diagnostic.message.contains("System.package"), "{report}");
+    assert!(
+        report
+            .iter()
+            .next()
+            .expect("the discovery diagnostic")
+            .file
+            .is_some(),
+        "{report}"
+    );
+    assert!(!diagnostic.labels.is_empty(), "{report}");
+}
+
+fn opaque_repository_read(source: &str) -> laft_config::Report {
+    let dir = config_dir(&[("system.stav", source)]);
+    let report = laft_config::discover(
+        dir.path(),
+        &dir.path().join("system.stav"),
+        &support::recipe_repo,
+        support::fixture_options(),
+    )
+    .expect_err("repositories cannot depend on package options");
+    let report = support::without_fixture_permissions(&report);
+    assert_eq!(support::codes(&report), ["C1707"], "{report}");
+    let item = report.iter().next().expect("the discovery diagnostic");
+    assert!(
+        item.diagnostic.message.contains("System.package"),
+        "{report}"
+    );
+    let file = item.file.expect("the read has a source location");
+    assert_eq!(
+        report.file_name(file),
+        dir.path().join("system.stav").to_str()
+    );
+    report
+}
+
+#[test]
+fn discovery_rejects_a_direct_package_read_in_repos() {
+    let report = opaque_repository_read(
+        r#"system {
+  repos = if self.package.mesa.llvm { {} } else {
+    { extra = { url = "https://example.org/extra",
+                key = "RWSO9Zvh1ju0E6MO5PDnzQFYnptNxsLpLdwYSfm5Cs4Jc+14umRuka1M" } }
+  }
+}
+"#,
+    );
+    assert_eq!(support::pointed_at(&report, 0), "self.package");
+}
+
+#[test]
+fn discovery_rejects_a_repository_url_reading_package_through_a_function() {
+    opaque_repository_read(
+        r#"fn mirror() -> Str = if (System {}).package.mesa.llvm {
+  "https://example.org/mirror"
+} else {
+  "https://example.org/core"
+}
+
+system { repo core { url = mirror() } }
+"#,
+    );
+}
+
+#[test]
+fn discovery_rejects_a_repository_url_reading_package_through_a_field_default() {
+    let source = r#"struct Mirror {
+  url: Str = if (System {}).package.mesa.llvm {
+    "https://example.org/mirror"
+  } else {
+    "https://example.org/core"
+  }
+}
+
+system { repo core { url = (Mirror {}).url } }
+"#;
+    let dir = config_dir(&[("system.stav", source)]);
+    let typed = laft_config::evaluate_with_options(
+        dir.path(),
+        &dir.path().join("system.stav"),
+        &mesa_options(),
+        support::fixture_options(),
+    )
+    .unwrap_or_else(|report| panic!("the field default works with typed options:\n{report}"));
+    let url = typed
+        .evaluated
+        .value_at(&stav::AttrPath::new(["system", "repos", "core", "url"]))
+        .expect("the typed repository has a URL");
+    assert_eq!(url.to_canonical_json(), r#""https://example.org/mirror""#);
+    opaque_repository_read(source);
+}
+
+#[test]
+fn discovery_rejects_a_generated_option_type_in_a_function_signature() {
+    let dir = config_dir(&[(
+        "system.stav",
+        "fn use_driver(driver: Mesa_Vulkan) -> Bool = driver == amd\nsystem {}\n",
+    )]);
+    let entry = dir.path().join("system.stav");
+    laft_config::evaluate_with_options(
+        dir.path(),
+        &entry,
+        &mesa_options(),
+        support::fixture_options(),
+    )
+    .unwrap_or_else(|report| {
+        panic!("the generated type is valid in a typed evaluation:\n{report}")
+    });
+    let report = laft_config::discover(
+        dir.path(),
+        &entry,
+        &support::recipe_repo,
+        support::fixture_options(),
+    )
+    .expect_err("generated types are unavailable outside package assignments during discovery");
+    let report = support::without_fixture_permissions(&report);
+    assert_eq!(support::codes(&report), ["E0302"], "{report}");
+    assert_eq!(support::pointed_at(&report, 0), "Mesa_Vulkan");
+}
+
+#[test]
+fn typed_evaluation_replays_the_discovered_imports_after_an_edit() {
+    let dir = config_dir(&[
+        ("system.stav", "system { include \"./settings.stav\" }\n"),
+        (
+            "settings.stav",
+            &format!("{DISKS}\nhostname = \"original\"\npackage.mesa.llvm = false\n"),
+        ),
+    ]);
+    let discovery = laft_config::discover(
+        dir.path(),
+        &dir.path().join("system.stav"),
+        &support::recipe_repo,
+        support::fixture_options(),
+    )
+    .unwrap_or_else(|report| panic!("discovery failed:\n{report}"));
+    std::fs::write(dir.path().join("settings.stav"), "hostname = \"edited\"\n")
+        .expect("the import is writable");
+    let loaded = discovery
+        .load(&support::any_package, &mesa_options())
+        .unwrap_or_else(|error| panic!("typed load failed:\n{error}"));
+    assert_eq!(loaded.config.etc.hostname, "original");
+    assert_eq!(loaded.files.len(), 2);
+}
+
+#[test]
 fn a_typo_in_an_option_name_suggests_the_declared_one() {
     let report = load("package.mesa.llvn = false", &mesa_options()).unwrap_err();
     assert_eq!(support::codes(&report), ["E0302"]);
