@@ -216,7 +216,7 @@ pub(crate) fn input<'a>(
         upgrade: Upgrade::None,
         options: BTreeMap::new(),
         buildable: Vec::new(),
-        allow_builds: false,
+        ..ResolveInput::default()
     }
 }
 

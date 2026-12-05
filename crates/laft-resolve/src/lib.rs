@@ -9,7 +9,9 @@
 //!    name, only the repository with the highest priority is used.
 //! 2. [`Universe::resolve`] resolves one view from a [`ResolveInput`]: the
 //!    requests, the alternatives choices, the installed packages and the
-//!    upgrade mode. The initrd closure, which belongs to no view, is
+//!    upgrade mode. Overlay ownership, when supplied, replaces the ordinary
+//!    candidates of each owned output with verified local builds and merged
+//!    recipe buildables. The initrd closure, which belongs to no view, is
 //!    resolved the same way under the name `initrd`.
 //! 3. The [`Resolution`] lists one [`Selected`] candidate per name, with the
 //!    reasons it is there. [`Resolution::why`] explains a package, and an
@@ -105,7 +107,7 @@ mod universe;
 pub use error::{Bound, BoundSource, Error, ErrorKind, ValueOrigin};
 pub use explain::{Chain, Learned, Package, Reason, Step, Warning, Why};
 pub use resolve::{
-    BuildRequest, Buildable, FixedValue, Installed, OptionRequest, Request, Resolution,
+    BuildRequest, Buildable, FixedValue, Installed, OptionRequest, Overlaid, Request, Resolution,
     ResolveInput, Selected, Upgrade, compare_options,
 };
 pub use universe::{Candidate, Repository, Source, Universe};

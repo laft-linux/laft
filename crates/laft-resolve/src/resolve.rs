@@ -76,7 +76,7 @@ pub struct FixedValue {
 /// its own name and, through its [`Buildable::replaces`] entries, on the
 /// names its recipe replaces, and joins no alternatives group. When the
 /// view selects one and building is not allowed, the resolution fails
-/// with S011.
+/// with S011 unless an overlay owns the output.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Buildable {
     /// The package name.
@@ -115,6 +115,18 @@ pub struct BuildRequest {
     pub reasons: Vec<Reason>,
 }
 
+/// The merged recipes and reusable local artifacts for an overlay-owned name.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Overlaid {
+    /// The contributing overlays, in recipe merge order.
+    pub overlays: Vec<Name>,
+    /// The merged recipe's buildable output for each supported variant.
+    pub buildable: BTreeMap<Variant, Buildable>,
+    /// Store ids the caller verified against the merged recipe and the
+    /// artifact's recorded variant and option values.
+    pub builds: BTreeSet<StoreId>,
+}
+
 /// What to resolve: the requests of one view and its current state.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ResolveInput<'a> {
@@ -132,12 +144,19 @@ pub struct ResolveInput<'a> {
     pub upgrade: Upgrade,
     /// The fixed and preferred option values, by package name.
     pub options: BTreeMap<Name, OptionRequest>,
-    /// The packages a recipe snapshot can build, one entry per name. When
-    /// several entries name one package, the newest version wins.
+    /// The packages base recipe snapshots can build. For multiple entries
+    /// of the same name and variant, the newest version wins.
     pub buildable: Vec<Buildable>,
     /// Whether the view may select a package that a recipe snapshot builds
-    /// after the resolution. When false, such a selection fails with S011.
+    /// after resolution. When false, selecting a base build fails with S011.
+    /// Merged overlay builds are always allowed.
     pub allow_builds: bool,
+    /// Overlay ownership by output name. An owned name hides ordinary
+    /// candidates, including installed ones and base snapshot buildables.
+    pub overlaid: BTreeMap<Name, Overlaid>,
+    /// Known overlay artifact ids, including installed-only artifacts.
+    /// They cannot be used as ordinary local or installed candidates.
+    pub overlay_artifacts: BTreeSet<StoreId>,
 }
 
 impl ResolveInput<'_> {
@@ -350,11 +369,11 @@ impl<'a> Universe<'a> {
 }
 
 /// A constraint the search assumes on its current branch.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 enum Fact<'a> {
     /// Every candidate of `name` must satisfy `dep`, which `by` has.
     Require {
-        name: &'a Name,
+        name: Name,
         dep: &'a Dep,
         by: &'a Meta,
     },
@@ -364,10 +383,10 @@ enum Fact<'a> {
 
 impl Fact<'_> {
     fn learned(&self) -> Learned {
-        match *self {
+        match self {
             Self::Require { name, dep, by } => Learned::Require {
                 name: name.clone(),
-                dep: dep.clone(),
+                dep: (*dep).clone(),
                 by: Package::of(by),
             },
             Self::Avoid(candidate) => Learned::Avoid {
@@ -532,6 +551,13 @@ fn satisfies(meta: &Meta, dep: &Dep) -> bool {
     }
 }
 
+fn exact_build(meta: &Meta, b: &Buildable, values: &BTreeMap<String, OptionValue>) -> bool {
+    meta.version == b.version
+        && meta.rev == b.rev
+        && meta.variant == b.variant
+        && meta.options == *values
+}
+
 /// The installed package of a name, as the universe sees it.
 #[derive(Debug, Clone, Copy)]
 enum InstalledState<'a> {
@@ -572,6 +598,7 @@ struct Normalized {
 struct Ctx<'u, 'a> {
     universe: &'u Universe<'a>,
     input: &'u ResolveInput<'a>,
+    overlaid: HashMap<&'u str, &'u Overlaid>,
     installed: BTreeMap<&'u str, InstalledState<'a>>,
     extra_provides: BTreeMap<Key<'a>, Vec<&'a Name>>,
     /// The packages a recipe snapshot can build, one per name and
@@ -590,7 +617,26 @@ impl<'u, 'a> Ctx<'u, 'a> {
         fn rank(b: &Buildable) -> (&Version, u32, &BTreeMap<String, OptionValue>) {
             (&b.version, b.rev, &b.defaults)
         }
+        let overlaid: HashMap<_, _> = input
+            .overlaid
+            .iter()
+            .map(|(n, o)| (n.as_str(), o))
+            .collect();
+        for (name, overlay) in &overlaid {
+            for (variant, entry) in &overlay.buildable {
+                if entry.name.as_str() == *name && entry.variant == *variant {
+                    buildable.insert((*name, *variant), entry);
+                }
+            }
+        }
+        let visible = |name: &str, c: &Candidate<'_>| match overlaid.get(name) {
+            Some(overlay) => universe.is_local(c) && overlay.builds.contains(&c.id),
+            None => !universe.is_local(c) || !input.overlay_artifacts.contains(&c.id),
+        };
         for entry in &input.buildable {
+            if overlaid.contains_key(entry.name.as_str()) {
+                continue;
+            }
             match buildable.entry((entry.name.as_str(), entry.variant)) {
                 std::collections::btree_map::Entry::Occupied(mut at)
                     if rank(entry) > rank(at.get()) =>
@@ -604,7 +650,13 @@ impl<'u, 'a> Ctx<'u, 'a> {
             }
         }
         for (name, inst) in &input.installed {
-            if inst.meta.name != *name {
+            let overlay = input.overlaid.get(name);
+            if inst.meta.name != *name
+                || match overlay {
+                    Some(o) => !o.builds.contains(&inst.id),
+                    None => input.overlay_artifacts.contains(&inst.id),
+                }
+            {
                 continue;
             }
             let candidate = Candidate {
@@ -613,12 +665,20 @@ impl<'u, 'a> Ctx<'u, 'a> {
                 source: Source::Installed,
             };
             let state = match universe.owner(name.as_str()) {
+                None if overlay.is_some() => InstalledState::Extra {
+                    candidate,
+                    orphan: false,
+                },
                 None => InstalledState::Extra {
                     candidate,
                     orphan: true,
                 },
                 Some(owner) => {
-                    if let Some(listed) = owner.candidates.iter().find(|c| c.id == inst.id) {
+                    if let Some(listed) = owner
+                        .candidates
+                        .iter()
+                        .find(|c| c.id == inst.id && visible(name.as_str(), c))
+                    {
                         InstalledState::Listed(*listed)
                     } else if let Some(yank) = owner.yanked.iter().find(|y| y.id == inst.id) {
                         InstalledState::Yanked { candidate, yank }
@@ -641,35 +701,36 @@ impl<'u, 'a> Ctx<'u, 'a> {
             installed.insert(name.as_str(), state);
         }
         let mut option_sorted: HashMap<&'u str, Vec<Candidate<'a>>> = HashMap::new();
-        let names_with_values = input
-            .options
-            .keys()
-            .map(|n| n.as_str())
-            .chain(universe.names.keys().copied());
-        for of in names_with_values {
-            let Some(owner) = universe.owner(of) else {
-                continue;
-            };
-            if owner.repos.len() != 1 || owner.candidates.len() < 2 {
+        for (&of, owner) in &universe.names {
+            let owned = overlaid.contains_key(of);
+            let masked = owned || owner.candidates.iter().any(|c| !visible(of, c));
+            if !masked && (owner.repos.len() != 1 || owner.candidates.len() < 2) {
                 continue;
             }
-            let decls = universe.decls(of).unwrap_or(&[]);
-            let request = input
-                .options
+            let decls = if owned {
+                &[][..]
+            } else {
+                universe.decls(of).unwrap_or(&[])
+            };
+            let request = input.options.get(owner.name);
+            let mut list: Vec<_> = owner
+                .candidates
                 .iter()
-                .find(|(n, _)| n.as_str() == of)
-                .map(|(_, r)| r);
-            let mut list = owner.candidates.clone();
+                .copied()
+                .filter(|c| visible(of, c))
+                .collect();
             list.sort_by(|a, b| {
                 order(a, b)
                     .then_with(|| option_order(a, b, decls, request))
                     .then_with(|| a.id.cmp(&b.id))
             });
+            list.dedup_by_key(|c| c.id);
             option_sorted.insert(of, list);
         }
         Self {
             universe,
             input,
+            overlaid,
             installed,
             extra_provides,
             buildable,
@@ -702,29 +763,30 @@ impl<'u, 'a> Ctx<'u, 'a> {
         &'s self,
         name: &str,
     ) -> Result<(&'s [Candidate<'a>], Option<Candidate<'a>>), Box<ErrorKind>> {
-        if let Some(sorted) = self.option_sorted.get(name) {
-            let extra = match self.installed.get(name) {
-                Some(InstalledState::Extra { candidate, .. }) => Some(*candidate),
-                _ => None,
-            };
-            return Ok((sorted.as_slice(), extra));
-        }
         let listed = match self.universe.owner(name) {
-            Some(owner) if owner.repos.len() > 1 => {
+            Some(owner) if !self.overlaid.contains_key(name) && owner.repos.len() > 1 => {
                 return Err(Box::new(ErrorKind::EqualPriority {
                     name: owner.name.clone(),
                     repos: owner.repos.iter().map(|r| (*r).clone()).collect(),
                     priority: owner.priority,
                 }));
             }
-            Some(owner) => owner.candidates.as_slice(),
-            None => &[],
+            _ => self.listed(name),
         };
         let extra = match self.installed.get(name) {
             Some(InstalledState::Extra { candidate, .. }) => Some(*candidate),
             _ => None,
         };
         Ok((listed, extra))
+    }
+
+    fn listed(&self, name: &str) -> &[Candidate<'a>] {
+        if let Some(list) = self.option_sorted.get(name) {
+            return list;
+        }
+        self.universe
+            .owner(name)
+            .map_or(&[], |o| o.candidates.as_slice())
     }
 
     /// Every candidate of `name`, best first. The extra installed
@@ -739,7 +801,11 @@ impl<'u, 'a> Ctx<'u, 'a> {
                 Box::new(listed.iter().copied()) as Box<dyn Iterator<Item = Candidate<'a>> + 's>
             );
         };
-        let decls = self.universe.decls(name).unwrap_or(&[]);
+        let decls = if self.overlaid.contains_key(name) {
+            &[][..]
+        } else {
+            self.universe.decls(name).unwrap_or(&[])
+        };
         let request = self
             .input
             .options
@@ -804,21 +870,73 @@ impl<'u, 'a> Ctx<'u, 'a> {
     }
 
     fn is_ambiguous(&self, name: &str) -> bool {
-        self.universe.owner(name).is_some_and(|o| o.repos.len() > 1)
+        !self.overlaid.contains_key(name)
+            && self.universe.owner(name).is_some_and(|o| o.repos.len() > 1)
     }
 
-    /// The names with a visible candidate that provides `key`, sorted.
+    /// Names with a visible provider, or a published hint for an initial
+    /// overlay build. A masked local artifact is not a hint.
     fn provider_names(&self, key: Key<'a>) -> Vec<&'a Name> {
-        let listed = self.universe.providers(key);
-        match self.extra_provides.get(&key) {
-            None => listed.to_vec(),
-            Some(extra) => {
-                let mut all: Vec<&'a Name> = listed.iter().chain(extra).copied().collect();
-                all.sort();
-                all.dedup();
-                all
-            }
-        }
+        let mut names: Vec<_> = self
+            .universe
+            .providers(key)
+            .iter()
+            .copied()
+            .filter(|name| {
+                let n = name.as_str();
+                let has_key =
+                    |c: &Candidate<'_>| c.meta.provides.iter().any(|p| Key::of_provide(p) == key);
+                self.listed(n).iter().any(has_key)
+                    || (self.overlaid.contains_key(n)
+                        && self.universe.owner(n).is_some_and(|owner| {
+                            owner
+                                .candidates
+                                .iter()
+                                .any(|c| !self.universe.is_local(c) && has_key(c))
+                        }))
+            })
+            .chain(self.extra_provides.get(&key).into_iter().flatten().copied())
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+    }
+
+    fn replacers(&self, replaced: &Name) -> Vec<&Name> {
+        let replaces = |deps: &[Dep]| {
+            deps.iter()
+                .any(|dep| matches!(dep, Dep::Pkg(n, _, _) if n == replaced))
+        };
+        let mut names: Vec<_> = self
+            .universe
+            .replacers(replaced.as_str())
+            .iter()
+            .copied()
+            .filter(|n| {
+                self.listed(n.as_str())
+                    .iter()
+                    .any(|c| replaces(&c.meta.replaces))
+            })
+            .collect();
+        names.extend(self.buildable.iter().filter_map(|((n, _), b)| {
+            (self.overlaid.contains_key(n) && replaces(&b.replaces)).then_some(&b.name)
+        }));
+        names.extend(
+            self.installed
+                .iter()
+                .filter_map(|(name, state)| match state {
+                    InstalledState::Extra { candidate, .. }
+                        if self.overlaid.contains_key(name)
+                            && replaces(&candidate.meta.replaces) =>
+                    {
+                        Some(&candidate.meta.name)
+                    }
+                    _ => None,
+                }),
+        );
+        names.sort();
+        names.dedup();
+        names
     }
 
     fn yanked(&self, name: &str) -> Option<(Candidate<'a>, &'a Yank)> {
@@ -834,7 +952,8 @@ impl<'u, 'a> Ctx<'u, 'a> {
     /// because several repositories list it. A yanked installed package
     /// does not count.
     fn has_candidates(&self, name: &str) -> bool {
-        self.buildable.keys().any(|(n, _)| *n == name)
+        self.overlaid.contains_key(name)
+            || self.buildable.keys().any(|(n, _)| *n == name)
             || self.is_ambiguous(name)
             || self
                 .ordered(name)
@@ -854,7 +973,7 @@ impl<'u, 'a> Ctx<'u, 'a> {
             let name = request.pkg.name();
             let mut target = (name.clone(), request.pkg.prefix());
             if !self.has_candidates(name.as_str()) {
-                match self.universe.replacers(name.as_str()) {
+                match self.replacers(name).as_slice() {
                     [] => {}
                     [one] if request.pkg.prefix().is_none() => {
                         warnings.push(Warning::Renamed {
@@ -988,6 +1107,7 @@ struct BuildSel<'u> {
 }
 
 /// What a selection asks of a candidate.
+#[derive(Clone)]
 struct Want<'a> {
     /// The version requirement.
     req: VersionReq,
@@ -1040,7 +1160,7 @@ struct Pass<'p, 'u, 'a> {
     requests: &'p [Normalized],
     /// The constraints of the branch, in the order they were learned.
     facts: &'p [Fact<'a>],
-    required: BTreeMap<&'a Name, Vec<&'a Dep>>,
+    required: BTreeMap<&'p Name, Vec<&'a Dep>>,
     avoided: BTreeSet<StoreId>,
     selected: BTreeMap<Name, Sel<'a>>,
     builds: BTreeMap<Name, BuildSel<'u>>,
@@ -1054,11 +1174,11 @@ struct Pass<'p, 'u, 'a> {
 
 impl<'p, 'u, 'a> Pass<'p, 'u, 'a> {
     fn new(ctx: &'p Ctx<'u, 'a>, requests: &'p [Normalized], facts: &'p [Fact<'a>]) -> Self {
-        let mut required: BTreeMap<&'a Name, Vec<&'a Dep>> = BTreeMap::new();
+        let mut required: BTreeMap<&'p Name, Vec<&'a Dep>> = BTreeMap::new();
         let mut avoided = BTreeSet::new();
         for fact in facts {
-            match *fact {
-                Fact::Require { name, dep, .. } => required.entry(name).or_default().push(dep),
+            match fact {
+                Fact::Require { name, dep, .. } => required.entry(name).or_default().push(*dep),
                 Fact::Avoid(candidate) => {
                     avoided.insert(candidate.id);
                 }
@@ -1119,6 +1239,9 @@ impl<'p, 'u, 'a> Pass<'p, 'u, 'a> {
                 && self.allowed(name, c)
         };
         let best = self.ctx.best(name, accept, want.dynamic_first)?;
+        if self.ctx.overlaid.contains_key(name.as_str()) {
+            return self.choose_overlay(name, want, accept, None, best);
+        }
         if let Some((c, true)) = best {
             return Ok(Some(Pick::Package(c, true)));
         }
@@ -1136,6 +1259,86 @@ impl<'p, 'u, 'a> Pass<'p, 'u, 'a> {
             }
         }
         Ok(best.map(|(c, kept)| Pick::Package(c, kept)))
+    }
+
+    fn choose_overlay(
+        &self,
+        name: &Name,
+        want: &Want<'_>,
+        accept: impl Fn(&Candidate<'a>) -> bool,
+        replaced: Option<&Name>,
+        best: Option<(Candidate<'a>, bool)>,
+    ) -> Result<Option<Pick<'a>>, Box<ErrorKind>> {
+        let variants = if let Some((c, true)) = best {
+            [
+                c.meta.variant,
+                if c.meta.variant == Variant::Dynamic {
+                    Variant::Static
+                } else {
+                    Variant::Dynamic
+                },
+            ]
+        } else {
+            [Variant::Dynamic, Variant::Static]
+        };
+        for variant in variants {
+            if want.variant.is_some_and(|v| v != variant) {
+                continue;
+            }
+            let desired = Want {
+                variant: Some(variant),
+                ..want.clone()
+            };
+            let Some(b) = self.ctx.buildable(name, Some(variant)) else {
+                continue;
+            };
+            if replaced.is_some_and(|n| {
+                !b.replaces
+                    .iter()
+                    .any(|d| matches!(d, Dep::Pkg(x, _, _) if x == n))
+            }) {
+                continue;
+            }
+            let Some((_, values)) = self.buildable_values(name, &desired) else {
+                continue;
+            };
+            if let Some((c, kept)) = self.ctx.best(
+                name,
+                |c| accept(c) && exact_build(c.meta, b, &values),
+                false,
+            )? {
+                return Ok(Some(Pick::Package(c, kept)));
+            }
+            let has_learned_provide = self
+                .required
+                .get(name)
+                .is_some_and(|deps| deps.iter().any(|d| !matches!(d, Dep::Pkg(..))));
+            if has_learned_provide && !self.may_provision(name, variant, &values) {
+                continue;
+            }
+            return Ok(Some(Pick::Build(values, variant)));
+        }
+        Ok(best.map(|(c, kept)| Pick::Package(c, kept)))
+    }
+
+    /// A published provide is only a hint before a merged artifact of
+    /// this identity and value set is available to inspect.
+    fn may_provision(
+        &self,
+        name: &Name,
+        variant: Variant,
+        values: &BTreeMap<String, OptionValue>,
+    ) -> bool {
+        if !self.ctx.overlaid.contains_key(name.as_str()) {
+            return true;
+        }
+        let b = self
+            .ctx
+            .buildable(name, Some(variant))
+            .expect("build values imply a buildable");
+        self.ctx
+            .ordered(name.as_str())
+            .is_ok_and(|mut candidates| !candidates.any(|c| exact_build(c.meta, b, values)))
     }
 
     /// The values a build of `name` would use, with the variant it builds,
@@ -1191,7 +1394,7 @@ impl<'p, 'u, 'a> Pass<'p, 'u, 'a> {
         let demanded = self.required.get(name).into_iter().flatten();
         let mut applied: Vec<&OptionConstraints> = Vec::with_capacity(2);
         for dep in demanded {
-            let Dep::Pkg(dep_name, _, opts) = dep else {
+            let Dep::Pkg(dep_name, req, opts) = dep else {
                 continue;
             };
             if dep_name != name
@@ -1204,6 +1407,12 @@ impl<'p, 'u, 'a> Pass<'p, 'u, 'a> {
                 // through its own replaces entries, so a dependency the
                 // rename of another name pointed here keeps the build
                 // from being offered when the recipe replaces nothing.
+                return None;
+            }
+            if self.ctx.overlaid.contains_key(name.as_str())
+                && dep_name == name
+                && !req.matches(&b.version, b.rev)
+            {
                 return None;
             }
             apply(opts, &mut values);
@@ -1248,7 +1457,7 @@ impl<'p, 'u, 'a> Pass<'p, 'u, 'a> {
         asked: Option<Asked<'_>>,
         reasons: Vec<Reason>,
     ) -> Result<(), Stop<'a>> {
-        if !self.ctx.input.allow_builds {
+        if !self.ctx.input.allow_builds && !self.ctx.overlaid.contains_key(name.as_str()) {
             self.denied.get_or_insert(Box::new(
                 self.nothing_published(name, &values, variant, want, asked),
             ));
@@ -1301,12 +1510,12 @@ impl<'p, 'u, 'a> Pass<'p, 'u, 'a> {
                 }
                 self.facts
                     .iter()
-                    .filter_map(|fact| match *fact {
+                    .filter_map(|fact| match fact {
                         Fact::Require {
                             name: constrained,
                             dep: Dep::Pkg(_, _, opts),
                             by,
-                        } if *constrained == *name
+                        } if constrained == name
                             && opts.as_slice().iter().any(|c| c.name() == opt) =>
                         {
                             Some((
@@ -1389,7 +1598,15 @@ impl<'p, 'u, 'a> Pass<'p, 'u, 'a> {
             want.matches(&c.meta.version, c.meta.rev)
                 && want.variant.is_none_or(|v| c.meta.variant == v)
         };
-        if !self.ctx.ordered(name.as_str()).ok()?.any(|c| matches(&c)) {
+        let merged_matches = self.ctx.overlaid.contains_key(name.as_str())
+            && [Variant::Dynamic, Variant::Static].into_iter().any(|v| {
+                want.variant.is_none_or(|w| w == v)
+                    && self
+                        .ctx
+                        .buildable(name, Some(v))
+                        .is_some_and(|b| want.matches(&b.version, b.rev))
+            });
+        if !merged_matches && !self.ctx.ordered(name.as_str()).ok()?.any(|c| matches(&c)) {
             return None;
         }
         let empty = BTreeMap::new();
@@ -1419,8 +1636,8 @@ impl<'p, 'u, 'a> Pass<'p, 'u, 'a> {
                 name: constrained,
                 dep: dep @ Dep::Pkg(_, _, opts),
                 by,
-            } = *fact
-                && *constrained == *name
+            } = fact
+                && constrained == name
             {
                 for c in opts.as_slice() {
                     demands.push((c, Asked::Dependency(by, dep)));
@@ -1442,12 +1659,12 @@ impl<'p, 'u, 'a> Pass<'p, 'u, 'a> {
                     });
                 }
             }
-            for (dep, opts, by) in self.facts.iter().filter_map(|fact| match *fact {
+            for (dep, opts, by) in self.facts.iter().filter_map(|fact| match fact {
                 Fact::Require {
                     name: constrained,
                     dep: dep @ Dep::Pkg(_, _, opts),
                     by,
-                } if *constrained == *name => Some((dep, opts, by)),
+                } if constrained == name => Some((dep, opts, by)),
                 _ => None,
             }) {
                 for fc in opts.as_slice() {
@@ -1627,9 +1844,9 @@ impl<'p, 'u, 'a> Pass<'p, 'u, 'a> {
         let mut constraints: Vec<Bound> = self
             .facts
             .iter()
-            .filter_map(|fact| match *fact {
+            .filter_map(|fact| match fact {
                 Fact::Require { name: n, dep, by } if n == name => Some(Bound {
-                    dep: dep.clone(),
+                    dep: (*dep).clone(),
                     from: BoundSource::Package(Package::of(by)),
                 }),
                 _ => None,
@@ -1773,7 +1990,7 @@ impl<'p, 'u, 'a> Pass<'p, 'u, 'a> {
                 error: None,
                 options: vec![
                     Fact::Require {
-                        name,
+                        name: name.clone(),
                         dep,
                         by: by.meta,
                     },
@@ -1791,7 +2008,7 @@ impl<'p, 'u, 'a> Pass<'p, 'u, 'a> {
                 error: None,
                 options: vec![
                     Fact::Require {
-                        name,
+                        name: name.clone(),
                         dep,
                         by: by.meta,
                     },
@@ -1830,7 +2047,7 @@ impl<'p, 'u, 'a> Pass<'p, 'u, 'a> {
             }
         }
         if *req == VersionReq::Any
-            && let [one] = self.ctx.universe.replacers(name.as_str())
+            && let [one] = self.ctx.replacers(name).as_slice()
             && !self.ctx.has_candidates(name.as_str())
         {
             return self.satisfy_replacement(dep, one, by, reason);
@@ -1872,7 +2089,7 @@ impl<'p, 'u, 'a> Pass<'p, 'u, 'a> {
     fn satisfy_replacement(
         &mut self,
         dep: &'a Dep,
-        to: &'a Name,
+        to: &Name,
         by: Candidate<'a>,
         reason: Reason,
     ) -> Result<(), Stop<'a>> {
@@ -1888,7 +2105,7 @@ impl<'p, 'u, 'a> Pass<'p, 'u, 'a> {
                 error: None,
                 options: vec![
                     Fact::Require {
-                        name: to,
+                        name: to.clone(),
                         dep,
                         by: by.meta,
                     },
@@ -1914,7 +2131,7 @@ impl<'p, 'u, 'a> Pass<'p, 'u, 'a> {
                 error: None,
                 options: vec![
                     Fact::Require {
-                        name: to,
+                        name: to.clone(),
                         dep,
                         by: by.meta,
                     },
@@ -1923,15 +2140,45 @@ impl<'p, 'u, 'a> Pass<'p, 'u, 'a> {
             });
         }
         let accept = |c: &Candidate<'a>| satisfies(c.meta, dep) && self.allowed(to, c);
-        if let Some((candidate, kept)) = self.ctx.best(to, accept, true)? {
-            self.select(candidate, vec![reason], kept);
-            self.required.entry(to).or_default().push(dep);
-            return Ok(());
+        let best = self.ctx.best(to, accept, true)?;
+        let want = Want {
+            req: VersionReq::Any,
+            variant: None,
+            dynamic_first: true,
+            options: opts,
+            asked: &[],
+            strict: false,
+        };
+        let pick = if self.ctx.overlaid.contains_key(to.as_str()) {
+            self.choose_overlay(to, &want, accept, Some(replaced), best)?
+        } else {
+            best.map(|(c, kept)| Pick::Package(c, kept))
+        };
+        match pick {
+            Some(Pick::Package(candidate, kept)) => {
+                self.select(candidate, vec![reason], kept);
+                self.required
+                    .entry(&candidate.meta.name)
+                    .or_default()
+                    .push(dep);
+                return Ok(());
+            }
+            Some(Pick::Build(values, variant)) => {
+                return self.build(
+                    to,
+                    values,
+                    variant,
+                    &want,
+                    Some(Asked::Dependency(by.meta, dep)),
+                    vec![reason],
+                );
+            }
+            None => {}
         }
         Err(self.replacement_unsatisfied(dep, to, by))
     }
 
-    fn replacement_unsatisfied(&self, dep: &'a Dep, to: &'a Name, by: Candidate<'a>) -> Stop<'a> {
+    fn replacement_unsatisfied(&self, dep: &'a Dep, to: &Name, by: Candidate<'a>) -> Stop<'a> {
         let error = ErrorKind::Unsatisfied {
             dep: dep.clone(),
             by: Package::of(by.meta),
@@ -1964,10 +2211,11 @@ impl<'p, 'u, 'a> Pass<'p, 'u, 'a> {
             .or_else(|| {
                 // A name the snapshot builds has no selected package, so
                 // the build pending for it is the provider of this pass.
-                self.ctx
-                    .provider_names(key)
-                    .into_iter()
-                    .find(|name| self.builds.contains_key(*name))
+                self.ctx.provider_names(key).into_iter().find(|name| {
+                    self.builds
+                        .get(*name)
+                        .is_some_and(|b| self.may_provision(name, b.buildable.variant, &b.values))
+                })
             });
         if let Some(name) = satisfied {
             if let Some(sel) = self.selected.get_mut(name) {
@@ -2043,7 +2291,9 @@ impl<'p, 'u, 'a> Pass<'p, 'u, 'a> {
                 if self.selected.contains_key(*name) || self.builds.contains_key(*name) {
                     continue;
                 }
-                if let Some((variant, values)) = self.buildable_values(name, &want) {
+                if let Some((variant, values)) = self.buildable_values(name, &want)
+                    && self.may_provision(name, variant, &values)
+                {
                     return self.build(
                         name,
                         values,
@@ -2066,7 +2316,7 @@ impl<'p, 'u, 'a> Pass<'p, 'u, 'a> {
                     .find(|c| provides(c.meta, dep));
                 if let (Some(provider), Some(sel)) = (provider, self.selected.get(name)) {
                     options.push(Fact::Require {
-                        name,
+                        name: name.clone(),
                         dep,
                         by: by.meta,
                     });
@@ -2101,7 +2351,16 @@ impl<'p, 'u, 'a> Pass<'p, 'u, 'a> {
 
         let installed: Vec<&&'a Name> = usable
             .iter()
-            .filter(|n| self.ctx.input.installed.contains_key(**n) && self.ctx.prefer(n))
+            .filter(|n| {
+                self.ctx.prefer(n)
+                    && match self.ctx.installed.get(n.as_str()) {
+                        Some(InstalledState::Listed(_) | InstalledState::Extra { .. }) => true,
+                        Some(InstalledState::Yanked { .. }) => {
+                            !self.ctx.overlaid.contains_key(n.as_str())
+                        }
+                        None => false,
+                    }
+            })
             .collect();
         let pick = if let [one] = installed.as_slice() {
             **one

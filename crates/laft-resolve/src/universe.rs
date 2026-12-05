@@ -101,6 +101,7 @@ pub enum Source<'a> {
 /// ```
 #[derive(Debug)]
 pub struct Universe<'a> {
+    local_repos: HashSet<&'a Name>,
     pub(crate) names: HashMap<&'a str, Owner<'a>>,
     pub(crate) provides: HashMap<Key<'a>, Vec<&'a Name>>,
     pub(crate) replaces: HashMap<&'a str, Vec<&'a Name>>,
@@ -308,7 +309,11 @@ impl<'a> Universe<'a> {
                     b_local.cmp(&a_local)
                 })
             });
-            owner.candidates.dedup_by_key(|c| c.id);
+            // Keep both sources of an id until view ownership is known.
+            owner.candidates.dedup_by(|a, b| {
+                let local = |c: &Candidate<'_>| matches!(c.source, Source::Index { repo, .. } if local_repos.contains(repo));
+                a.id == b.id && local(a) == local(b)
+            });
             owner.yanked.sort_by_key(|y| y.id);
             for candidate in &owner.candidates {
                 let name = &candidate.meta.name;
@@ -352,6 +357,7 @@ impl<'a> Universe<'a> {
         }
 
         Self {
+            local_repos,
             names,
             provides,
             replaces,
@@ -359,6 +365,10 @@ impl<'a> Universe<'a> {
             alternative_defaults,
             decls,
         }
+    }
+
+    pub(crate) fn is_local(&self, c: &Candidate<'_>) -> bool {
+        matches!(c.source, Source::Index { repo, .. } if self.local_repos.contains(repo))
     }
 
     pub(crate) fn owner(&self, name: &str) -> Option<&Owner<'a>> {

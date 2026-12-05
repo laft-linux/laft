@@ -2964,3 +2964,310 @@ proptest! {
         }
     }
 }
+
+fn overlay(i: &mut ResolveInput<'_>, build: Buildable, eligible: &[&Meta]) {
+    i.overlaid.insert(
+        build.name.clone(),
+        Overlaid {
+            overlays: vec![name("mine")],
+            buildable: [(build.variant, build)].into(),
+            builds: eligible.iter().map(|meta| id(meta)).collect(),
+        },
+    );
+}
+
+fn with_local<'a>(core: &'a Index, local: &'a Index) -> Universe<'a> {
+    Universe::new(&[
+        Repository {
+            index: core,
+            priority: 0,
+            local: false,
+        },
+        Repository {
+            index: local,
+            priority: 0,
+            local: true,
+        },
+    ])
+}
+
+#[test]
+fn an_overlay_owns_the_name_before_installed_preference_and_build_policy() {
+    let installed = pkg("mesa 26");
+    let stale = pkg("mesa 24");
+    let core = index(
+        "core",
+        vec![
+            installed.clone(),
+            pkg("mesa 27"),
+            pkg("mesa 28 static"),
+            pkg("app 1").depends(&["mesa"]),
+        ],
+    );
+    let local = index("local", vec![stale]);
+    let u = with_local(&core, &local);
+    let mut i = input("system", vec![req("app"), req("mesa")], &[&installed]);
+    i.buildable = vec![buildable("mesa", "29", &[]), buildable("tool", "1", &[])];
+    overlay(&mut i, buildable("mesa", "24", &[]), &[]);
+    let r = u.resolve(&i).unwrap();
+    assert_eq!(labels(&r), ["app 1-r1"]);
+    assert!(r.warnings.is_empty());
+    assert_eq!(r.builds.len(), 1);
+    assert_eq!(r.builds[0].buildable.version.to_string(), "24");
+    assert_eq!(r.builds[0].reasons.len(), 2);
+    assert_eq!(u.owners("mesa"), [&name("core")]);
+    for request in ["mesa@27", "mesa:static"] {
+        i.requests = vec![req(request)];
+        assert_eq!(code(u.resolve(&i)), "S001");
+    }
+    i.requests = vec![req("mesa"), req("tool")];
+    assert_eq!(code(u.resolve(&i)), "S011");
+}
+
+#[test]
+fn only_an_eligible_overlay_build_with_the_requested_values_is_reused() {
+    let enabled = pkg("mesa 24").options(&[("llvm", "true")]);
+    let disabled = pkg("mesa 24").options(&[("llvm", "false")]);
+    let core = index("core", vec![pkg("mesa 25")]);
+    let local = index("local", vec![enabled.clone(), disabled.clone()]);
+    let u = with_local(&core, &local);
+    let mut i = input("system", vec![req("mesa")], &[&disabled]);
+    overlay(
+        &mut i,
+        buildable("mesa", "24", &[("llvm", "true")]),
+        &[&disabled],
+    );
+    let r = u.resolve(&i).unwrap();
+    assert!(r.packages.is_empty());
+    assert_eq!(r.builds[0].values["llvm"], OptionValue::Bool(true));
+    i.overlaid
+        .get_mut(&name("mesa"))
+        .unwrap()
+        .builds
+        .insert(id(&enabled));
+    let r = u.resolve(&i).unwrap();
+    assert!(r.builds.is_empty());
+    assert_eq!(r.packages[&name("mesa")].candidate.id, id(&enabled));
+    i.options = [fixed("mesa", &[("llvm", "false", "test")])].into();
+    let r = u.resolve(&i).unwrap();
+    assert!(r.builds.is_empty());
+    assert!(r.packages[&name("mesa")].kept_installed);
+}
+
+#[test]
+fn disabling_an_overlay_hides_its_local_and_installed_only_artifacts() {
+    let installed = pkg("mesa 30");
+    let local_mesa = pkg("mesa 29");
+    let local_only = pkg("extra 1");
+    let published = pkg("mesa 28");
+    let core = index("core", vec![published.clone()]);
+    let local = index("local", vec![local_mesa.clone(), local_only.clone()]);
+    let u = with_local(&core, &local);
+    let mut i = input("system", vec![req("mesa")], &[&installed]);
+    i.overlay_artifacts = [id(&installed), id(&local_mesa), id(&local_only)].into();
+    let r = u.resolve(&i).unwrap();
+    assert_eq!(r.packages[&name("mesa")].candidate.id, id(&published));
+    assert!(!r.packages[&name("mesa")].kept_installed);
+    assert!(r.warnings.is_empty());
+    i.requests = vec![req("extra")];
+    assert_eq!(code(u.resolve(&i)), "S001");
+}
+
+#[test]
+fn a_masked_installed_provider_does_not_outrank_the_provider_default() {
+    let base = pkg("overlay-gl 2").provides(&["virtual:gl"]);
+    let merged = pkg("overlay-gl 1").provides(&["virtual:gl"]);
+    let mut core = index(
+        "core",
+        vec![
+            base.clone(),
+            pkg("other-gl 1").provides(&["virtual:gl"]),
+            pkg("app 1").depends(&["virtual:gl"]),
+        ],
+    );
+    core.defaults
+        .providers
+        .insert("virtual:gl".into(), name("other-gl"));
+    let local = index("local", vec![merged.clone()]);
+    let u = with_local(&core, &local);
+    let mut i = input("system", vec![req("app")], &[&base]);
+    overlay(&mut i, buildable("overlay-gl", "1", &[]), &[&merged]);
+    assert_eq!(
+        labels(&u.resolve(&i).unwrap()),
+        ["app 1-r1", "other-gl 1-r1"]
+    );
+    i.installed = input("system", vec![], &[&merged]).installed;
+    assert_eq!(
+        labels(&u.resolve(&i).unwrap()),
+        ["app 1-r1", "overlay-gl 1-r1"]
+    );
+}
+
+#[test]
+fn a_hidden_base_provide_can_trigger_a_build_but_the_result_must_provide_it() {
+    let base = pkg("overlay-gl 2").provides(&["virtual:gl"]);
+    let merged = pkg("overlay-gl 1");
+    let core = index(
+        "core",
+        vec![
+            base,
+            pkg("app 1").depends(&["virtual:gl"]),
+            pkg("app-two 1").depends(&["virtual:gl"]),
+        ],
+    );
+    let mut i = input("system", vec![req("app"), req("app-two")], &[]);
+    overlay(&mut i, buildable("overlay-gl", "1", &[]), &[]);
+    let r = universe(&[(&core, 0)]).resolve(&i).unwrap();
+    assert_eq!(r.builds[0].buildable.name, name("overlay-gl"));
+    assert_eq!(r.builds[0].reasons.len(), 2);
+    let local = index("local", vec![merged.clone()]);
+    i.overlaid
+        .get_mut(&name("overlay-gl"))
+        .unwrap()
+        .builds
+        .insert(id(&merged));
+    assert_eq!(code(with_local(&core, &local).resolve(&i)), "S003");
+}
+
+#[test]
+fn only_visible_metadata_and_the_merged_recipe_supply_replacements() {
+    let core = index(
+        "core",
+        vec![
+            pkg("new-tool 2").replaces(&["old-tool"]),
+            pkg("app 1").depends(&["older-tool"]),
+        ],
+    );
+    let u = universe(&[(&core, 0)]);
+    let mut i = input("system", vec![req("old-tool")], &[]);
+    overlay(
+        &mut i,
+        buildable("new-tool", "1", &[]).replaces(&["older-tool"]),
+        &[],
+    );
+    assert_eq!(code(u.resolve(&i)), "S001");
+    i.requests = vec![req("older-tool")];
+    let r = u.resolve(&i).unwrap();
+    assert_eq!(r.builds[0].buildable.name, name("new-tool"));
+    assert!(matches!(r.warnings.as_slice(), [Warning::Renamed { .. }]));
+    i.requests = vec![req("app")];
+    let r = u.resolve(&i).unwrap();
+    assert_eq!(labels(&r), ["app 1-r1"]);
+    assert_eq!(r.builds[0].buildable.name, name("new-tool"));
+}
+
+#[test]
+fn an_avoided_exact_overlay_artifact_does_not_suppress_a_build() {
+    let broken = pkg("mesa 24").depends(&["missing"]);
+    let core = index("core", vec![]);
+    let local = index("local", vec![broken.clone()]);
+    let mut i = input("system", vec![req("mesa")], &[]);
+    overlay(&mut i, buildable("mesa", "24", &[]), &[&broken]);
+    let r = with_local(&core, &local).resolve(&i).unwrap();
+    assert!(r.packages.is_empty());
+    assert_eq!(r.builds[0].buildable.name, name("mesa"));
+    assert!(matches!(r.learned.as_slice(), [Learned::Avoid { .. }]));
+}
+
+#[test]
+fn a_learned_provide_uses_eligible_metadata_instead_of_rebuilding_an_identical_non_provider() {
+    let default = pkg("mesa 24").options(&[("gl", "false")]);
+    let provides_gl = pkg("mesa 24")
+        .options(&[("gl", "true")])
+        .provides(&["virtual:gl"]);
+    let core = index(
+        "core",
+        vec![
+            pkg("mesa 25").provides(&["virtual:gl"]),
+            pkg("app 1").depends(&["virtual:gl"]),
+        ],
+    );
+    let local = index("local", vec![default.clone(), provides_gl.clone()]);
+    let mut i = input("system", vec![req("app"), req("mesa")], &[]);
+    overlay(
+        &mut i,
+        buildable("mesa", "24", &[("gl", "false")]),
+        &[&default, &provides_gl],
+    );
+    let r = with_local(&core, &local).resolve(&i).unwrap();
+    assert!(r.builds.is_empty());
+    assert_eq!(r.packages[&name("mesa")].candidate.id, id(&provides_gl));
+}
+
+#[test]
+fn stale_overlay_provides_and_replacements_do_not_route_base_builds() {
+    let stale = pkg("mesa 25")
+        .provides(&["virtual:gl"])
+        .replaces(&["old-mesa"]);
+    let core = index(
+        "core",
+        vec![pkg("mesa 24"), pkg("app 1").depends(&["virtual:gl"])],
+    );
+    let local = index("local", vec![stale.clone()]);
+    let u = with_local(&core, &local);
+    let mut i = input("system", vec![req("app"), req("mesa")], &[]);
+    i.overlay_artifacts.insert(id(&stale));
+    i.buildable = vec![buildable("mesa", "26", &[])];
+    i.allow_builds = true;
+    assert_eq!(code(u.resolve(&i)), "S003");
+    i.requests = vec![req("old-mesa")];
+    assert_eq!(code(u.resolve(&i)), "S001");
+}
+
+#[test]
+fn a_visible_installed_provider_name_is_preferred_even_when_it_needs_a_new_version() {
+    let old = pkg("glib-a 1").provides(&["pc:glib=1"]);
+    let new = pkg("glib-a 2").provides(&["pc:glib=2"]);
+    let core = index(
+        "core",
+        vec![
+            old.clone(),
+            new.clone(),
+            pkg("glib-b 2").provides(&["pc:glib=2"]),
+            pkg("app 1").depends(&["pc:glib>=2"]),
+        ],
+    );
+    let i = input("system", vec![req("app")], &[&old]);
+    let r = universe(&[(&core, 0)]).resolve(&i).unwrap();
+    assert_eq!(r.packages[&name("glib-a")].candidate.id, id(&new));
+    assert!(!r.packages[&name("glib-a")].kept_installed);
+}
+
+#[test]
+fn an_overlay_dependency_prefers_dynamic_except_when_keeping_an_eligible_installed_static_build() {
+    let static_build = pkg("mesa 24 static");
+    let core = index("core", vec![pkg("app 1").depends(&["mesa"])]);
+    let local = index("local", vec![static_build.clone()]);
+    let u = with_local(&core, &local);
+    let mut i = input("system", vec![req("app")], &[]);
+    overlay(&mut i, buildable("mesa", "24", &[]), &[&static_build]);
+    i.overlaid.get_mut(&name("mesa")).unwrap().buildable.insert(
+        Variant::Static,
+        Buildable {
+            variant: Variant::Static,
+            ..buildable("mesa", "24", &[])
+        },
+    );
+    let r = u.resolve(&i).unwrap();
+    assert_eq!(r.builds[0].buildable.variant, Variant::Dynamic);
+    i.installed = input("system", vec![], &[&static_build]).installed;
+    let r = u.resolve(&i).unwrap();
+    assert!(r.builds.is_empty());
+    assert!(r.packages[&name("mesa")].kept_installed);
+}
+
+#[test]
+fn an_overlay_masks_an_ambiguous_owner_and_its_yanked_base_build() {
+    let withdrawn = pkg("mesa 26");
+    let mut core = index("core", vec![]);
+    core.yanked.push(yank(&withdrawn, "broken"));
+    let other = index("other", vec![pkg("mesa 27")]);
+    let u = universe(&[(&core, 0), (&other, 0)]);
+    let mut i = input("system", vec![req("mesa")], &[&withdrawn]);
+    overlay(&mut i, buildable("mesa", "24", &[]), &[]);
+    let r = u.resolve(&i).unwrap();
+    assert!(r.warnings.is_empty());
+    assert_eq!(r.builds[0].buildable.version.to_string(), "24");
+    i.requests = vec![req("mesa@26")];
+    assert_eq!(code(u.resolve(&i)), "S001");
+}
