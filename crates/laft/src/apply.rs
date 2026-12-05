@@ -422,10 +422,13 @@ pub(crate) fn apply(env: &Env, request: &Request) -> Result<u8, Failure> {
     build_and_activate(env, &lock, request, &planned, &indexes)
 }
 
-/// Puts `source` into `indexes`, replacing the entry of its name, so
-/// settle rounds do not accumulate a second local repository.
+/// Puts `source` into `indexes`, replacing an index of the same name and
+/// kind. The implicit local index does not replace a configured repository.
 pub(crate) fn replace_index(indexes: &mut Vec<RepoIndex>, source: RepoIndex) {
-    if let Some(slot) = indexes.iter_mut().find(|index| index.name == source.name) {
+    if let Some(slot) = indexes
+        .iter_mut()
+        .find(|index| index.name == source.name && index.implicit_local == source.implicit_local)
+    {
         *slot = source;
     } else {
         indexes.push(source);

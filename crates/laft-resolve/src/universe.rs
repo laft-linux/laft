@@ -1,5 +1,5 @@
 use std::cmp::Ordering;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt;
 
 use laft_core::{Dep, Name, Provide, StoreId};
@@ -34,6 +34,12 @@ pub struct Candidate<'a> {
     pub source: Source<'a>,
 }
 
+impl Candidate<'_> {
+    pub(crate) fn is_local(&self) -> bool {
+        matches!(self.source, Source::Index { local: true, .. })
+    }
+}
+
 /// Where a [`Candidate`] comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source<'a> {
@@ -43,6 +49,9 @@ pub enum Source<'a> {
         repo: &'a Name,
         /// The index entry, which says where to download the package.
         entry: &'a IndexEntry,
+        /// Whether the entry belongs to the implicit local index, regardless
+        /// of the repository name.
+        local: bool,
     },
     /// An installed store entry that no index of the owning repository
     /// lists any more, or whose name no repository lists at all.
@@ -68,7 +77,8 @@ pub enum Source<'a> {
 ///
 /// Repository defaults for providers and alternatives are merged so that the
 /// repository with the higher priority wins. Between repositories of equal
-/// priority, the one whose name sorts first wins.
+/// priority, the one whose name sorts first wins. A configured repository
+/// wins this tie against the implicit local repository if their names match.
 ///
 /// Building a universe sorts every candidate list once. Lookups use hash
 /// maps that are never iterated, so the result of a resolution does not
@@ -101,7 +111,6 @@ pub enum Source<'a> {
 /// ```
 #[derive(Debug)]
 pub struct Universe<'a> {
-    local_repos: HashSet<&'a Name>,
     pub(crate) names: HashMap<&'a str, Owner<'a>>,
     pub(crate) provides: HashMap<Key<'a>, Vec<&'a Name>>,
     pub(crate) replaces: HashMap<&'a str, Vec<&'a Name>>,
@@ -223,9 +232,7 @@ impl<'a> Universe<'a> {
         }
         // A name that only a local repository lists has no owner yet; the
         // local repository owns it, and nothing hides it.
-        let mut local_repos: HashSet<&'a Name> = HashSet::new();
         for repo in repos.iter().filter(|repo| repo.local) {
-            local_repos.insert(&repo.index.repo);
             let listed = repo.index.packages.iter().map(|e| &e.meta.name);
             for name in listed.chain(repo.index.yanked.iter().map(|y| &y.name)) {
                 names.entry(name.as_str()).or_insert_with(|| Owner {
@@ -249,6 +256,7 @@ impl<'a> Universe<'a> {
                             source: Source::Index {
                                 repo: &repo.index.repo,
                                 entry,
+                                local: repo.local,
                             },
                         });
                     }
@@ -274,6 +282,7 @@ impl<'a> Universe<'a> {
                         source: Source::Index {
                             repo: &repo.index.repo,
                             entry,
+                            local: repo.local,
                         },
                     });
                 }
@@ -302,18 +311,13 @@ impl<'a> Universe<'a> {
             owner.repos.sort();
             // Best first, and on the same identity the local build before
             // the published one.
-            owner.candidates.sort_by(|a, b| {
-                order(a, b).then_with(|| {
-                    let a_local = matches!(a.source, Source::Index { repo, .. } if local_repos.contains(repo));
-                    let b_local = matches!(b.source, Source::Index { repo, .. } if local_repos.contains(repo));
-                    b_local.cmp(&a_local)
-                })
-            });
+            owner
+                .candidates
+                .sort_by(|a, b| order(a, b).then_with(|| b.is_local().cmp(&a.is_local())));
             // Keep both sources of an id until view ownership is known.
-            owner.candidates.dedup_by(|a, b| {
-                let local = |c: &Candidate<'_>| matches!(c.source, Source::Index { repo, .. } if local_repos.contains(repo));
-                a.id == b.id && local(a) == local(b)
-            });
+            owner
+                .candidates
+                .dedup_by(|a, b| a.id == b.id && a.is_local() == b.is_local());
             owner.yanked.sort_by_key(|y| y.id);
             for candidate in &owner.candidates {
                 let name = &candidate.meta.name;
@@ -340,6 +344,7 @@ impl<'a> Universe<'a> {
             b.priority
                 .cmp(&a.priority)
                 .then(a.index.repo.cmp(&b.index.repo))
+                .then(a.local.cmp(&b.local))
         });
         let mut provider_defaults = HashMap::new();
         let mut alternative_defaults = HashMap::new();
@@ -357,7 +362,6 @@ impl<'a> Universe<'a> {
         }
 
         Self {
-            local_repos,
             names,
             provides,
             replaces,
@@ -365,10 +369,6 @@ impl<'a> Universe<'a> {
             alternative_defaults,
             decls,
         }
-    }
-
-    pub(crate) fn is_local(&self, c: &Candidate<'_>) -> bool {
-        matches!(c.source, Source::Index { repo, .. } if self.local_repos.contains(repo))
     }
 
     pub(crate) fn owner(&self, name: &str) -> Option<&Owner<'a>> {

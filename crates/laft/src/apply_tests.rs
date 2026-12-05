@@ -4,7 +4,8 @@ use crate::apply::replace_index;
 use crate::env::RepoIndex;
 use std::collections::BTreeMap;
 
-fn index(name: &str, generation: u64) -> RepoIndex {
+/// An empty published index of the given repository and generation.
+pub(super) fn index(name: &str, generation: u64) -> RepoIndex {
     let none: Vec<String> = Vec::new();
     let url = "file:///tmp/none";
     let index = laft_index::Index {
@@ -58,14 +59,21 @@ fn index(name: &str, generation: u64) -> RepoIndex {
 }
 
 #[test]
-fn a_second_local_index_replaces_the_first_instead_of_accumulating() {
-    let mut indexes = vec![index("core", 1), index("local", 1)];
-    replace_index(&mut indexes, index("local", 2));
-    let locals: Vec<&RepoIndex> = indexes
-        .iter()
-        .filter(|i| i.name.as_str() == "local")
-        .collect();
-    assert_eq!(locals.len(), 1, "one local index: {indexes:?}");
-    assert_eq!(locals[0].accepted.index.generation, 2, "the fresh one");
-    assert_eq!(indexes[0].name.as_str(), "core", "the others stay");
+fn refreshing_the_implicit_local_index_preserves_a_configured_repo_named_local() {
+    let published = index("local", 1);
+    let implicit = |generation| RepoIndex {
+        implicit_local: true,
+        ..index("local", generation)
+    };
+    let mut indexes = vec![index("core", 1), published];
+
+    for generation in [2, 3] {
+        replace_index(&mut indexes, implicit(generation));
+        assert_eq!(indexes.len(), 3);
+        assert_eq!(indexes[0].name.as_str(), "core");
+        assert!(!indexes[1].implicit_local);
+        assert_eq!(indexes[1].accepted.index.generation, 1);
+        assert!(indexes[2].implicit_local);
+        assert_eq!(indexes[2].accepted.index.generation, generation);
+    }
 }

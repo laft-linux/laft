@@ -19,6 +19,31 @@ fn owners(pairs: &[(&str, &str)]) -> BTreeMap<Name, Name> {
 }
 
 #[test]
+fn only_the_configured_repo_named_local_owns_names_for_overlays() {
+    let make_index = |package: &str, implicit_local| {
+        let mut index = crate::apply_tests::index("local", 1);
+        index.implicit_local = implicit_local;
+        index.accepted.index.yanked.push(laft_index::Yank {
+            id: laft_core::StoreId::from_manifest_hash(&laft_core::Blake3Hash::of(
+                package.as_bytes(),
+            )),
+            name: name(package),
+            version: "1".parse().expect("a version"),
+            rev: 1,
+            variant: Variant::default(),
+            options: BTreeMap::new(),
+            reason: "withdrawn".to_owned(),
+            time: laft_core::Timestamp::now(),
+        });
+        index
+    };
+    let indexes = [make_index("built", true), make_index("published", false)];
+    let overlays = [overlay("friends", &["local"], &["built", "published"])];
+    let actual = owners_of(&overlays, &indexes).expect("unambiguous ownership");
+    assert_eq!(actual, owners(&[("published", "local")]));
+}
+
+#[test]
 fn an_overlay_contributes_to_the_names_of_the_repositories_it_extends() {
     let overlays = [overlay("mine", &["core"], &["hello", "tool"])];
     let (names, ignored) = contributors(&overlays, &owners(&[("hello", "core")]));

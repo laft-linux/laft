@@ -149,7 +149,7 @@ system is up to date
 
 ### The local repository
 
-Local builds go into a repository at `/laft/local`, with the layout of every other repository and an index signed by a key that the first local build generates in `/laft/state/local.key`. Laft adds this repository on its own, so it never appears in `/etc/laft`.
+Local builds go into a repository at `/laft/local`, with the layout of every other repository and an index signed by a key that the first local build generates in `/laft/state/local.key`. Laft adds this repository on its own, so no configuration block describes it. A configured `repo local` is a separate, followed repository. When Laft selects one of its packages or recipe snapshots, it fetches it from the configured source, even when the implicit local index also lists the same package.
 
 ## Profiles
 

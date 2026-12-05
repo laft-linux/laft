@@ -86,7 +86,7 @@ pub(crate) fn universe(indexes: &[RepoIndex]) -> Universe<'_> {
         .map(|r| Repository {
             index: &r.accepted.index,
             priority: r.repo.priority,
-            local: r.name.as_str() == "local",
+            local: r.implicit_local,
         })
         .collect();
     Universe::new(&repos)
@@ -141,7 +141,7 @@ pub(crate) fn buildables(indexes: &[RepoIndex]) -> (Vec<Buildable>, SnapshotMap)
     };
     let mut newest: BTreeMap<(Name, Variant), (&laft_index::IndexEntry, &RepoIndex)> =
         BTreeMap::new();
-    for repo in indexes.iter().filter(|repo| repo.name.as_str() != "local") {
+    for repo in indexes.iter().filter(|repo| !repo.implicit_local) {
         for entry in &repo.accepted.index.packages {
             if owner(&entry.meta.name).is_none_or(|o| *o != repo.name) {
                 continue;

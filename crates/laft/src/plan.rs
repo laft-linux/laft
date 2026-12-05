@@ -302,7 +302,7 @@ pub(crate) fn plan<'a>(inputs: &Inputs<'_, 'a>) -> Result<Plan<'a>, Failure> {
         .chain(inputs.resolved.views.values());
     for resolution in all {
         for selected in resolution.packages.values() {
-            let Source::Index { repo, entry } = selected.candidate.source else {
+            let Source::Index { repo, entry, local } = selected.candidate.source else {
                 continue;
             };
             let meta = selected.candidate.meta;
@@ -310,10 +310,11 @@ pub(crate) fn plan<'a>(inputs: &Inputs<'_, 'a>) -> Result<Plan<'a>, Failure> {
             if store.path(&dir).exists() || !seen.insert(entry.id) {
                 continue;
             }
-            let repo =
-                inputs.indexes.iter().position(|r| &r.name == repo).expect(
-                    "a resolved package comes from one of the indexes it was resolved against",
-                );
+            let repo = inputs
+                .indexes
+                .iter()
+                .position(|r| &r.name == repo && r.implicit_local == local)
+                .expect("a resolved package comes from one of the indexes it was resolved against");
             download_bytes += entry.size;
             store_bytes += meta.installed_size;
             fetch.push(Fetch { entry, repo });

@@ -321,7 +321,7 @@ fn a_name_its_owner_lists_only_as_withdrawn_has_no_buildable() {
 /// and nothing could build it again.
 #[test]
 fn the_local_repository_never_takes_a_buildable_from_its_owner() {
-    let local = repo_index(
+    let mut local = repo_index(
         "local",
         i64::MAX,
         vec![entry(meta_of("mesa", "25.1.0", &[]), "local")],
@@ -341,6 +341,7 @@ fn the_local_repository_never_takes_a_buildable_from_its_owner() {
         )]),
         true,
     );
+    local.implicit_local = true;
     let found = buildables(&[local, core]).0;
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].version.to_string(), "25.3.0");
@@ -743,4 +744,24 @@ fn every_closure_shares_overlay_ownership_and_verified_ids() {
             }
         }
     }
+}
+
+#[test]
+fn a_followed_repository_named_local_owns_its_published_recipes() {
+    let index = repo_index(
+        "local",
+        1,
+        vec![entry(meta_of("mesa", "1.0", &[]), "published")],
+        BTreeMap::new(),
+        true,
+    );
+    let indexes = [index];
+    let (offers, routes) = buildables(&indexes);
+    assert_eq!(offers.len(), 1);
+    assert_eq!(
+        routes[&(offers[0].name.clone(), Variant::Dynamic)]
+            .repo
+            .as_str(),
+        "local"
+    );
 }

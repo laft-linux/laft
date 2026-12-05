@@ -644,8 +644,8 @@ impl<'u, 'a> Ctx<'u, 'a> {
             }
         }
         let visible = |name: &str, c: &Candidate<'_>| match overlaid.get(name) {
-            Some(overlay) => universe.is_local(c) && overlay.builds.contains(&c.id),
-            None => !universe.is_local(c) || !input.overlay_artifacts.contains(&c.id),
+            Some(overlay) => c.is_local() && overlay.builds.contains(&c.id),
+            None => !c.is_local() || !input.overlay_artifacts.contains(&c.id),
         };
         for entry in &input.buildable {
             if overlaid.contains_key(entry.name.as_str()) {
@@ -903,10 +903,7 @@ impl<'u, 'a> Ctx<'u, 'a> {
                 self.listed(n).iter().any(has_key)
                     || (self.overlaid.contains_key(n)
                         && self.universe.owner(n).is_some_and(|owner| {
-                            owner
-                                .candidates
-                                .iter()
-                                .any(|c| !self.universe.is_local(c) && has_key(c))
+                            owner.candidates.iter().any(|c| !c.is_local() && has_key(c))
                         }))
             })
             .chain(self.extra_provides.get(&key).into_iter().flatten().copied())

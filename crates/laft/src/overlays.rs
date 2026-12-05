@@ -116,7 +116,7 @@ impl<'a> Routes<'a> {
                 }
             }
         }
-        for index in indexes {
+        for index in indexes.iter().filter(|index| !index.implicit_local) {
             for package in &index.accepted.index.packages {
                 let meta = &package.meta;
                 if let Some((origin, source)) = merged.get_key_value(&meta.origin)
@@ -258,8 +258,7 @@ pub(crate) fn evaluate(
     if overlays.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let universe = crate::resolve::universe(indexes);
-    let owners = owners_of(&universe, &overlays, indexes)?;
+    let owners = owners_of(&overlays, indexes)?;
     let (names, ignored) = contributors(&overlays, &owners);
     for skip in &ignored {
         env.ui.warn_code(
@@ -278,7 +277,7 @@ pub(crate) fn evaluate(
         }
         let index = indexes
             .iter()
-            .find(|index| index.name == *owner)
+            .find(|index| !index.implicit_local && index.name == *owner)
             .ok_or_else(|| Failure::general(format!("repo {owner} has no index")))?;
         let dir = snapshot(env, indexes, index, fetch, &format!("repo {owner}"))?;
         check_base(owner, &dir)?;
@@ -382,7 +381,7 @@ pub(crate) fn added_options(
     let mut published = BTreeSet::new();
     for index in indexes
         .iter()
-        .filter(|index| discovery.repos().contains_key(&index.name))
+        .filter(|index| !index.implicit_local && discovery.repos().contains_key(&index.name))
     {
         let index = &index.accepted.index;
         published.extend(
@@ -526,31 +525,34 @@ pub(crate) fn check_extends(
     }
 }
 
-/// The repository that owns each name the overlays have a recipe for, as
-/// the resolver decides it from `universe`, the universe of `indexes`. A
-/// name that only the local repository lists, or that none lists, has no
-/// owner.
+/// The published repository that owns each name the overlays have a recipe
+/// for, as the resolver decides it from the published `indexes`.
 ///
 /// # Errors
 ///
 /// Fails with `S008` for a name that several repositories of the same,
 /// highest priority list.
-fn owners_of(
-    universe: &laft_resolve::Universe<'_>,
-    overlays: &[Overlay],
-    indexes: &[RepoIndex],
-) -> Result<BTreeMap<Name, Name>, Failure> {
+fn owners_of(overlays: &[Overlay], indexes: &[RepoIndex]) -> Result<BTreeMap<Name, Name>, Failure> {
+    let published = indexes.iter().filter(|index| !index.implicit_local);
+    let repos: Vec<_> = published
+        .clone()
+        .map(|index| laft_resolve::Repository {
+            index: &index.accepted.index,
+            priority: index.repo.priority,
+            local: false,
+        })
+        .collect();
+    let universe = laft_resolve::Universe::new(&repos);
     let mut out = BTreeMap::new();
     for name in overlays.iter().flat_map(|overlay| &overlay.names) {
         match universe.owners(name.as_str()) {
             [] => {}
-            [owner] if owner.as_str() == "local" => {}
             [owner] => {
                 out.insert(name.clone(), (*owner).clone());
             }
             tied => {
-                let priority = indexes
-                    .iter()
+                let priority = published
+                    .clone()
                     .find(|index| index.name == *tied[0])
                     .map_or(0, |index| index.repo.priority);
                 let kind = laft_resolve::ErrorKind::EqualPriority {

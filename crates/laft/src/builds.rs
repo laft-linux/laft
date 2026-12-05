@@ -1768,7 +1768,7 @@ fn satisfies(meta: &laft_pkg::Meta, dep: &Dep) -> bool {
 ///
 /// # Errors
 ///
-/// Fails when `repo` has no index among `indexes`, when no mirror serves
+/// Fails when `repo` has no published index among `indexes`, when no mirror serves
 /// an archive with the size and hash the index records, or when the
 /// archive cannot be unpacked.
 pub(crate) fn unpack_snapshot(
@@ -1826,7 +1826,7 @@ fn fetch_snapshot(
     }
     let index = indexes
         .iter()
-        .find(|index| index.name == *repo)
+        .find(|index| !index.implicit_local && index.name == *repo)
         .ok_or_else(|| {
             Failure::new(
                 exit::FAILURE,

@@ -3340,3 +3340,48 @@ fn an_overlay_masks_an_ambiguous_owner_and_its_yanked_base_build() {
     i.requests = vec![req("mesa@26")];
     assert_eq!(code(u.resolve(&i)), "S001");
 }
+
+#[test]
+fn masking_the_implicit_local_source_keeps_the_identical_published_entry() {
+    let meta = pkg("mesa 24");
+    let published = index("local", vec![meta.clone()]);
+    let implicit = index("local", vec![meta.clone()]);
+    let published_repo = Repository {
+        index: &published,
+        priority: 0,
+        local: false,
+    };
+    let implicit_repo = Repository {
+        index: &implicit,
+        priority: i64::MAX,
+        local: true,
+    };
+    let name = &meta.name;
+    for repos in [
+        [published_repo, implicit_repo],
+        [implicit_repo, published_repo],
+    ] {
+        let universe = Universe::new(&repos);
+        let mut i = input("system", vec![req("mesa")], &[]);
+        overlay(&mut i, buildable("mesa", "24", &[]), &[&meta]);
+        let r = universe.resolve(&i).unwrap();
+        let Source::Index { entry, .. } = r.packages[name].candidate.source else {
+            panic!("the qualified local entry is selected");
+        };
+        assert!(std::ptr::eq(entry, &implicit.packages[0]));
+
+        // Even an exact eligible ID cannot turn a published entry into a
+        // local candidate for an overlaid name.
+        let r = Universe::new(&[published_repo]).resolve(&i).unwrap();
+        assert!(r.packages.is_empty());
+        assert_eq!(r.builds.len(), 1);
+
+        i.overlaid.clear();
+        i.overlay_artifacts.insert(id(&meta));
+        let r = universe.resolve(&i).unwrap();
+        let Source::Index { entry, .. } = r.packages[name].candidate.source else {
+            panic!("the published entry remains visible");
+        };
+        assert!(std::ptr::eq(entry, &published.packages[0]));
+    }
+}

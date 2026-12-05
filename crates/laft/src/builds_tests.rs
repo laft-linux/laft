@@ -251,6 +251,21 @@ fn index_of(url: &str, entry: laft_index::IndexEntry) -> RepoIndex {
     }
 }
 
+/// An index named `local`, either configured or implicit.
+fn local_index_of(url: &str, package: &str, implicit_local: bool) -> RepoIndex {
+    let mut index = index_of(
+        url,
+        entry_of(
+            meta_of(package, "1.0"),
+            laft_core::StoreId::from_manifest_hash(&Blake3Hash::of(package.as_bytes())),
+        ),
+    );
+    index.name = "local".parse().expect("a name");
+    index.accepted.index.repo = index.name.clone();
+    index.implicit_local = implicit_local;
+    index
+}
+
 /// The source of the snapshot whose archive is `bytes`, published by
 /// `core`.
 fn source_of(bytes: &[u8]) -> SnapshotSource {
@@ -381,6 +396,85 @@ fn a_snapshot_unpacks_into_the_cache_of_its_hash() {
     let downloaded = run.built.bytes;
     run.unpack(&source).expect("the snapshot is cached");
     assert_eq!(run.built.bytes, downloaded, "nothing downloads twice");
+}
+
+#[test]
+fn a_published_snapshot_uses_the_mirrors_of_a_configured_repo_named_local() {
+    let dir = laft_test::tempdir();
+    let env = env_of(dir.path());
+    let bytes = b"snapshot";
+    let mut source = source_of(bytes);
+    source.repo = "local".parse().expect("a name");
+    let implicit_url = format!("file://{}/implicit", dir.path().display());
+    let indexes = [
+        local_index_of(&implicit_url, "mesa", true),
+        local_index_of(&publish_snapshot(dir.path(), bytes), "mesa", false),
+    ];
+    let cached = fetch_snapshot(&env, &indexes, &source.repo, &source.snapshot, "repo local")
+        .expect("the configured repository serves the snapshot");
+    assert_eq!(fs::read(cached).expect("a cached snapshot"), bytes);
+}
+
+#[test]
+fn a_fetch_plan_routes_packages_to_each_index_named_local() {
+    let dir = laft_test::tempdir();
+    let root = laft_store::Root::new(dir.path());
+    let indexes = [
+        local_index_of("file:///implicit", "built", true),
+        local_index_of("file:///published", "published", false),
+    ];
+    let repos = indexes.each_ref().map(|index| laft_resolve::Repository {
+        index: &index.accepted.index,
+        priority: index.repo.priority,
+        local: index.implicit_local,
+    });
+    let universe = laft_resolve::Universe::new(&repos);
+    let mut input = laft_resolve::ResolveInput::new(crate::resolve::SYSTEM);
+    input.requests = ["built", "published"]
+        .into_iter()
+        .map(|name| laft_resolve::Request {
+            pkg: name.parse().expect("a reference"),
+            origin: "test".to_owned(),
+        })
+        .collect();
+    let resolved = crate::resolve::Resolved {
+        system: universe.resolve(&input).expect("both packages resolve"),
+        initrd: resolution(crate::resolve::INITRD, Vec::new()),
+        views: BTreeMap::new(),
+    };
+    let services = laft_svc::ServiceSet::new(&laft_svc::ServiceConfig {
+        getty: laft_svc::Getty { ttys: Vec::new() },
+        ..Default::default()
+    })
+    .expect("a valid service set");
+    let plan = crate::plan::plan(&crate::plan::Inputs {
+        root: &root,
+        active: None,
+        resolved: &resolved,
+        indexes: &indexes,
+        snapshots: &SnapshotMap::new(),
+        config: b"",
+        services: &services,
+        view_access: BTreeMap::new(),
+    })
+    .expect("a plan");
+    let routes: Vec<_> = plan
+        .fetch
+        .iter()
+        .map(|fetch| {
+            (
+                fetch.entry.meta.name.as_str(),
+                indexes[fetch.repo].repo.url.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        routes,
+        [
+            ("built", "file:///implicit"),
+            ("published", "file:///published")
+        ]
+    );
 }
 
 #[test]
