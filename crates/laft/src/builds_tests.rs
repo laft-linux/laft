@@ -1613,6 +1613,136 @@ fn buildinfo_of(
     }
 }
 
+/// A checked package file and its sidecar in the build's output directory.
+fn output_pair(out: &Path, entry: &laft_index::IndexEntry, repo: &Path) -> PackageFile {
+    fs::create_dir_all(out).expect("writable");
+    let filename = entry.meta.identity().file_name();
+    let path = out.join(&filename);
+    let buildinfo = out.join(format!("{filename}.buildinfo.json"));
+    fs::copy(repo.join(&entry.file), &path).expect("the output is present");
+    fs::write(
+        &buildinfo,
+        buildinfo_of(&entry.meta, entry.id, &filename).to_json(),
+    )
+    .expect("writable");
+    PackageFile { path, buildinfo }
+}
+
+#[test]
+fn a_missing_requested_output_is_not_recovered_from_the_local_index() {
+    let dir = laft_test::tempdir();
+    let env = env_of(dir.path());
+    let www = dir.path().join("www");
+    let out = dir.path().join("out");
+    let local = Local::of(env.root.path());
+    let older = publish_empty(
+        &www,
+        "hello-extra",
+        "An older output with the requested identity",
+    );
+    let older = output_pair(&out, &older, &www);
+    local
+        .add(&[older], &[])
+        .expect("the old output was published");
+    let current = publish_empty(&www, "hello", "The only output of the current build");
+    let current = output_pair(&out, &current, &www);
+    let run = Run {
+        env: &env,
+        snapshots: &BTreeMap::new(),
+        indexes: &[],
+        options: &build_options(),
+        values: &BTreeMap::new(),
+        built: Built::default(),
+        seeded: BTreeSet::new(),
+    };
+    let request = |name: &str| Request {
+        name: name.parse().expect("a name"),
+        variant: Variant::Dynamic,
+        values: BTreeMap::new(),
+        view: "system".to_owned(),
+        reasons: Vec::new(),
+    };
+    let error = run
+        .publish_outputs(&[current], &[request("hello"), request("hello-extra")])
+        .expect_err("a previous local output cannot stand in for a missing current output");
+    assert!(error.message.contains("hello-extra"), "{error:?}");
+    let index = local
+        .index()
+        .expect("readable")
+        .expect("the earlier index remains");
+    assert_eq!(index.generation, 1, "none of the group was published");
+    assert_eq!(index.packages.len(), 1);
+}
+
+#[test]
+fn a_record_with_another_option_set_is_not_reused() {
+    let dir = laft_test::tempdir();
+    let env = env_of(dir.path());
+    let www = dir.path().join("www");
+    let root = BuildRoot::new(dir.path().join("build"));
+    let entry = publish_empty(&www, "hello", "The output of an earlier build");
+    let pair = output_pair(&root.out(), &entry, &www);
+    let item = laft_build::Item::new(entry.meta.name.clone(), Variant::Dynamic);
+    let filename = |path: &Path| {
+        path.file_name()
+            .expect("a filename")
+            .to_str()
+            .expect("UTF-8")
+            .to_owned()
+    };
+    let stored = laft_build::Stored {
+        record: laft_build::BuildRecord {
+            item: item.clone(),
+            key: Blake3Hash::of(b"key"),
+            inputs: laft_build::KeyInputs {
+                plan: Blake3Hash::of(b"plan"),
+                sources: Vec::new(),
+                patches: Vec::new(),
+                links: Vec::new(),
+                statics: Vec::new(),
+                toolchain_epoch: 1,
+                options: BTreeMap::new(),
+                recipe_inputs: Some(Blake3Hash::of(b"recipe")),
+            },
+            outputs: [(entry.meta.name.clone(), entry.id)].into(),
+            imports: BTreeMap::new(),
+            peak_memory: 0,
+            seconds: 1,
+        },
+        buildinfo: filename(&pair.buildinfo),
+        files: vec![filename(&pair.path)],
+    };
+    root.db()
+        .record(&stored)
+        .expect("the earlier build is recorded");
+    let mut request = Request::of(&request_of("hello", true), "system");
+    let run = Run {
+        env: &env,
+        snapshots: &BTreeMap::new(),
+        indexes: &[],
+        options: &build_options(),
+        values: &BTreeMap::new(),
+        built: Built::default(),
+        seeded: BTreeSet::new(),
+    };
+    assert!(run.recorded(&root, &request).expect("readable").is_none());
+    request.values.clear();
+    let pairs = run
+        .recorded(&root, &request)
+        .expect("readable")
+        .expect("the matching record can be reused");
+    run.publish_outputs(&pairs, &[request.clone()])
+        .expect("the recorded package is published");
+    let missing = Request {
+        name: "hello-extra".parse().expect("a name"),
+        ..request
+    };
+    let error = run
+        .publish_outputs(&pairs, &[missing])
+        .expect_err("the valid record did not emit the split");
+    assert!(error.message.contains("hello-extra"), "{error:?}");
+}
+
 /// An up to date round publishes only the recorded outputs of its
 /// requests, never another file the output directory still holds.
 #[test]

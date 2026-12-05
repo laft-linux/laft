@@ -60,6 +60,8 @@ Build a generation from the configuration and activate it. It prints the plan an
 | `--no-gc` | Skip the automatic garbage collection. |
 | `--allow-unsafe-permissions` | Warn instead of rejecting unsafe configuration permissions for this run. |
 
+When building missing packages, `apply` checks that the current build outputs include every requested package with the expected recipe origin, variant and option values before publishing that group to the local repository. An older local package cannot stand in for a missing output.
+
 #### Saved configuration and account secrets
 
 A generation's `config.json` is a canonical JSON record for inspection, not a backup of secret values. Fields marked secret by the configuration schema, including account `password_hash` fields, contain the marker `"<secret>"` when a value is present. An absent optional secret remains `null`. The hash in `gen.json` covers these redacted bytes. Saved configurations preserve the language's full-width integers, UTF-16 object-key ordering and existing finite-float rendering. This compatibility encoding does not change the canonical JSON rules for signed repository records.

@@ -191,7 +191,7 @@ fn an_index_near_expiry_is_resigned_before_it_expires() {
     let (file, buildinfo, _) = write_package_file(&meta("mesa"), &out);
     let local = Local::of(&dir.path().join("root"));
     local
-        .add(&[package_of(&file, &buildinfo)])
+        .add(&[package_of(&file, &buildinfo)], &[])
         .expect("the package is added");
 
     // Rewind the expiry to an hour from now, as if nothing had been added
@@ -283,7 +283,7 @@ fn an_added_package_is_listed_by_a_signed_index() {
     let (file, buildinfo, id) = write_package_file(&meta("mesa"), &out);
     let local = Local::of(&dir.path().join("root"));
     local
-        .add(&[package_of(&file, &buildinfo)])
+        .add(&[package_of(&file, &buildinfo)], &[])
         .expect("the package is added");
     let index = local.index().expect("readable").expect("an index");
     assert_eq!(index.packages.len(), 1);
@@ -355,7 +355,7 @@ fn local_publication_preserves_unknown_dirty_and_bootstrap_provenance() {
         fs::write(&buildinfo, &bytes).expect("writable");
         let local = Local::of(&dir.path().join("root"));
         local
-            .add(&[package_of(&file, &buildinfo)])
+            .add(&[package_of(&file, &buildinfo)], &[])
             .expect("private local builds do not require release provenance");
         assert_eq!(
             fs::read(
@@ -378,16 +378,14 @@ fn adding_a_package_again_adds_nothing() {
     let local = Local::of(&dir.path().join("root"));
     assert_eq!(
         local
-            .add(&[package_of(&file, &buildinfo)])
-            .expect("added")
-            .len(),
+            .add(&[package_of(&file, &buildinfo)], &[])
+            .expect("added"),
         1
     );
     assert_eq!(
         local
-            .add(&[package_of(&file, &buildinfo)])
-            .expect("added again")
-            .len(),
+            .add(&[package_of(&file, &buildinfo)], &[])
+            .expect("added again"),
         0
     );
     let index = local.index().expect("readable").expect("an index");
@@ -420,7 +418,9 @@ fn a_newer_version_of_a_listed_package_is_added() {
     let local = Local::of(&dir.path().join("root"));
     for m in [&older, &newer] {
         let (file, buildinfo, _) = write_package_file(m, &out);
-        local.add(&[package_of(&file, &buildinfo)]).expect("added");
+        local
+            .add(&[package_of(&file, &buildinfo)], &[])
+            .expect("added");
     }
     let index = local.index().expect("readable").expect("an index");
     assert_eq!(
@@ -447,7 +447,9 @@ fn the_option_sets_of_one_revision_stay_in_the_index_order() {
     let local = Local::of(&dir.path().join("root"));
     for m in [&with_llvm, &default] {
         let (file, buildinfo, _) = write_package_file(m, &out);
-        local.add(&[package_of(&file, &buildinfo)]).expect("added");
+        local
+            .add(&[package_of(&file, &buildinfo)], &[])
+            .expect("added");
     }
     let index = local.index().expect("readable").expect("an index");
     assert_eq!(
@@ -471,10 +473,13 @@ fn a_symlink_at_a_package_path_is_refused() {
     std::os::unix::fs::symlink(&file, &link).expect("the symlink is created");
     let local = Local::of(&dir.path().join("root"));
     let error = local
-        .add(&[PackageFile {
-            path: link.clone(),
-            buildinfo: link,
-        }])
+        .add(
+            &[PackageFile {
+                path: link.clone(),
+                buildinfo: link,
+            }],
+            &[],
+        )
         .expect_err("a symlinked package path is refused");
     assert!(error.message.contains("symlink"), "{}", error.message);
     assert!(local.index().expect("readable").is_none());
@@ -490,7 +495,7 @@ fn a_package_file_with_setuid_mode_lands_as_0644_in_the_pool() {
     fs::set_permissions(&file, fs::Permissions::from_mode(0o4755)).expect("chmod");
     let local = Local::of(&dir.path().join("root"));
     local
-        .add(&[package_of(&file, &buildinfo)])
+        .add(&[package_of(&file, &buildinfo)], &[])
         .expect("the package is added");
     let pool = dir
         .path()
@@ -549,10 +554,13 @@ fn a_fifo_at_a_package_path_is_refused_without_hanging() {
         let local = Local::of(&root);
         done.send(
             local
-                .add(&[PackageFile {
-                    path: path.clone(),
-                    buildinfo: path,
-                }])
+                .add(
+                    &[PackageFile {
+                        path: path.clone(),
+                        buildinfo: path,
+                    }],
+                    &[],
+                )
                 .is_err(),
         )
         .expect("sending");
@@ -577,7 +585,7 @@ fn a_buildinfo_naming_other_outputs_is_refused() {
     fs::write(&buildinfo, info.to_json()).expect("writable");
     let local = Local::of(&dir.path().join("root"));
     let error = local
-        .add(&[package_of(&file, &buildinfo)])
+        .add(&[package_of(&file, &buildinfo)], &[])
         .expect_err("a buildinfo with other outputs is refused");
     assert!(error.message.contains(&id.to_string()), "{}", error.message);
     assert!(local.index().expect("readable").is_none());
@@ -595,10 +603,13 @@ fn a_corrupt_package_is_refused_and_nothing_is_added() {
     fs::write(&file, &bytes).expect("writable");
     let local = Local::of(&dir.path().join("root"));
     let error = local
-        .add(&[PackageFile {
-            path: file.clone(),
-            buildinfo: file,
-        }])
+        .add(
+            &[PackageFile {
+                path: file.clone(),
+                buildinfo: file,
+            }],
+            &[],
+        )
         .expect_err("a corrupt package is refused");
     assert!(error.message.contains("mesa"), "{}", error.message);
     assert!(local.index().expect("readable").is_none());

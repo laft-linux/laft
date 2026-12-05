@@ -64,16 +64,25 @@ pub(crate) struct PackageFile {
     pub(crate) buildinfo: PathBuf,
 }
 
-/// The identity and option values of a package that entered the local
-/// repository.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct AddedPackage {
-    /// The package.
-    pub(crate) name: Name,
-    /// The variant.
+/// A package the current build must have emitted before it can be published.
+pub(crate) struct ExpectedOutput<'a> {
+    /// The output package name, which may be a split package.
+    pub(crate) name: &'a Name,
+    /// The recipe that produces the output.
+    pub(crate) origin: &'a Name,
+    /// The requested build variant.
     pub(crate) variant: Variant,
-    /// The recorded option values.
-    pub(crate) options: BTreeMap<String, laft_core::OptionValue>,
+    /// The exact option values requested for the build.
+    pub(crate) values: &'a BTreeMap<String, laft_core::OptionValue>,
+}
+
+impl ExpectedOutput<'_> {
+    fn matches(&self, meta: &Meta) -> bool {
+        meta.name == *self.name
+            && meta.origin == *self.origin
+            && meta.variant == self.variant
+            && meta.options == *self.values
+    }
 }
 
 /// The local repository of a system root.
@@ -230,16 +239,23 @@ impl Local {
     /// and may use bootstrap tools. Release-repository publication checks
     /// are intentionally not applied to this private repository.
     ///
-    /// Returns what was added.
+    /// Every required output must match a verified file of this batch.
+    /// Older index entries do not count. Returns the number of new entries.
     ///
     /// # Errors
     ///
     /// Fails when a file is not a valid package, when its buildinfo does
     /// not name its outputs, when the same package is listed with another
-    /// store id, or when the index or the key cannot be used.
-    pub(crate) fn add(&self, packages: &[PackageFile]) -> Result<Vec<AddedPackage>, Failure> {
+    /// store id, when a required output is missing, or when the index or
+    /// the key cannot be used.
+    pub(crate) fn add(
+        &self,
+        packages: &[PackageFile],
+        expected: &[ExpectedOutput<'_>],
+    ) -> Result<usize, Failure> {
         let mut index = self.index()?.unwrap_or_else(empty_index);
         let mut staged: Vec<(StoreId, Vec<u8>, Meta, Vec<u8>)> = Vec::new();
+        let mut missing: Vec<_> = expected.iter().collect();
         for package in packages {
             let bytes = read_regular(&package.path, PACKAGE_MAX_BYTES)
                 .map_err(|e| self.failed(format!("{}: {e}", package.path.display())))?;
@@ -247,6 +263,8 @@ impl Local {
                 .map_err(|e| self.failed(format!("{}: {e}", package.path.display())))?;
             let meta = reader.meta().clone();
             let id = reader.manifest().store_id();
+            let info = self.checked_buildinfo(&package.buildinfo, &meta, id)?;
+            missing.retain(|output| !output.matches(&meta));
             let same = |e: &laft_index::IndexEntry| {
                 let m = &e.meta;
                 (&m.name, &m.version, m.rev, m.variant, &m.options)
@@ -269,17 +287,25 @@ impl Local {
                 }
                 None => {}
             }
-            let info = self.checked_buildinfo(&package.buildinfo, &meta, id)?;
             staged.push((id, bytes, meta, info));
         }
-        let added = staged
-            .iter()
-            .map(|(_, _, meta, _)| AddedPackage {
-                name: meta.name.clone(),
-                variant: meta.variant,
-                options: meta.options.clone(),
-            })
-            .collect::<Vec<_>>();
+        if let Some(output) = missing.first() {
+            let values = output
+                .values
+                .iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect::<Vec<_>>();
+            let values = if values.is_empty() {
+                "no options".to_owned()
+            } else {
+                values.join(", ")
+            };
+            return Err(self.failed(format!(
+                "the build of {}:{} did not produce {} with {values}",
+                output.origin, output.variant, output.name
+            )));
+        }
+        let added = staged.len();
         for (id, bytes, meta, info) in &staged {
             let pool = self.pool(*id);
             fs::create_dir_all(pool.parent().expect("the pool has a parent"))
@@ -342,6 +368,20 @@ impl Local {
             .map_err(|e| self.failed(format!("{}: {e}", path.display())))?;
         let info = Buildinfo::from_json(&bytes)
             .map_err(|e| self.failed(format!("{}: {e}", path.display())))?;
+        if info.package.name != meta.origin
+            || info.package.version != meta.version
+            || info.package.rev != meta.rev
+            || info.package.variant != meta.variant
+        {
+            return Err(self.failed(format!(
+                "{} does not describe the build of {} {}-r{}:{}",
+                path.display(),
+                meta.origin,
+                meta.version,
+                meta.rev,
+                meta.variant
+            )));
+        }
         let named = info
             .outputs
             .iter()

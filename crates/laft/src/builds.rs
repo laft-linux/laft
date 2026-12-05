@@ -40,7 +40,7 @@ use serde_json::Value;
 
 use crate::env::{Env, RepoIndex};
 use crate::failure::{Failure, exit};
-use crate::local::{BUILDINFO_MAX_BYTES, Local, PackageFile, write_new};
+use crate::local::{BUILDINFO_MAX_BYTES, ExpectedOutput, Local, PackageFile, write_new};
 use crate::resolve::{SnapshotMap, SnapshotSource};
 
 /// The account local builds run as, `laft-build` of the system accounts.
@@ -716,33 +716,7 @@ impl<'a> Run<'a> {
             }
             pairs.extend(self.reported(root, &report)?);
         }
-        let local = Local::of(self.env.root.path());
-        let added = local.add(&pairs)?;
-        let listed: Vec<laft_index::IndexEntry> = match local.index()? {
-            Some(index) => index.packages,
-            None => Vec::new(),
-        };
-        for request in requests {
-            let found = added.iter().any(|added| {
-                added.name == request.name
-                    && added.variant == request.variant
-                    && added.options == request.values
-            }) || listed.iter().any(|entry| {
-                entry.meta.name == request.name
-                    && entry.meta.variant == request.variant
-                    && entry.meta.options == request.values
-            });
-            if !found {
-                return Err(Failure::new(
-                    exit::FAILURE,
-                    format!(
-                        "the build of {} produced no package with the values {} the configuration asked for",
-                        request.item(),
-                        request.signature()
-                    ),
-                ));
-            }
-        }
+        self.publish_outputs(&pairs, requests)?;
         let mut names: Vec<Name> = Vec::new();
         for request in requests {
             if !names.contains(&request.name) {
@@ -752,6 +726,20 @@ impl<'a> Run<'a> {
         self.built.names.extend(names);
         let refs: Vec<&Path> = pairs.iter().map(|pair| pair.path.as_path()).collect();
         self.exec_seed(root, &refs)
+    }
+
+    fn publish_outputs(&self, pairs: &[PackageFile], requests: &[Request]) -> Result<(), Failure> {
+        let expected: Vec<_> = requests
+            .iter()
+            .map(|request| ExpectedOutput {
+                name: &request.name,
+                origin: &request.name,
+                variant: request.variant,
+                values: &request.values,
+            })
+            .collect();
+        Local::of(self.env.root.path()).add(pairs, &expected)?;
+        Ok(())
     }
 
     /// Runs `laft-build` with `arguments` and parses its JSON report,
@@ -831,17 +819,25 @@ impl<'a> Run<'a> {
         let Some(stored) = stored else {
             return Ok(None);
         };
+        if stored.record.item != item || stored.record.inputs.options != request.values {
+            return Ok(None);
+        }
         let path = self.output_file(root, &stored.buildinfo)?;
         let bytes = read_regular(&path, BUILDINFO_MAX_BYTES)
             .map_err(|e| Failure::new(exit::FAILURE, format!("{}: {e}", path.display())))?;
         let info = Buildinfo::from_json(&bytes)
             .map_err(|e| Failure::new(exit::FAILURE, format!("{}: {e}", path.display())))?;
-        let named = stored.record.outputs.len() == info.outputs.len()
-            && stored
-                .record
-                .outputs
-                .iter()
-                .all(|(name, id)| info.outputs.iter().any(|o| &o.name == name && &o.id == id));
+        let named = info.package.name == item.name
+            && info.package.variant == item.variant
+            && info.build_key == stored.record.key
+            && stored.record.outputs.len() == info.outputs.len()
+            && stored.files.len() == info.outputs.len()
+            && stored.record.outputs.iter().all(|(name, id)| {
+                info.outputs
+                    .iter()
+                    .any(|o| &o.name == name && &o.id == id && o.variant == item.variant)
+            })
+            && info.outputs.iter().all(|o| stored.files.contains(&o.file));
         if !named {
             return Ok(None);
         }
