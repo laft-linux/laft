@@ -105,7 +105,7 @@ use laft_store::{ConfigFile, GcPolicy};
 use laft_svc::ServiceConfig;
 use serde::Deserialize;
 
-pub use discovery::{Discovery, ReplayError, discover};
+pub use discovery::{Discovery, Prepared, ReplayError, discover};
 pub use redact::{SECRET_MARKER, redact_secrets, redact_secrets_checked, secret_paths};
 
 /// Diagnostics about a configuration, with the names and texts of the

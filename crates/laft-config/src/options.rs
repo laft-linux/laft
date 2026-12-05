@@ -246,6 +246,17 @@ fn fresh(base: &str, used: &mut BTreeSet<String>) -> String {
 #[path = "options_tests.rs"]
 mod tests;
 
+const SYSTEM_PACKAGE: [&str; 2] = ["system", "package"];
+
+/// The effective package option values for the system view.
+pub(crate) fn system_values(
+    checked: &stav::Checked,
+    evaluated: &Evaluated,
+    options: &IndexOptions,
+) -> OptionValues {
+    complete(contributions(checked, evaluated, &SYSTEM_PACKAGE), options)
+}
+
 /// The option values each view resolves with, by view name, the system
 /// view included.
 ///
@@ -262,7 +273,7 @@ pub(crate) fn values(
     options: &IndexOptions,
     views: &BTreeMap<Name, View>,
 ) -> BTreeMap<Name, OptionValues> {
-    let system = contributions(checked, evaluated, &["system", "package"]);
+    let system = contributions(checked, evaluated, &SYSTEM_PACKAGE);
     let system_name = "system".parse::<Name>().expect("a valid name");
     let mut out = BTreeMap::new();
     out.insert(system_name, complete(system.clone(), options));

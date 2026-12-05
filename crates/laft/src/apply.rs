@@ -240,8 +240,7 @@ fn plan_selected(
         } else {
             Some(env.lock("plan")?)
         };
-        let (loaded, indexes, overlays) = env.load_with_indexes(mode, lock.as_ref())?;
-        crate::overlays::evaluate(env, &loaded, &indexes, overlays, lock.as_ref())?;
+        let (loaded, indexes, _merged) = env.load_with_indexes(mode, lock.as_ref())?;
         (loaded, indexes)
     };
     if mode == SyncMode::Cached {
@@ -312,8 +311,7 @@ pub(crate) fn apply(env: &Env, request: &Request) -> Result<u8, Failure> {
     } else {
         SyncMode::IfStale
     };
-    let (loaded, mut indexes, overlays) = env.load_with_indexes(mode, Some(&lock))?;
-    crate::overlays::evaluate(env, &loaded, &indexes, overlays, Some(&lock))?;
+    let (loaded, mut indexes, _merged) = env.load_with_indexes(mode, Some(&lock))?;
     let rebuild = request.rebuild.select(&loaded);
     let active = env.active()?.map(|n| env.generation(n)).transpose()?;
     let installed = InstalledMetas::of(&env.root, active.as_ref());

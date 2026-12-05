@@ -461,3 +461,129 @@ fn account_names_are_only_resolved_for_the_host_root() {
         assert_eq!(env.load_options.numeric_ids, numeric, "{root:?}");
     }
 }
+
+fn path_overlay_admission_env(root: &Path, extras: bool) -> Env {
+    let mut env = env_of(root);
+    env.config = env.path("/etc/laft/system.stav");
+    let mut index = index_of("core", BTreeMap::new(), None);
+    index.yanked.push(laft_index::Yank {
+        id: laft_core::StoreId::from_manifest_hash(&Blake3Hash::of(b"linux")),
+        name: "linux".parse().expect("a name"),
+        version: "1".parse().expect("a version"),
+        rev: 1,
+        variant: Default::default(),
+        options: BTreeMap::new(),
+        reason: "fixture".to_owned(),
+        time: index.timestamp,
+    });
+    put_index(&env, "core", &index);
+
+    let overlay = env.config_dir().join("overlays/fixture");
+    let recipe = overlay.join("recipes/admission");
+    fs::create_dir_all(&recipe).expect("writable");
+    fs::write(
+        overlay.join("recipes.stav"),
+        "recipe_repo fixture { extends = [] }\n",
+    )
+    .expect("writable");
+    fs::write(
+        recipe.join("options.stav"),
+        "struct Options {\n  ## Include the extra static output.\n  extras: Bool = false\n}\n",
+    )
+    .expect("writable");
+    fs::write(
+        recipe.join("package.stav"),
+        r#"import "laft/options" as opt
+import "laft/target" as target
+
+package admission {
+  version = "1.0"
+  summary = "Exercise package admission"
+  license = [MIT]
+  variants = [dynamic, static]
+  source main {
+    url = ["https://example.org/admission-1.0.tar.gz"]
+    sha256 = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+  }
+  build custom {}
+  split = [doc]
+  if opt.extras && target.variant == static {
+    subpackage extra { files = ["usr/bin/admission-extra"] }
+  }
+}
+"#,
+    )
+    .expect("writable");
+    fs::write(
+        &env.config,
+        format!(
+            r#"system {{
+  fs "/" {{ device = "UUID=1", fstype = ext4 }}
+  fs "/boot" {{ device = "UUID=2", fstype = vfat }}
+  repo core {{
+    url = "file:///tmp/none"
+    key = "RWSO9Zvh1ju0E6MO5PDnzQFYnptNxsLpLdwYSfm5Cs4Jc+14umRuka1M"
+  }}
+  overlay fixture {{ path = ./overlays/fixture }}
+  package.admission.extras = {extras}
+  packages = [admission, admission-doc, admission-extra:static]
+}}
+"#
+        ),
+    )
+    .expect("writable");
+    env
+}
+
+#[test]
+fn typed_load_path_overlay_accepts_the_origin_and_evaluated_splits() {
+    let dir = laft_test::tempdir();
+    let env = path_overlay_admission_env(dir.path(), true);
+    let (loaded, indexes, _) = env
+        .load_with_indexes(SyncMode::Cached, None)
+        .expect("the overlay origin and both evaluated splits are known");
+    assert_eq!(indexes.len(), 1, "an index must participate in validation");
+    assert_eq!(indexes[0].name.as_str(), "core");
+    let mut requests: Vec<_> = loaded
+        .config
+        .packages
+        .iter()
+        .map(|request| request.pkg.to_string())
+        .collect();
+    requests.sort();
+    assert_eq!(
+        requests,
+        ["admission", "admission-doc", "admission-extra:static"]
+    );
+}
+
+#[test]
+fn typed_load_path_overlay_rejects_only_the_disabled_split_at_its_reference() {
+    let dir = laft_test::tempdir();
+    let env = path_overlay_admission_env(dir.path(), false);
+    let failure = env
+        .load_with_indexes(SyncMode::Cached, None)
+        .expect_err("the disabled split is not known");
+    assert_eq!(failure.exit, exit::CONFIG);
+    let report = failure.report.expect("configuration diagnostics");
+    let mut errors = report
+        .iter()
+        .filter(|item| item.diagnostic.severity == stav::Severity::Error);
+    let item = errors.next().expect("the disabled split is reported");
+    assert_eq!(item.diagnostic.code, "C0901");
+    assert!(errors.next().is_none(), "unexpected diagnostics: {report}");
+    let file = item.file.expect("the diagnostic has a source file");
+    let (_, path) = report
+        .files()
+        .find(|&(id, _)| id == file)
+        .expect("the source file is in the report");
+    assert_eq!(
+        Path::new(path).file_name().and_then(|name| name.to_str()),
+        Some("system.stav")
+    );
+    let source = report.source(file).expect("the source is in the report");
+    assert_eq!(
+        &source[item.diagnostic.span.range()],
+        "admission-extra:static"
+    );
+}

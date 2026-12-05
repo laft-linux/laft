@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use laft_build::{Evaluation, Recipe, Report, Repos};
-use laft_config::{Loaded, OverlaySource};
+use laft_config::{OptionValues, OverlaySource};
 use laft_core::{Name, OptionValue, StoreId, Variant};
 
 use laft_store::Lock;
@@ -41,6 +41,9 @@ pub(crate) struct Overlaid {
     /// The warnings of the language about the merged recipe.
     pub(crate) warnings: Report,
 }
+
+/// Evaluated merged recipes, by their origin package name.
+pub(crate) type Merged = BTreeMap<Name, Overlaid>;
 
 /// The merged recipe and source stack for one output and variant.
 #[derive(Clone, Copy)]
@@ -282,11 +285,11 @@ pub(crate) fn open_enabled(
 /// Without `lock`, only snapshots already in the cache are used.
 pub(crate) fn evaluate(
     env: &Env,
-    loaded: &Loaded,
+    options: &OptionValues,
     indexes: &[RepoIndex],
     overlays: Vec<Overlay>,
     lock: Option<&Lock>,
-) -> Result<BTreeMap<Name, Overlaid>, Failure> {
+) -> Result<Merged, Failure> {
     let fetch = lock.is_some();
     if overlays.is_empty() {
         return Ok(BTreeMap::new());
@@ -316,7 +319,7 @@ pub(crate) fn evaluate(
         check_base(owner, &dir)?;
         bases.insert(owner.clone(), dir);
     }
-    let merged = merge_all(&overlays, names, &bases, &|name| values(loaded, name))?;
+    let merged = merge_all(&overlays, names, &bases, &|name| values(options, name))?;
     for (name, overlaid) in &merged {
         crate::report::emit(&env.ui, &overlaid.warnings);
         let version = overlaid
@@ -352,7 +355,7 @@ pub(crate) fn merge_all(
     names: BTreeMap<Name, Contributors>,
     bases: &BTreeMap<Name, PathBuf>,
     values: &dyn Fn(&Name) -> BTreeMap<String, OptionValue>,
-) -> Result<BTreeMap<Name, Overlaid>, Failure> {
+) -> Result<Merged, Failure> {
     let paths: BTreeMap<&Name, &Path> = overlays
         .iter()
         .map(|o| (&o.name, o.path.as_path()))
@@ -704,11 +707,7 @@ fn snapshot(
 
 /// The option values the configuration sets for `name` in the system
 /// view: the preferred values, with the fixed values over them.
-fn values(loaded: &Loaded, name: &Name) -> BTreeMap<String, OptionValue> {
-    let system = crate::resolve::SYSTEM.parse::<Name>().ok();
-    let Some(view) = system.and_then(|system| loaded.options.get(&system)) else {
-        return BTreeMap::new();
-    };
+fn values(view: &OptionValues, name: &Name) -> BTreeMap<String, OptionValue> {
     let mut out = view.preferred.get(name).cloned().unwrap_or_default();
     if let Some(fixed) = view.fixed.get(name) {
         out.extend(fixed.iter().map(|(k, v)| (k.clone(), v.value.clone())));

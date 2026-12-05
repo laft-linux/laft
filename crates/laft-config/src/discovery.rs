@@ -9,8 +9,8 @@ use stav::{AttrPath, Checked, Evaluated, FieldName, HostValues, Limits, RootSpec
 use crate::convert::{self, Cx};
 use crate::loader::{self, DiskLoader};
 use crate::{
-    Evaluation, IndexOptions, LoadOptions, Loaded, Overlay, PkgError, Repo, Report, Repositories,
-    host, options, trust, validate,
+    Evaluation, IndexOptions, LoadOptions, Loaded, OptionValues, Overlay, PkgError, Repo, Report,
+    Repositories, host, options, trust, validate,
 };
 
 const REPOS: [&str; 2] = ["system", "repos"];
@@ -29,7 +29,52 @@ pub struct Discovery {
     warnings: Report,
 }
 
-/// Why the full evaluation could not be completed after discovery.
+/// A typed evaluation of the discovered sources, ready for validation.
+///
+/// Use [`Self::system_options`] to build the package catalog before passing
+/// its package reference checker to [`Self::finish`].
+#[derive(Debug)]
+pub struct Prepared<'a> {
+    discovery: &'a Discovery,
+    options: &'a IndexOptions,
+    evaluation: Evaluation,
+    package_module: String,
+}
+
+impl Prepared<'_> {
+    /// Returns the effective package options for the system view, including
+    /// profile values and declared defaults. It does not validate the configuration.
+    pub fn system_options(&self) -> OptionValues {
+        options::system_values(
+            &self.evaluation.checked,
+            &self.evaluation.evaluated,
+            self.options,
+        )
+    }
+
+    /// Validates and converts the evaluated configuration, checking package
+    /// references with `packages` without evaluating the sources again.
+    ///
+    /// # Errors
+    ///
+    /// Returns diagnostics for system-value validation or package reference errors.
+    pub fn finish(
+        self,
+        packages: &dyn Fn(&PkgRef) -> Result<(), PkgError>,
+    ) -> Result<Loaded, ReplayError> {
+        Ok(crate::assemble(
+            &self.discovery.root_dir,
+            self.evaluation,
+            packages,
+            self.discovery.overlays.clone(),
+            self.options,
+            self.package_module,
+            Vec::new(),
+        )?)
+    }
+}
+
+/// Why full evaluation or validation could not be completed after discovery.
 #[derive(Debug)]
 pub enum ReplayError {
     /// A syntax, type, evaluation or validation error in the configuration.
@@ -83,6 +128,38 @@ impl Discovery {
         self.replay(&module, &notes)
     }
 
+    /// Evaluates the discovered sources with the now-known package options.
+    /// The result retains the evaluation so callers can read system options
+    /// before validating package references.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Self::evaluate`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use laft_config::{Discovery, IndexOptions, OptionValues, ReplayError};
+    ///
+    /// fn options_for_overlays(
+    ///     discovery: &Discovery,
+    ///     options: &IndexOptions,
+    /// ) -> Result<OptionValues, ReplayError> {
+    ///     let prepared = discovery.prepare(options)?;
+    ///     Ok(prepared.system_options())
+    /// }
+    /// ```
+    pub fn prepare<'a>(&'a self, options: &'a IndexOptions) -> Result<Prepared<'a>, ReplayError> {
+        let (package_module, notes) = options::render(options);
+        let evaluation = self.replay(&package_module, &notes)?;
+        Ok(Prepared {
+            discovery: self,
+            options,
+            evaluation,
+            package_module,
+        })
+    }
+
     /// Evaluates and validates the configuration with the package declarations
     /// and validates its package references with `packages`.
     ///
@@ -95,17 +172,7 @@ impl Discovery {
         packages: &dyn Fn(&PkgRef) -> Result<(), PkgError>,
         options: &IndexOptions,
     ) -> Result<Loaded, ReplayError> {
-        let (module, notes) = options::render(options);
-        let evaluation = self.replay(&module, &notes)?;
-        Ok(crate::assemble(
-            &self.root_dir,
-            evaluation,
-            packages,
-            self.overlays.clone(),
-            options,
-            module,
-            Vec::new(),
-        )?)
+        self.prepare(options)?.finish(packages)
     }
 
     fn replay(&self, module: &str, notes: &[String]) -> Result<Evaluation, ReplayError> {

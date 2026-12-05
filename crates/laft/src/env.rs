@@ -1,7 +1,7 @@
 //! What every command works with: the root, the configuration, the lock,
 //! the repository indexes and the generations.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
@@ -261,8 +261,7 @@ impl Env {
         let discovery = self.discover_at(entry.unwrap_or(&self.config))?;
         let indexes = self.indexes(discovery.repos(), SyncMode::Cached, None)?;
         let opened = overlays::open_enabled(self, &discovery, SyncMode::Cached, None)?;
-        let mut options = options_of(&indexes);
-        overlays::added_options(&discovery, &opened, &indexes, &mut options)?;
+        let options = config_options(&discovery, &indexes, &opened)?;
         Ok(discovery.evaluate(&options)?)
     }
 
@@ -301,27 +300,42 @@ impl Env {
         opened: &[Overlay],
         packages: &dyn Fn(&PkgRef) -> Result<(), PkgError>,
     ) -> Result<Loaded, Failure> {
-        let mut options = options_of(indexes);
-        overlays::added_options(discovery, opened, indexes, &mut options)?;
+        let options = config_options(discovery, indexes, opened)?;
         let mut loaded = discovery.load(packages, &options)?;
-        let root = fs::canonicalize(self.root.path()).unwrap_or_else(|_| self.root.path().into());
-        as_seen_from(&root, &self.lexical_root, &mut loaded);
+        self.rebase_loaded(&mut loaded);
         Ok(loaded)
     }
 
-    /// Discovers repositories, gets their indexes as `mode` says under
-    /// `lock`, and type checks and validates the captured configuration.
+    fn rebase_loaded(&self, loaded: &mut Loaded) {
+        let root = fs::canonicalize(self.root.path()).unwrap_or_else(|_| self.root.path().into());
+        as_seen_from(&root, &self.lexical_root, loaded);
+    }
+
+    /// Discovers repositories and overlays, gets their indexes, and validates
+    /// the captured configuration against indexed and merged recipe outputs.
+    /// Returns that same merge to the caller.
     pub(crate) fn load_with_indexes(
         &self,
         mode: SyncMode,
         lock: Option<&Lock>,
-    ) -> Result<(Loaded, Vec<RepoIndex>, Vec<Overlay>), Failure> {
+    ) -> Result<(Loaded, Vec<RepoIndex>, overlays::Merged), Failure> {
         let started = std::time::Instant::now();
         let discovery = self.discover()?;
         let indexes = self.indexes(discovery.repos(), mode, lock)?;
         let overlays = overlays::open_enabled(self, &discovery, mode, lock)?;
-        let loaded =
-            self.load_discovered(&discovery, &indexes, &overlays, &|pkg| known(&indexes, pkg))?;
+        let options = config_options(&discovery, &indexes, &overlays)?;
+        let prepared = discovery.prepare(&options)?;
+        let merged = if overlays.is_empty() {
+            overlays::Merged::new()
+        } else {
+            overlays::evaluate(self, &prepared.system_options(), &indexes, overlays, lock)?
+        };
+        let mut outputs = BTreeSet::new();
+        for recipe in merged.values().flat_map(|origin| &origin.recipes) {
+            outputs.extend(overlays::output_names(recipe)?);
+        }
+        let mut loaded = prepared.finish(&|pkg| known(&indexes, &outputs, pkg))?;
+        self.rebase_loaded(&mut loaded);
         crate::report::emit(&self.ui, &loaded.warnings);
         let files = loaded.files.len();
         self.ui.phase(
@@ -337,7 +351,7 @@ impl Env {
             json!({"event": "phase", "phase": "evaluate", "status": "done",
             "ms": started.elapsed().as_millis() as u64}),
         );
-        Ok((loaded, indexes, overlays))
+        Ok((loaded, indexes, merged))
     }
 
     /// The index state records.
@@ -623,13 +637,24 @@ fn recorded_esp(root: &Root) -> Option<String> {
     config["boot"]["esp"].as_str().map(str::to_owned)
 }
 
-/// Whether some index lists the package `pkg` names, for the
-/// configuration's reference check.
-fn known(indexes: &[RepoIndex], pkg: &PkgRef) -> Result<(), PkgError> {
-    if indexes.is_empty() {
+/// Collects indexed option declarations and declarations for recipes added by overlays.
+fn config_options(
+    discovery: &Discovery,
+    indexes: &[RepoIndex],
+    overlays: &[Overlay],
+) -> Result<IndexOptions, Failure> {
+    let mut options = options_of(indexes);
+    overlays::added_options(discovery, overlays, indexes, &mut options)?;
+    Ok(options)
+}
+
+/// Checks that the name appears in an index or among the evaluated overlay outputs.
+/// With no indexes, package references are left unchecked.
+fn known(indexes: &[RepoIndex], outputs: &BTreeSet<Name>, pkg: &PkgRef) -> Result<(), PkgError> {
+    let name = pkg.name();
+    if indexes.is_empty() || outputs.contains(name) {
         return Ok(());
     }
-    let name = pkg.name();
     let listed = indexes.iter().any(|r| {
         r.accepted
             .index
@@ -650,6 +675,7 @@ fn known(indexes: &[RepoIndex], pkg: &PkgRef) -> Result<(), PkgError> {
                 .iter()
                 .map(|e| e.meta.name.as_str())
         })
+        .chain(outputs.iter().map(Name::as_str))
         .filter(|candidate| similar(candidate, name.as_str()))
         .min();
     Err(PkgError {
