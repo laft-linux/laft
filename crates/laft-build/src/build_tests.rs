@@ -305,3 +305,101 @@ fn an_edit_between_reevaluation_and_recipe_copy_is_included_but_dirty() {
     assert!(states[0].dirty);
     assert!(states[0].commit.is_some());
 }
+
+#[test]
+fn admission_filters_before_a_built_package_can_hide_an_eligible_seed() {
+    use crate::test_support::{TestPkg, refs};
+    use laft_core::Variant;
+
+    let dir = laft_test::tempdir();
+    let repos = Repos::open(&[] as &[&Path]).unwrap();
+    let root = BuildRoot::new(dir.path().join("root"));
+    let fetch = laft_fetch::Config::new(dir.path().join("cache"));
+    let cache = SourceCache::new(root.sources(), laft_fetch::Fetcher::new(fetch));
+    let mut builder = Builder::new(&repos, &cache, &root, Mode::Store);
+    let store = root.store();
+    for name in view::BUILD_BASE {
+        TestPkg::new(name).add(&store, dir.path());
+    }
+    let seed = TestPkg {
+        variant: Variant::Static,
+        ..TestPkg::new("zlib")
+    };
+    let (file, allowed) = seed.write(dir.path());
+    crate::seed(&root, &file).unwrap();
+    let stale = TestPkg {
+        version: "2.0",
+        ..seed
+    }
+    .add(&store, &dir.path().join("stale"));
+    let mut app = recipe("app:static");
+    app.link_deps = refs(&["zlib:static"]);
+
+    let default = builder.key_inputs(&app).unwrap();
+    assert_eq!(default.statics[0].id, stale);
+    builder.admission.owned.insert("zlib".parse().unwrap());
+    builder.admission.allowed.insert(allowed);
+    let inputs = builder.key_inputs(&app).unwrap();
+    assert_eq!(inputs.statics.len(), 1);
+    assert_eq!(inputs.statics[0].id, allowed);
+    assert_ne!(inputs.build_key(), default.build_key());
+
+    let session = builder.session(&app, &inputs.build_key(), None).unwrap();
+    let view = session.view.unwrap();
+    assert!(view.packages.iter().any(|p| p.id == allowed));
+    assert!(!view.packages.iter().any(|p| p.id == stale));
+
+    let entries = view::store_entries(&store).unwrap();
+    let session = builder
+        .session(&app, &inputs.build_key(), Some(&entries))
+        .unwrap();
+    assert!(
+        session
+            .view
+            .unwrap()
+            .packages
+            .iter()
+            .any(|p| p.id == allowed)
+    );
+    builder.pinned_view = Some(BTreeSet::from([stale]));
+    let Err(error) = builder.session(&app, &inputs.build_key(), Some(&entries)) else {
+        panic!("a pin cannot reopen a rejected package");
+    };
+    assert_eq!(error.code(), Some("B050"));
+    assert!(
+        error.to_string().contains(&format!(
+            "package {stale} of the earlier build view is not available to this build"
+        )),
+        "{error}"
+    );
+}
+
+#[test]
+fn admission_reports_masked_residents_as_missing_during_planning() {
+    use crate::test_support::{TestPkg, refs};
+
+    let dir = laft_test::tempdir();
+    let repos = Repos::open(&[] as &[&Path]).unwrap();
+    let root = BuildRoot::new(dir.path().join("root"));
+    let fetch = laft_fetch::Config::new(dir.path().join("cache"));
+    let cache = SourceCache::new(root.sources(), laft_fetch::Fetcher::new(fetch));
+    let mut builder = Builder::new(&repos, &cache, &root, Mode::Store);
+    let store = root.store();
+    let disabled = TestPkg::new("old-overlay").add(&store, dir.path());
+    TestPkg::new("zlib-dev").add(&store, dir.path());
+    TestPkg::new("ordinary").add(&store, dir.path());
+    builder.admission.owned.insert("zlib-dev".parse().unwrap());
+    builder.admission.hidden.insert(disabled);
+    let mut app = recipe("app");
+    app.build_deps = refs(&["ordinary", "zlib-dev", "old-overlay"]);
+    let (_, _, missing) = builder
+        .plan_open(vec![app], &root.db(), &BTreeSet::new(), &BTreeSet::new())
+        .unwrap();
+    assert_eq!(
+        missing
+            .into_iter()
+            .map(|r| r.to_string())
+            .collect::<BTreeSet<_>>(),
+        BTreeSet::from(["zlib-dev".to_owned(), "old-overlay".to_owned()])
+    );
+}

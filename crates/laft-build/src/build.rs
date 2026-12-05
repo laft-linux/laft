@@ -24,7 +24,7 @@ use crate::jobserver::Jobserver;
 use crate::post::{self, Package};
 use crate::recipe::Runner;
 use crate::scheduler::{DEFAULT_MEMORY, Failed, Memory, Scheduler};
-use crate::view::{self, BuildView, OptionContext, StoreEntry, ViewOptions};
+use crate::view::{self, BuildView, OptionContext, StoreAdmission, StoreEntry, ViewOptions};
 use crate::{
     BuildGraph, BuildRecord, Buildinfo, BuildinfoHost, Built, Cutoff, Fetch, Item, KeyInputs,
     Output, Problem, Recipe, Repos, Schedule, Source, SourceCache, Split, Trigger, env, unpack,
@@ -309,6 +309,8 @@ pub struct Builder<'a> {
     /// as [`view::assemble`] describes. A reproducibility check pins the
     /// view of the build it repeats.
     pub pinned_view: Option<BTreeSet<StoreId>>,
+    /// Which resident packages the build may use. The default admits all.
+    pub admission: StoreAdmission,
     /// The fixed and preferred option values the build views resolve
     /// with, by package name. They come from the option context of the
     /// view the build is for.
@@ -370,6 +372,7 @@ impl<'a> Builder<'a> {
             compression: Compression::DEVELOPMENT,
             add_to_store: true,
             pinned_view: None,
+            admission: StoreAdmission::default(),
             options: ViewOptions::default(),
             dep_options: DepOptions::Context,
             declarations: OnceLock::new(),
@@ -472,11 +475,34 @@ impl<'a> Builder<'a> {
     /// Fails when the store or the seeds cannot be read.
     pub fn key_inputs(&self, recipe: &Recipe) -> Result<KeyInputs, BuildError> {
         match self.mode {
-            Mode::Store => {
-                view::key_inputs(recipe, &self.store, &self.seeds()?, &self.view_options()?)
-            }
+            Mode::Store => Ok(view::key_inputs_from(
+                recipe,
+                &self.usable_entries()?,
+                &self.view_options()?,
+            )),
             _ => Ok(KeyInputs::new(recipe, Vec::new(), Vec::new())),
         }
+    }
+
+    /// The eligible candidates of the resident store after seed replacement.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the store or its seed records cannot be read.
+    pub fn usable_entries(&self) -> Result<Vec<StoreEntry>, BuildError> {
+        Ok(view::usable(self.admitted_entries(None)?, &self.seeds()?))
+    }
+
+    fn admitted_entries(
+        &self,
+        entries: Option<&[StoreEntry]>,
+    ) -> Result<Vec<StoreEntry>, BuildError> {
+        let mut entries = match entries {
+            Some(entries) => entries.to_vec(),
+            None => view::store_entries(&self.store)?,
+        };
+        entries.retain(|e| self.admission.admits(&e.meta.name, e.id));
+        Ok(entries)
     }
 
     /// The store ids of the seeds of the store.
@@ -543,7 +569,7 @@ impl<'a> Builder<'a> {
         open: bool,
     ) -> Result<(BuildGraph, Schedule, Vec<PkgRef>), BuildError> {
         let entries = match self.mode {
-            Mode::Store => view::usable(view::store_entries(&self.store)?, &self.seeds()?),
+            Mode::Store => self.usable_entries()?,
             _ => Vec::new(),
         };
         let unresolved = !matches!(self.mode, Mode::Store);
@@ -724,8 +750,16 @@ impl<'a> Builder<'a> {
                     item,
                     triggers: &triggers,
                 });
-                let inputs = self.key_inputs(recipe)?;
-                self.build(recipe, &inputs, None)
+                if self.mode == Mode::Store && self.pinned_view.is_none() {
+                    let entries = self.usable_entries()?;
+                    let inputs = view::key_inputs_from(recipe, &entries, &self.view_options()?);
+                    self.build_in(recipe, &inputs, || {
+                        self.session_in(recipe, &inputs.build_key(), || Ok(entries))
+                    })
+                } else {
+                    let inputs = self.key_inputs(recipe)?;
+                    self.build(recipe, &inputs, None)
+                }
             },
             &mut |item, outcome| {
                 db.record(&outcome.stored)?;
@@ -859,8 +893,19 @@ impl<'a> Builder<'a> {
         inputs: &KeyInputs,
         entries: Option<&[StoreEntry]>,
     ) -> Result<Outcome, BuildError> {
+        self.build_in(recipe, inputs, || {
+            self.session(recipe, &inputs.build_key(), entries)
+        })
+    }
+
+    fn build_in(
+        &self,
+        recipe: &Recipe,
+        inputs: &KeyInputs,
+        prepare: impl FnOnce() -> Result<Session, BuildError>,
+    ) -> Result<Outcome, BuildError> {
         let started = Timestamp::now();
-        let session = self.session(recipe, &inputs.build_key(), entries)?;
+        let session = prepare()?;
         self.phases(&session, recipe, None)?;
         let outcome = self.finish(&session, recipe, inputs, started)?;
         if !self.keep_work {
@@ -987,6 +1032,21 @@ impl<'a> Builder<'a> {
         key: &Blake3Hash,
         entries: Option<&[StoreEntry]>,
     ) -> Result<Session, BuildError> {
+        self.session_in(recipe, key, || {
+            view::assembly_candidates(
+                self.admitted_entries(entries)?,
+                &self.seeds()?,
+                self.pinned_view.as_ref(),
+            )
+        })
+    }
+
+    fn session_in(
+        &self,
+        recipe: &Recipe,
+        key: &Blake3Hash,
+        candidates: impl FnOnce() -> Result<Vec<StoreEntry>, BuildError>,
+    ) -> Result<Session, BuildError> {
         self.check_user_available(recipe)?;
         let key_hash = *key;
         let key = key.to_string();
@@ -1019,19 +1079,14 @@ impl<'a> Builder<'a> {
         }
 
         let check = self.check && recipe.options.check;
-        let pool = match entries {
-            Some(entries) => entries.to_vec(),
-            None => view::store_entries(&self.store)?,
-        };
         let view = match &self.mode {
-            Mode::Store => Some(view::assemble_from(
-                &pool,
+            Mode::Store => Some(view::assemble_candidates(
+                &candidates()?,
                 &self.store,
-                &self.seeds()?,
                 recipe,
                 check,
                 &dir.join("root"),
-                self.pinned_view.as_ref(),
+                self.pinned_view.is_some(),
                 &self.view_options()?,
             )?),
             _ => None,
@@ -1253,7 +1308,7 @@ impl<'a> Builder<'a> {
                 crate::seed::forget(&self.seed_records, &id)?;
             }
             if let (Some(script), Some(main)) = (&recipe.smoke, output.packages.first()) {
-                self.smoke(session, main, script)?;
+                self.smoke(session, main, &output.packages, script)?;
             }
         }
 
@@ -1324,7 +1379,13 @@ impl<'a> Builder<'a> {
 
     /// Runs the smoke test of the package `main` in a view of it and
     /// its runtime closure.
-    fn smoke(&self, session: &Session, main: &Package, script: &str) -> Result<(), BuildError> {
+    fn smoke(
+        &self,
+        session: &Session,
+        main: &Package,
+        outputs: &[Package],
+        script: &str,
+    ) -> Result<(), BuildError> {
         let identity = main.manifest.package();
         let id = main.manifest.store_id();
         let entry = StoreEntry {
@@ -1333,13 +1394,12 @@ impl<'a> Builder<'a> {
             meta: main.meta.clone(),
         };
         let tree = session.dir.join("smoke-root");
-        let usr = view::assemble_smoke(
-            &self.store,
-            &self.seeds()?,
-            &entry,
-            &tree,
-            &self.view_options()?,
-        )?;
+        let fresh: BTreeSet<_> = outputs.iter().map(|p| p.manifest.store_id()).collect();
+        let mut entries = view::store_entries(&self.store)?;
+        entries.retain(|e| fresh.contains(&e.id) || self.admission.admits(&e.meta.name, e.id));
+        let entries = view::usable(entries, &self.seeds()?);
+        let usr =
+            view::assemble_smoke_from(&entries, &self.store, &entry, &tree, &self.view_options()?)?;
         let result = post::smoke(
             &usr,
             script,

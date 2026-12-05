@@ -38,6 +38,8 @@ These are global options too, so they go before the command. Each value is writt
 
 The build views are those of `plan`, `build` and `shell`, and of the steps of a stage that build into the store. With `--dep-options defaults`, they ignore the values of all three options, while `--set` still evaluates the recipes it names. `stage` evaluates its packages with the fixed values of both `--set` and `--option`, and ignores `--dep-options`. See [Package options and profiles](../guide/options).
 
+A caller using the builder library may restrict which resident packages are eligible. The restriction applies to dependency planning, build keys and build views before built packages take precedence over seeds. Scheduled builds use one candidate snapshot for their key and view. Without a restriction, resident packages remain eligible as usual.
+
 ## Options of builds
 
 `build`, `shell`, `bootstrap` and `stage` share these:

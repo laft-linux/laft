@@ -127,6 +127,28 @@ pub struct ViewOptions {
     pub declarations: BTreeMap<Name, Vec<OptionDecl>>,
 }
 
+/// The caller's eligibility rules for packages in the build-side store.
+#[derive(Debug, Default)]
+pub struct StoreAdmission {
+    /// Owned output names, whose entries must be explicitly allowed.
+    pub owned: BTreeSet<Name>,
+    /// Eligible store ids of owned outputs.
+    pub allowed: BTreeSet<StoreId>,
+    /// Ineligible store ids of unowned outputs.
+    pub hidden: BTreeSet<StoreId>,
+}
+
+impl StoreAdmission {
+    /// Whether this package name and store id may satisfy a dependency.
+    pub fn admits(&self, name: &Name, id: StoreId) -> bool {
+        if self.owned.contains(name) {
+            self.allowed.contains(&id)
+        } else {
+            !self.hidden.contains(&id)
+        }
+    }
+}
+
 /// A package of the build-side store.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoreEntry {
@@ -251,7 +273,24 @@ pub fn assemble_from(
     pinned: Option<&BTreeSet<StoreId>>,
     options: &ViewOptions,
 ) -> Result<BuildView, BuildError> {
-    let mut entries = entries.to_vec();
+    let entries = assembly_candidates(entries.to_vec(), seeds, pinned)?;
+    assemble_candidates(
+        &entries,
+        store,
+        recipe,
+        check,
+        tree,
+        pinned.is_some(),
+        options,
+    )
+}
+
+/// Selects exact replay entries or applies seed replacement to the admitted pool.
+pub(crate) fn assembly_candidates(
+    mut entries: Vec<StoreEntry>,
+    seeds: &BTreeSet<StoreId>,
+    pinned: Option<&BTreeSet<StoreId>>,
+) -> Result<Vec<StoreEntry>, BuildError> {
     if let Some(pinned) = pinned {
         entries.retain(|e| pinned.contains(&e.id));
         if let Some(gone) = pinned
@@ -260,24 +299,36 @@ pub fn assemble_from(
         {
             return Err(BuildError::problem(
                 "B050",
-                format!("package {gone} of the earlier build view is no longer in the store"),
+                format!("package {gone} of the earlier build view is not available to this build"),
             ));
         }
     } else {
         entries = usable(entries, seeds);
     }
-    let refs = match pinned {
-        Some(_) => entries
+    Ok(entries)
+}
+
+/// Assembles from the same selected entries used to compute a build key.
+pub(crate) fn assemble_candidates(
+    entries: &[StoreEntry],
+    store: &Store,
+    recipe: &Recipe,
+    check: bool,
+    tree: &Path,
+    pinned: bool,
+    options: &ViewOptions,
+) -> Result<BuildView, BuildError> {
+    let refs = if pinned {
+        entries
             .iter()
             .map(|e| PkgRef::new(e.meta.name.clone(), None, e.meta.variant))
-            .collect(),
-        None => {
-            let names = entries.iter().map(|e| e.meta.name.clone()).collect();
-            requests(recipe, check, &names)
-        }
+            .collect()
+    } else {
+        let names = entries.iter().map(|e| e.meta.name.clone()).collect();
+        requests(recipe, check, &names)
     };
     let origin = format!("build view of {}", Item::of(recipe));
-    let chosen = resolve(&entries, &refs, &origin, None, store, Some(tree), options)?;
+    let chosen = resolve(entries, &refs, &origin, None, store, Some(tree), options)?;
     let mut statics = Vec::new();
     if recipe.variant == Variant::Static {
         let by_name: BTreeMap<&Name, &StoreEntry> = chosen
@@ -339,6 +390,17 @@ pub fn assemble_smoke(
     options: &ViewOptions,
 ) -> Result<PathBuf, BuildError> {
     let entries = usable(store_entries(store)?, seeds);
+    assemble_smoke_from(&entries, store, main, tree, options)
+}
+
+/// Assembles a smoke view from the admitted pool and the fresh outputs.
+pub(crate) fn assemble_smoke_from(
+    entries: &[StoreEntry],
+    store: &Store,
+    main: &StoreEntry,
+    tree: &Path,
+    options: &ViewOptions,
+) -> Result<PathBuf, BuildError> {
     let mut refs = vec![PkgRef::new(main.meta.name.clone(), None, main.meta.variant)];
     refs.extend(
         SMOKE_BASE
@@ -348,7 +410,7 @@ pub fn assemble_smoke(
     );
     let origin = format!("smoke test of {}", main.meta.name);
     resolve(
-        &entries,
+        entries,
         &refs,
         &origin,
         Some(main),
