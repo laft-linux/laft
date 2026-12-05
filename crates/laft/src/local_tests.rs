@@ -47,6 +47,14 @@ fn meta(name: &str) -> Meta {
 
 /// Writes the package of `meta`, with a buildinfo next to it, into `out`.
 fn write_package_file(meta: &Meta, out: &Path) -> (PathBuf, PathBuf, laft_core::StoreId) {
+    write_package_encoded(meta, out, Compression::DEVELOPMENT)
+}
+
+fn write_package_encoded(
+    meta: &Meta,
+    out: &Path,
+    compression: Compression,
+) -> (PathBuf, PathBuf, StoreId) {
     let payload = laft_test::tempdir();
     let path = "usr/bin/laft";
     let file = payload.path().join(path);
@@ -73,14 +81,8 @@ fn write_package_file(meta: &Meta, out: &Path) -> (PathBuf, PathBuf, laft_core::
     let identity = meta.identity();
     let path = out.join(identity.file_name());
     let mut bytes = Vec::new();
-    write_package(
-        &mut bytes,
-        payload.path(),
-        &meta,
-        &manifest,
-        Compression::DEVELOPMENT,
-    )
-    .expect("the package writes");
+    write_package(&mut bytes, payload.path(), &meta, &manifest, compression)
+        .expect("the package writes");
     fs::write(&path, &bytes).expect("writable");
     let buildinfo = out.join(format!("{}.buildinfo.json", identity.file_name()));
     let id = manifest.store_id();
@@ -191,7 +193,11 @@ fn an_index_near_expiry_is_resigned_before_it_expires() {
     let (file, buildinfo, _) = write_package_file(&meta("mesa"), &out);
     let local = Local::of(&dir.path().join("root"));
     local
-        .add(&[package_of(&file, &buildinfo)], &[])
+        .add(
+            &[package_of(&file, &buildinfo)],
+            &[],
+            &Publication::default(),
+        )
         .expect("the package is added");
 
     // Rewind the expiry to an hour from now, as if nothing had been added
@@ -283,7 +289,11 @@ fn an_added_package_is_listed_by_a_signed_index() {
     let (file, buildinfo, id) = write_package_file(&meta("mesa"), &out);
     let local = Local::of(&dir.path().join("root"));
     local
-        .add(&[package_of(&file, &buildinfo)], &[])
+        .add(
+            &[package_of(&file, &buildinfo)],
+            &[],
+            &Publication::default(),
+        )
         .expect("the package is added");
     let index = local.index().expect("readable").expect("an index");
     assert_eq!(index.packages.len(), 1);
@@ -355,7 +365,11 @@ fn local_publication_preserves_unknown_dirty_and_bootstrap_provenance() {
         fs::write(&buildinfo, &bytes).expect("writable");
         let local = Local::of(&dir.path().join("root"));
         local
-            .add(&[package_of(&file, &buildinfo)], &[])
+            .add(
+                &[package_of(&file, &buildinfo)],
+                &[],
+                &Publication::default(),
+            )
             .expect("private local builds do not require release provenance");
         assert_eq!(
             fs::read(
@@ -378,13 +392,21 @@ fn adding_a_package_again_adds_nothing() {
     let local = Local::of(&dir.path().join("root"));
     assert_eq!(
         local
-            .add(&[package_of(&file, &buildinfo)], &[])
+            .add(
+                &[package_of(&file, &buildinfo)],
+                &[],
+                &Publication::default()
+            )
             .expect("added"),
         1
     );
     assert_eq!(
         local
-            .add(&[package_of(&file, &buildinfo)], &[])
+            .add(
+                &[package_of(&file, &buildinfo)],
+                &[],
+                &Publication::default()
+            )
             .expect("added again"),
         0
     );
@@ -419,7 +441,11 @@ fn a_newer_version_of_a_listed_package_is_added() {
     for m in [&older, &newer] {
         let (file, buildinfo, _) = write_package_file(m, &out);
         local
-            .add(&[package_of(&file, &buildinfo)], &[])
+            .add(
+                &[package_of(&file, &buildinfo)],
+                &[],
+                &Publication::default(),
+            )
             .expect("added");
     }
     let index = local.index().expect("readable").expect("an index");
@@ -448,7 +474,11 @@ fn the_option_sets_of_one_revision_stay_in_the_index_order() {
     for m in [&with_llvm, &default] {
         let (file, buildinfo, _) = write_package_file(m, &out);
         local
-            .add(&[package_of(&file, &buildinfo)], &[])
+            .add(
+                &[package_of(&file, &buildinfo)],
+                &[],
+                &Publication::default(),
+            )
             .expect("added");
     }
     let index = local.index().expect("readable").expect("an index");
@@ -479,6 +509,7 @@ fn a_symlink_at_a_package_path_is_refused() {
                 buildinfo: link,
             }],
             &[],
+            &Publication::default(),
         )
         .expect_err("a symlinked package path is refused");
     assert!(error.message.contains("symlink"), "{}", error.message);
@@ -495,7 +526,11 @@ fn a_package_file_with_setuid_mode_lands_as_0644_in_the_pool() {
     fs::set_permissions(&file, fs::Permissions::from_mode(0o4755)).expect("chmod");
     let local = Local::of(&dir.path().join("root"));
     local
-        .add(&[package_of(&file, &buildinfo)], &[])
+        .add(
+            &[package_of(&file, &buildinfo)],
+            &[],
+            &Publication::default(),
+        )
         .expect("the package is added");
     let pool = dir
         .path()
@@ -560,6 +595,7 @@ fn a_fifo_at_a_package_path_is_refused_without_hanging() {
                         buildinfo: path,
                     }],
                     &[],
+                    &Publication::default(),
                 )
                 .is_err(),
         )
@@ -585,7 +621,11 @@ fn a_buildinfo_naming_other_outputs_is_refused() {
     fs::write(&buildinfo, info.to_json()).expect("writable");
     let local = Local::of(&dir.path().join("root"));
     let error = local
-        .add(&[package_of(&file, &buildinfo)], &[])
+        .add(
+            &[package_of(&file, &buildinfo)],
+            &[],
+            &Publication::default(),
+        )
         .expect_err("a buildinfo with other outputs is refused");
     assert!(error.message.contains(&id.to_string()), "{}", error.message);
     assert!(local.index().expect("readable").is_none());
@@ -609,8 +649,270 @@ fn a_corrupt_package_is_refused_and_nothing_is_added() {
                 buildinfo: file,
             }],
             &[],
+            &Publication::default(),
         )
         .expect_err("a corrupt package is refused");
     assert!(error.message.contains("mesa"), "{}", error.message);
     assert!(local.index().expect("readable").is_none());
+}
+
+fn sourced_package(
+    meta: &Meta,
+    out: &Path,
+    repos: &[&str],
+    recipe: &[u8],
+) -> (PackageFile, StoreId) {
+    fs::create_dir(out).expect("writable");
+    let (file, buildinfo, id) = write_package_file(meta, out);
+    let mut info = Buildinfo::from_json(&fs::read(&buildinfo).unwrap()).unwrap();
+    info.recipe_inputs = Some(Blake3Hash::of(recipe));
+    info.recipe_repos = repos
+        .iter()
+        .map(|name| laft_build::RepoState {
+            name: name.parse().unwrap(),
+            commit: None,
+            dirty: true,
+        })
+        .collect();
+    fs::write(&buildinfo, info.to_json()).unwrap();
+    (package_of(&file, &buildinfo), id)
+}
+
+fn publication() -> Publication {
+    Publication {
+        repo_names: ["core", "disabled"]
+            .into_iter()
+            .map(|name| name.parse().unwrap())
+            .collect(),
+        masked_overlays: BTreeSet::new(),
+    }
+}
+
+fn expected<'a>(meta: &'a Meta, merged: Option<&[u8]>) -> ExpectedOutput<'a> {
+    ExpectedOutput {
+        name: &meta.name,
+        origin: &meta.origin,
+        variant: meta.variant,
+        values: &meta.options,
+        overlay_inputs: merged.map(Blake3Hash::of),
+    }
+}
+
+fn check_replacement(
+    old_repos: &[&str],
+    new_repos: &[&str],
+    merged: bool,
+    exclude_old: bool,
+    replace: bool,
+) {
+    let dir = laft_test::tempdir();
+    let local = Local::of(dir.path());
+    let old_meta = meta("mesa");
+    let mut new_meta = old_meta.clone();
+    new_meta.summary.push_str(" (rebuilt)");
+    let (old, old_id) = sourced_package(&old_meta, &dir.path().join("old"), old_repos, b"old");
+    let (new, new_id) = sourced_package(&new_meta, &dir.path().join("new"), new_repos, b"new");
+    assert_ne!(old_id, new_id);
+    let mut publication = publication();
+    local
+        .add(std::slice::from_ref(&old), &[], &publication)
+        .expect("old build published");
+    if exclude_old {
+        publication.masked_overlays.insert(old_id);
+    }
+    let first = fs::read(local.snapshot(1)).unwrap();
+    let result = local.add(
+        &[new],
+        &[expected(&new_meta, merged.then_some(b"new"))],
+        &publication,
+    );
+    if replace {
+        assert_eq!(result.expect("the build replaces the old entry"), 1);
+        let bytes = fs::read(local.entry()).unwrap();
+        let signature = Signature::decode(&fs::read(signed(&local.entry())).unwrap()).unwrap();
+        assert!(local.public_key().unwrap().verifies(&bytes, &signature));
+        let index = Index::decode(&bytes).unwrap();
+        assert_eq!(index.generation, 2);
+        assert_eq!(index.packages.len(), 1);
+        assert_eq!(index.packages[0].id, new_id);
+    } else {
+        let failure = result.expect_err("the build needs a new revision");
+        assert!(failure.message.contains("publish a new revision instead"));
+        assert_eq!(fs::read(local.entry()).unwrap(), first);
+        assert!(!local.pool(new_id).exists());
+    }
+    assert_eq!(
+        fs::read(local.pool(old_id)).unwrap(),
+        fs::read(old.path).unwrap()
+    );
+    assert_eq!(fs::read(local.snapshot(1)).unwrap(), first);
+}
+
+#[test]
+fn an_overlay_build_replaces_an_earlier_overlay_without_removing_its_pool_file() {
+    check_replacement(&["core", "mine"], &["core", "mine"], true, false, true);
+}
+
+#[test]
+fn an_overlay_build_can_replace_an_ordinary_build() {
+    check_replacement(&["core"], &["core", "mine"], true, false, true);
+}
+
+#[test]
+fn an_ordinary_build_can_replace_an_excluded_overlay_build() {
+    check_replacement(&["core", "mine"], &["core"], false, true, true);
+}
+
+#[test]
+fn a_build_from_a_disabled_repo_still_requires_a_new_revision() {
+    check_replacement(&["disabled"], &["core"], false, true, false);
+}
+
+#[test]
+fn ordinary_builds_cannot_replace_one_another() {
+    check_replacement(&["core"], &["core"], false, false, false);
+}
+
+#[test]
+fn changed_overlay_inputs_refresh_buildinfo_for_the_same_store_id() {
+    let dir = laft_test::tempdir();
+    let local = Local::of(dir.path());
+    let meta = meta("mesa");
+    let (old, id) = sourced_package(&meta, &dir.path().join("old"), &["mine"], b"old");
+    let (new, same_id) = sourced_package(&meta, &dir.path().join("new"), &["mine"], b"new");
+    assert_eq!(id, same_id);
+    local
+        .add(&[old], &[], &Publication::default())
+        .expect("old build published");
+    let before = fs::read(local.entry()).unwrap();
+    let new_info = fs::read(&new.buildinfo).unwrap();
+    assert_eq!(
+        local
+            .add(&[new], &[expected(&meta, Some(b"new"))], &publication())
+            .expect("buildinfo refreshed"),
+        0
+    );
+    assert_eq!(fs::read(local.entry()).unwrap(), before);
+    assert_eq!(
+        fs::read(local.repo.join(format!("buildinfo/{id}.json"))).unwrap(),
+        new_info
+    );
+}
+
+#[test]
+fn conflicting_results_in_one_batch_do_not_write_pool_files() {
+    let dir = laft_test::tempdir();
+    let local = Local::of(dir.path());
+    let mut meta = meta("mesa");
+    let (first, id) = sourced_package(&meta, &dir.path().join("first"), &["mine"], b"first");
+    meta.summary.push_str(" (rebuilt)");
+    let (second, other) = sourced_package(&meta, &dir.path().join("second"), &["mine"], b"second");
+    local
+        .add(&[first, second], &[], &Publication::default())
+        .expect_err("one result per identity");
+    assert!(!local.pool(id).exists());
+    assert!(!local.pool(other).exists());
+    assert!(local.index().unwrap().is_none());
+}
+
+#[test]
+fn overlay_provenance_alone_cannot_replace_an_ordinary_build() {
+    check_replacement(&["core"], &["core", "mine"], false, false, false);
+}
+
+#[test]
+fn an_ordinary_build_cannot_replace_an_overlay_that_was_not_excluded() {
+    check_replacement(&["core", "mine"], &["core"], false, false, false);
+}
+
+#[test]
+fn mismatched_merged_recipe_inputs_cannot_publish() {
+    let dir = laft_test::tempdir();
+    let local = Local::of(dir.path());
+    let meta = meta("mesa");
+    let (new, id) = sourced_package(
+        &meta,
+        &dir.path().join("new"),
+        &["mine"],
+        b"previous inputs",
+    );
+    let error = local
+        .add(
+            &[new],
+            &[expected(&meta, Some(b"new inputs"))],
+            &publication(),
+        )
+        .unwrap_err();
+    assert!(
+        error
+            .message
+            .contains("does not describe the merged recipe")
+    );
+    assert!(!local.pool(id).exists());
+    assert!(local.index().unwrap().is_none());
+}
+
+#[test]
+fn relisting_a_retained_store_id_preserves_its_pool_digest() {
+    let dir = laft_test::tempdir();
+    let local = Local::of(dir.path());
+    let meta = meta("mesa");
+    let mut overlay = meta.clone();
+    overlay.summary.push_str(" (overlay)");
+    let ordinary = dir.path().join("ordinary");
+    let (first, id) = sourced_package(&meta, &ordinary, &["core"], b"ordinary");
+    let (second, overlay_id) =
+        sourced_package(&overlay, &dir.path().join("overlay"), &["mine"], b"overlay");
+    let mut policy = publication();
+    local
+        .add(std::slice::from_ref(&first), &[], &policy)
+        .unwrap();
+    let first_bytes = fs::read(local.pool(id)).unwrap();
+    local
+        .add(&[second], &[expected(&overlay, Some(b"overlay"))], &policy)
+        .unwrap();
+    policy.masked_overlays.insert(overlay_id);
+    let (file, _, same_id) = write_package_encoded(&meta, &ordinary, Compression::PUBLISH);
+    assert_eq!(same_id, id);
+    assert_ne!(fs::read(file).unwrap(), first_bytes);
+    let mut info = Buildinfo::from_json(&fs::read(&first.buildinfo).unwrap()).unwrap();
+    info.recipe_repos.push(laft_build::RepoState {
+        name: "core".parse().unwrap(),
+        commit: None,
+        dirty: true,
+    });
+    fs::write(&first.buildinfo, info.to_json()).unwrap();
+    local
+        .add(&[first], &[expected(&meta, None)], &policy)
+        .unwrap();
+    let latest = local.index().unwrap().unwrap();
+    assert_eq!(latest.generation, 3);
+    let original = Index::decode(&fs::read(local.snapshot(1)).unwrap()).unwrap();
+    assert_eq!(latest.packages, original.packages);
+    assert_eq!(fs::read(local.pool(id)).unwrap(), first_bytes);
+}
+
+#[test]
+fn a_masked_id_without_verified_overlay_buildinfo_is_not_replaceable() {
+    let dir = laft_test::tempdir();
+    let local = Local::of(dir.path());
+    let mut meta = meta("mesa");
+    let (first, first_id) =
+        sourced_package(&meta, &dir.path().join("first"), &["mine"], b"overlay");
+    meta.summary.push_str(" (ordinary)");
+    let (second, second_id) =
+        sourced_package(&meta, &dir.path().join("second"), &["core"], b"ordinary");
+    let mut policy = publication();
+    local.add(&[first], &[], &policy).unwrap();
+    policy.masked_overlays.insert(first_id);
+    let prev = local.buildinfo_path(first_id);
+    let mut info = Buildinfo::from_json(&fs::read(&prev).unwrap()).unwrap();
+    info.outputs[0].id = second_id;
+    fs::write(prev, info.to_json()).unwrap();
+    let error = local
+        .add(&[second], &[expected(&meta, None)], &policy)
+        .unwrap_err();
+    assert!(error.message.contains("publish a new revision instead"));
+    assert_eq!(local.index().unwrap().unwrap().packages[0].id, first_id);
+    assert!(!local.pool(second_id).exists());
 }

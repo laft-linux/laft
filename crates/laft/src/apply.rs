@@ -384,6 +384,10 @@ pub(crate) fn apply(env: &Env, request: &Request) -> Result<u8, Failure> {
             &indexes,
             &config.build,
             &planned.loaded.options,
+            &crate::local::Publication {
+                repo_names: config.repos.keys().cloned().collect(),
+                masked_overlays: BTreeSet::new(),
+            },
         )?;
         env.ui.event(json!({
             "event": "built",

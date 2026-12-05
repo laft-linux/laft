@@ -41,7 +41,9 @@ use serde_json::Value;
 
 use crate::env::{Env, RepoIndex};
 use crate::failure::{Failure, exit};
-use crate::local::{BUILDINFO_MAX_BYTES, ExpectedOutput, Local, PackageFile, write_new};
+use crate::local::{
+    BUILDINFO_MAX_BYTES, ExpectedOutput, Local, PackageFile, Publication, write_new,
+};
 use crate::resolve::{SnapshotMap, SnapshotSource};
 
 /// The account local builds run as, `laft-build` of the system accounts.
@@ -157,6 +159,7 @@ pub(crate) fn requests_of(resolved: &crate::resolve::Resolved<'_>) -> Vec<Reques
 /// `snapshots` says which repository and snapshot build each name,
 /// `options` carries the build settings of the configuration, and
 /// `values` holds the fixed and preferred option values of every view.
+/// `publication` carries repository and ownership evidence for the local index.
 ///
 /// # Errors
 ///
@@ -170,6 +173,7 @@ pub(crate) fn run(
     indexes: &[RepoIndex],
     options: &laft_config::Build,
     values: &BTreeMap<Name, laft_config::OptionValues>,
+    publication: &Publication,
 ) -> Result<Built, Failure> {
     let root = ensure_build_root(env)?;
     let mut run = Run {
@@ -178,6 +182,7 @@ pub(crate) fn run(
         indexes,
         options,
         values,
+        publication,
         built: Built::default(),
         seeded: BTreeSet::new(),
     };
@@ -272,6 +277,7 @@ struct Run<'a> {
     indexes: &'a [RepoIndex],
     options: &'a laft_config::Build,
     values: &'a BTreeMap<Name, laft_config::OptionValues>,
+    publication: &'a Publication,
     built: Built,
     /// The store ids of the packages seeded into the build-side store.
     seeded: BTreeSet<laft_core::StoreId>,
@@ -753,9 +759,10 @@ impl<'a> Run<'a> {
                 origin: &routed.origin,
                 variant: routed.request.variant,
                 values: &routed.request.values,
+                overlay_inputs: None,
             })
             .collect();
-        Local::of(self.env.root.path()).add(pairs, &expected)?;
+        Local::of(self.env.root.path()).add(pairs, &expected, self.publication)?;
         Ok(())
     }
 

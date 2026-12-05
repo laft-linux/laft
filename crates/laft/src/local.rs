@@ -13,7 +13,7 @@
 //! and the store id is recomputed from the manifest. The step that adds
 //! results runs as root; the builds themselves never do.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::BufReader;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -21,8 +21,8 @@ use std::path::{Path, PathBuf};
 use std::process;
 
 use laft_build::Buildinfo;
-use laft_core::{Name, StoreId, Timestamp, Variant};
-use laft_index::{Index, PublicKey, Signature};
+use laft_core::{Blake3Hash, Name, StoreId, Timestamp, Variant};
+use laft_index::{Index, IndexEntry, PublicKey, Signature};
 use laft_pkg::{Meta, Reader};
 use laft_store::read_regular;
 use minisign::{KeyPair, SecretKey, SecretKeyBox};
@@ -74,14 +74,34 @@ pub(crate) struct ExpectedOutput<'a> {
     pub(crate) variant: Variant,
     /// The exact option values requested for the build.
     pub(crate) values: &'a BTreeMap<String, laft_core::OptionValue>,
+    /// The evaluated recipe inputs for a merged route, absent for a snapshot.
+    pub(crate) overlay_inputs: Option<Blake3Hash>,
 }
 
 impl ExpectedOutput<'_> {
+    fn built_by(&self, meta: &Meta) -> bool {
+        meta.origin == *self.origin && meta.variant == self.variant && meta.options == *self.values
+    }
+
     fn matches(&self, meta: &Meta) -> bool {
-        meta.name == *self.name
-            && meta.origin == *self.origin
-            && meta.variant == self.variant
-            && meta.options == *self.values
+        meta.name == *self.name && self.built_by(meta)
+    }
+}
+
+/// Configuration and ownership evidence for publishing local build results.
+#[derive(Default)]
+pub(crate) struct Publication {
+    /// All configured repository names, including disabled repositories.
+    pub(crate) repo_names: BTreeSet<Name>,
+    /// Overlay artifacts excluded by current ownership for ordinary routes.
+    pub(crate) masked_overlays: BTreeSet<StoreId>,
+}
+
+impl Publication {
+    fn is_overlay(&self, info: &Buildinfo) -> bool {
+        info.recipe_repos
+            .iter()
+            .any(|repo| !self.repo_names.contains(&repo.name))
     }
 }
 
@@ -231,7 +251,10 @@ impl Local {
 
     /// Verifies every package of `packages` and adds the new ones to the
     /// pool and to a new signed index generation. A package the index
-    /// already lists is left as it is, and so is its file in the pool.
+    /// already lists with the same id keeps its pool file and index entry.
+    /// A verified merged build can replace an earlier entry of the same
+    /// identity. An ordinary build can only replace an excluded overlay
+    /// artifact. Neither removes the previous pool file.
     /// The package file and its buildinfo are opened without following a
     /// symlink and are size-capped, the buildinfo must name the package's
     /// outputs, and the pool gets the bytes that were checked, with mode
@@ -240,54 +263,128 @@ impl Local {
     /// are intentionally not applied to this private repository.
     ///
     /// Every required output must match a verified file of this batch.
-    /// Older index entries do not count. Returns the number of new entries.
+    /// Older index entries do not count. Returns the number of entries added
+    /// or replaced, not counting buildinfo-only refreshes.
     ///
     /// # Errors
     ///
     /// Fails when a file is not a valid package, when its buildinfo does
-    /// not name its outputs, when the same package is listed with another
-    /// store id, when a required output is missing, or when the index or
-    /// the key cannot be used.
+    /// not name its outputs or match the merged route, when an identity has
+    /// conflicting results or cannot be replaced, when a required output is
+    /// missing, or when the index or the key cannot be used.
     pub(crate) fn add(
         &self,
         packages: &[PackageFile],
         expected: &[ExpectedOutput<'_>],
+        publication: &Publication,
     ) -> Result<usize, Failure> {
         let mut index = self.index()?.unwrap_or_else(empty_index);
-        let mut staged: Vec<(StoreId, Vec<u8>, Meta, Vec<u8>)> = Vec::new();
+        let mut writes = Vec::new();
+        let mut seen = BTreeSet::new();
         let mut missing: Vec<_> = expected.iter().collect();
+        let mut added = 0;
         for package in packages {
             let bytes = read_regular(&package.path, PACKAGE_MAX_BYTES)
                 .map_err(|e| self.failed(format!("{}: {e}", package.path.display())))?;
-            let reader = Reader::new(BufReader::new(bytes.as_slice()))
-                .map_err(|e| self.failed(format!("{}: {e}", package.path.display())))?;
+            let reader = self.package_reader(&package.path, &bytes)?;
             let meta = reader.meta().clone();
             let id = reader.manifest().store_id();
-            let info = self.checked_buildinfo(&package.buildinfo, &meta, id)?;
+            let (info, info_bytes) = self.checked_buildinfo(&package.buildinfo, &meta, id)?;
+            let is_overlay = publication.is_overlay(&info);
+            let routed = expected.iter().find(|output| output.built_by(&meta));
+            let merged = routed.and_then(|output| output.overlay_inputs);
+            if let Some(inputs) = merged
+                && (!is_overlay || info.recipe_inputs != Some(inputs))
+            {
+                return Err(self.failed(format!(
+                    "{} does not describe the merged recipe of {}:{}",
+                    package.buildinfo.display(),
+                    meta.origin,
+                    meta.variant
+                )));
+            }
             missing.retain(|output| !output.matches(&meta));
-            let same = |e: &laft_index::IndexEntry| {
-                let m = &e.meta;
-                (&m.name, &m.version, m.rev, m.variant, &m.options)
-                    == (
-                        &meta.name,
-                        &meta.version,
-                        meta.rev,
-                        meta.variant,
-                        &meta.options,
-                    )
+            let mut entry = IndexEntry {
+                meta,
+                id,
+                file: format!("pool/{id}.lpkg"),
+                size: bytes.len() as u64,
+                blake3: Blake3Hash::of(&bytes),
             };
-            match index.packages.iter().find(|e| same(e)) {
-                Some(e) if e.id == id => continue,
-                Some(e) => {
+            let target = self.buildinfo_path(id);
+            let previous = index
+                .packages
+                .iter()
+                .position(|old| old.cmp_order(&entry).is_eq());
+            let slot = previous.unwrap_or(index.packages.len());
+            if !seen.insert(slot) {
+                let first = index.packages[slot].id;
+                if first != id {
+                    return Err(self.failed(format!(
+                        "the build returned conflicting store ids for {}: {first} and {id}",
+                        entry.meta.identity()
+                    )));
+                }
+                continue;
+            }
+            if let Some(pos) = previous {
+                let old = &index.packages[pos];
+                let ordinary = routed.is_some() && !is_overlay && !info.recipe_repos.is_empty();
+                let excluded = ordinary && publication.masked_overlays.contains(&old.id);
+                let previous_info = if excluded || (merged.is_some() && old.id == id) {
+                    self.checked_buildinfo(&self.buildinfo_path(old.id), &old.meta, old.id)
+                        .ok()
+                        .map(|(info, _)| info)
+                } else {
+                    None
+                };
+                let replace = merged.is_some()
+                    || (excluded
+                        && previous_info
+                            .as_ref()
+                            .is_some_and(|info| publication.is_overlay(info)));
+                if old.id == id {
+                    if replace
+                        && !previous_info
+                            .as_ref()
+                            .is_some_and(|old| same_recipe(old, &info))
+                    {
+                        writes.push((target, info_bytes));
+                    }
+                    continue;
+                }
+                if !replace {
                     return Err(self.failed(format!(
                         "{} {} is already listed as {}, but the new build has the id {id}; \
                          publish a new revision instead",
-                        meta.name, meta.version, e.id
+                        entry.meta.name, entry.meta.version, old.id
                     )));
                 }
-                None => {}
             }
-            staged.push((id, bytes, meta, info));
+
+            let pool = self.pool(id);
+            // A retained generation can still reference the original encoding.
+            match read_regular(&pool, PACKAGE_MAX_BYTES) {
+                Ok(retained) => {
+                    let reader = self.package_reader(&pool, &retained)?;
+                    if reader.manifest().store_id() != id {
+                        return Err(
+                            self.failed(format!("{} does not have store id {id}", pool.display()))
+                        );
+                    }
+                    entry.size = retained.len() as u64;
+                    entry.blake3 = Blake3Hash::of(&retained);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => writes.push((pool, bytes)),
+                Err(e) => return Err(self.failed(format!("{}: {e}", pool.display()))),
+            }
+            writes.push((target, info_bytes));
+            if let Some(pos) = previous {
+                index.packages[pos] = entry;
+            } else {
+                index.packages.push(entry);
+            }
+            added += 1;
         }
         if let Some(output) = missing.first() {
             let values = output
@@ -305,33 +402,20 @@ impl Local {
                 output.origin, output.variant, output.name
             )));
         }
-        let added = staged.len();
-        for (id, bytes, meta, info) in &staged {
-            let pool = self.pool(*id);
-            fs::create_dir_all(pool.parent().expect("the pool has a parent"))
-                .map_err(|e| self.failed(format!("{}: {e}", pool.display())))?;
-            write_file(&pool, bytes, 0o644)?;
-            let target = self.repo.join(format!("buildinfo/{id}.json"));
-            fs::create_dir_all(target.parent().expect("buildinfo has a parent"))
-                .map_err(|e| self.failed(format!("{}: {e}", target.display())))?;
-            write_file(&target, info, 0o644)?;
-            index.packages.push(laft_index::IndexEntry {
-                meta: meta.clone(),
-                id: *id,
-                file: format!("pool/{id}.lpkg"),
-                size: bytes.len() as u64,
-                blake3: laft_core::Blake3Hash::of(bytes),
-            });
+        if added != 0 {
+            index.packages.sort_by(IndexEntry::cmp_order);
+            index.generation += 1;
+            index.timestamp = Timestamp::now();
+            index.expires =
+                Timestamp::from_secs(index.timestamp.as_secs() + laft_index::MAX_VALIDITY_SECS);
+            index.validate().map_err(|e| self.failed(format!("{e}")))?;
         }
-        if staged.is_empty() {
-            return Ok(added);
+        for (path, bytes) in writes {
+            write_file(&path, &bytes, 0o644)?;
         }
-        index.packages.sort_by(laft_index::IndexEntry::cmp_order);
-        index.generation += 1;
-        index.timestamp = Timestamp::now();
-        index.expires =
-            Timestamp::from_secs(index.timestamp.as_secs() + laft_index::MAX_VALIDITY_SECS);
-        self.write(index)?;
+        if added != 0 {
+            self.write(index)?;
+        }
         Ok(added)
     }
 
@@ -362,8 +446,13 @@ impl Local {
 
     /// Reads the buildinfo at `path`, parses it, and checks that it names
     /// the package `meta` with the store id `id` among its outputs.
-    /// Returns its exact bytes, for the published copy.
-    fn checked_buildinfo(&self, path: &Path, meta: &Meta, id: StoreId) -> Result<Vec<u8>, Failure> {
+    /// Returns the verified sidecar and its exact bytes, for the published copy.
+    fn checked_buildinfo(
+        &self,
+        path: &Path,
+        meta: &Meta,
+        id: StoreId,
+    ) -> Result<(Buildinfo, Vec<u8>), Failure> {
         let bytes = read_regular(path, BUILDINFO_MAX_BYTES)
             .map_err(|e| self.failed(format!("{}: {e}", path.display())))?;
         let info = Buildinfo::from_json(&bytes)
@@ -394,7 +483,20 @@ impl Local {
                 meta.version
             )));
         }
-        Ok(bytes)
+        Ok((info, bytes))
+    }
+
+    fn package_reader<'a>(
+        &self,
+        path: &Path,
+        bytes: &'a [u8],
+    ) -> Result<Reader<BufReader<&'a [u8]>>, Failure> {
+        Reader::new(BufReader::new(bytes))
+            .map_err(|e| self.failed(format!("{}: {e}", path.display())))
+    }
+
+    fn buildinfo_path(&self, id: StoreId) -> PathBuf {
+        self.repo.join(format!("buildinfo/{id}.json"))
     }
 
     /// The path of the entry point of the local index.
@@ -586,6 +688,14 @@ fn public_of(secret: &SecretKey) -> Result<minisign::PublicKey, Failure> {
 /// The path of the signature file of `path`.
 fn signed(path: &Path) -> PathBuf {
     PathBuf::from(format!("{}{SIG}", path.display()))
+}
+
+fn same_recipe(a: &Buildinfo, b: &Buildinfo) -> bool {
+    a.recipe_inputs == b.recipe_inputs
+        && a.recipe_repos
+            .iter()
+            .map(|repo| &repo.name)
+            .eq(b.recipe_repos.iter().map(|repo| &repo.name))
 }
 
 /// The index of a repository that has nothing in it yet.

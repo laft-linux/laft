@@ -325,6 +325,7 @@ fn a_snapshot_that_cannot_be_unpacked_leaves_no_tree_behind() {
         )],
         options: &build_options(),
         values: &BTreeMap::new(),
+        publication: &Publication::default(),
         built: Built::default(),
         seeded: BTreeSet::new(),
     };
@@ -364,6 +365,7 @@ fn a_snapshot_unpacks_into_the_cache_of_its_hash() {
         )],
         options: &build_options(),
         values: &BTreeMap::new(),
+        publication: &Publication::default(),
         built: Built::default(),
         seeded: BTreeSet::new(),
     };
@@ -395,6 +397,7 @@ fn a_published_dependency_is_not_marked_before_it_is_seeded() {
         indexes: &indexes,
         options: &build_options(),
         values: &BTreeMap::new(),
+        publication: &Publication::default(),
         built: Built::default(),
         seeded: BTreeSet::new(),
     };
@@ -427,6 +430,7 @@ fn the_seed_of_an_equal_offer_follows_the_repository_priority() {
         indexes: &indexes,
         options: &build_options(),
         values: &BTreeMap::new(),
+        publication: &Publication::default(),
         built: Built::default(),
         seeded: BTreeSet::new(),
     };
@@ -478,6 +482,7 @@ fn a_view_that_refuses_a_candidate_does_not_shadow_another_view() {
         indexes: &indexes,
         options: &build_options(),
         values: &values,
+        publication: &Publication::default(),
         built: Built::default(),
         seeded: BTreeSet::new(),
     };
@@ -1052,6 +1057,7 @@ fn a_failed_build_reports_the_stderr_of_its_phase() {
         &round.indexes,
         &build_options(),
         &BTreeMap::new(),
+        &Publication::default(),
     )
     .expect_err("the build fails");
     let mut text = error.message.clone();
@@ -1119,6 +1125,7 @@ fn a_round_seeds_builds_publishes_and_a_second_round_rests() {
         &indexes,
         &build_options(),
         &BTreeMap::new(),
+        &Publication::default(),
     ) {
         Ok(built) => built,
         Err(failure) => {
@@ -1178,6 +1185,7 @@ fn a_round_seeds_builds_publishes_and_a_second_round_rests() {
         &indexes,
         &build_options(),
         &BTreeMap::new(),
+        &Publication::default(),
     )
     .expect("the second round succeeds");
     assert_eq!(again.bytes, 0, "nothing downloads twice");
@@ -1225,6 +1233,7 @@ fn a_run_seeds_the_build_view_of_its_build_from_the_repositories() {
         &indexes,
         &build_options(),
         &BTreeMap::new(),
+        &Publication::default(),
     )
     .expect("the run seeds the build view and builds");
     assert_eq!(built.names, vec![hello.clone()], "the build is reported");
@@ -1253,6 +1262,7 @@ fn a_run_seeds_the_build_view_of_its_build_from_the_repositories() {
         &indexes,
         &build_options(),
         &BTreeMap::new(),
+        &Publication::default(),
     )
     .expect("the second round succeeds");
     assert_eq!(again.bytes, 0, "nothing downloads twice");
@@ -1296,6 +1306,7 @@ fn a_second_variant_of_a_package_builds_with_the_first() {
         &indexes,
         &build_options(),
         &BTreeMap::new(),
+        &Publication::default(),
     ) {
         Ok(built) => built,
         Err(failure) => {
@@ -1418,6 +1429,7 @@ package hello {
             &indexes,
             &build_options(),
             &BTreeMap::new(),
+            &Publication::default(),
         )
         .expect("the split is built and published");
         assert_eq!(result.names, std::slice::from_ref(&name));
@@ -1650,6 +1662,7 @@ fn a_second_option_set_of_a_published_dependency_is_seeded() {
         &indexes,
         &build_options(),
         &BTreeMap::new(),
+        &Publication::default(),
     )
     .expect("both builds succeed");
     let mut names = built.names;
@@ -1736,7 +1749,7 @@ fn a_missing_requested_output_is_not_recovered_from_the_local_index() {
     );
     let older = output_pair(&out, &older, &www);
     local
-        .add(&[older], &[])
+        .add(&[older], &[], &Publication::default())
         .expect("the old output was published");
     let current = publish_empty(&www, "hello", "The only output of the current build");
     let current = output_pair(&out, &current, &www);
@@ -1746,6 +1759,7 @@ fn a_missing_requested_output_is_not_recovered_from_the_local_index() {
         indexes: &[],
         options: &build_options(),
         values: &BTreeMap::new(),
+        publication: &Publication::default(),
         built: Built::default(),
         seeded: BTreeSet::new(),
     };
@@ -1822,6 +1836,7 @@ fn a_record_with_another_option_set_is_not_reused() {
         indexes: &[],
         options: &build_options(),
         values: &BTreeMap::new(),
+        publication: &Publication::default(),
         built: Built::default(),
         seeded: BTreeSet::new(),
     };
@@ -1870,6 +1885,7 @@ fn an_up_to_date_round_publishes_only_the_recorded_outputs() {
         &indexes,
         &options,
         &BTreeMap::new(),
+        &Publication::default(),
     )
     .unwrap_or_else(|failure| panic!("the first round failed to build: {failure:?}"));
     assert_eq!(built.names, vec![hello.clone()]);
@@ -1900,6 +1916,7 @@ fn an_up_to_date_round_publishes_only_the_recorded_outputs() {
         &indexes,
         &options,
         &BTreeMap::new(),
+        &Publication::default(),
     )
     .expect("the second round succeeds");
     let second = local
@@ -1997,6 +2014,7 @@ fn the_build_view_options_follow_the_dep_options_setting() {
         indexes: &indexes,
         options: &context,
         values: &values,
+        publication: &Publication::default(),
         built: Built::default(),
         seeded: BTreeSet::new(),
     };
@@ -2026,6 +2044,7 @@ fn the_build_view_options_follow_the_dep_options_setting() {
         indexes: &indexes,
         options: &defaults,
         values: &values,
+        publication: &Publication::default(),
         built: Built::default(),
         seeded: BTreeSet::new(),
     };
@@ -2090,6 +2109,7 @@ fn the_origins_fixed_options_reject_a_published_split_with_other_values() {
         indexes: &indexes,
         options: &build_options(),
         values: &values,
+        publication: &Publication::default(),
         built: Built::default(),
         seeded: BTreeSet::new(),
     };
