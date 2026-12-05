@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 
 use laft_build::{Evaluation, Recipe, Report, Repos};
 use laft_config::{Loaded, OverlaySource};
-use laft_core::{Name, OptionValue};
+use laft_core::{Name, OptionValue, Variant};
 
 use laft_store::Lock;
 
@@ -31,10 +31,112 @@ use crate::failure::{Failure, exit};
 pub(crate) struct Overlaid {
     /// Who contributes to the recipe.
     pub(crate) contributors: Contributors,
+    /// The exact named roots used to evaluate this origin, lowest priority first.
+    pub(crate) roots: Vec<(Name, PathBuf)>,
+    /// The declared option defaults, independent of the values used to evaluate it.
+    pub(crate) defaults: BTreeMap<String, OptionValue>,
     /// The merged recipe of every variant the name builds.
     pub(crate) recipes: Vec<Recipe>,
     /// The warnings of the language about the merged recipe.
     pub(crate) warnings: Report,
+}
+
+/// The merged recipe and source stack for one output and variant.
+#[derive(Clone, Copy)]
+pub(crate) struct Route<'a> {
+    /// The merged origin and its named roots.
+    pub(crate) source: &'a Overlaid,
+    /// The recipe of the output's variant.
+    pub(crate) recipe: &'a Recipe,
+}
+
+/// Ownership by output name and executable routes by output and variant.
+#[derive(Default)]
+pub(crate) struct Routes<'a> {
+    names: BTreeSet<Name>,
+    outputs: BTreeMap<(Name, Variant), Route<'a>>,
+}
+
+impl<'a> Routes<'a> {
+    /// Indexes merged origins and their explicit and automatic split outputs.
+    /// An indexed base split remains owned when no merged variant emits it.
+    ///
+    /// # Errors
+    ///
+    /// Fails when a split has an invalid name or two merged origins own a name.
+    pub(crate) fn of(
+        merged: &'a BTreeMap<Name, Overlaid>,
+        indexes: &[RepoIndex],
+    ) -> Result<Self, Failure> {
+        if merged.is_empty() {
+            return Ok(Self::default());
+        }
+        let mut origins = BTreeMap::new();
+        let mut outputs = BTreeMap::new();
+        let mut own = |name: Name, origin: &'a Name| {
+            if let Some(previous) = origins.insert(name.clone(), origin)
+                && previous != origin
+            {
+                return Err(Failure::general(format!(
+                    "the overlaid recipes {previous} and {origin} both own {name}"
+                )));
+            }
+            Ok(())
+        };
+        for (origin, source) in merged {
+            own(origin.clone(), origin)?;
+            for recipe in &source.recipes {
+                for name in output_names(recipe)? {
+                    own(name.clone(), origin)?;
+                    outputs.insert((name, recipe.variant), Route { source, recipe });
+                }
+            }
+        }
+        for index in indexes {
+            for package in &index.accepted.index.packages {
+                let meta = &package.meta;
+                if let Some((origin, source)) = merged.get_key_value(&meta.origin)
+                    && source.contributors.owner.as_ref() == Some(&index.name)
+                {
+                    own(meta.name.clone(), origin)?;
+                }
+            }
+        }
+        Ok(Self {
+            names: origins.into_keys().collect(),
+            outputs,
+        })
+    }
+
+    /// Whether a name is owned even if no route builds the requested variant.
+    pub(crate) fn owns(&self, name: &Name) -> bool {
+        self.names.contains(name)
+    }
+
+    /// The merged origin route for the requested output and variant.
+    pub(crate) fn get(&self, name: &Name, variant: Variant) -> Option<Route<'a>> {
+        self.outputs.get(&(name.clone(), variant)).copied()
+    }
+}
+
+/// The package names a recipe can emit. Empty splits may not be emitted.
+pub(crate) fn output_names(recipe: &Recipe) -> Result<BTreeSet<Name>, Failure> {
+    let origin = &recipe.name;
+    let mut names = BTreeSet::from([origin.clone()]);
+    for suffix in recipe
+        .outputs
+        .subpackages
+        .keys()
+        .map(String::as_str)
+        .chain(recipe.outputs.split.iter().map(|split| split.as_str()))
+    {
+        let name = format!("{origin}-{suffix}");
+        names.insert(
+            name.parse()
+                .map_err(|error| Failure::general(format!("{error}")))?,
+        );
+    }
+    Ok(names)
 }
 
 /// One enabled overlay, as its descriptor and its recipes describe it.
@@ -195,11 +297,27 @@ pub(crate) fn merge_all(
                 .iter()
                 .map(|o| (o.clone(), paths[o].to_path_buf())),
         );
-        let evaluation = merged(&repos, &name, &values(&name))?;
+        let loaded = Repos::open_as(&repos).map_err(recipe_failure)?;
+        let evaluation = loaded
+            .evaluate_with(&name, &values(&name))
+            .map_err(recipe_failure)?;
+        let defaults = loaded
+            .options(&name)
+            .map_err(recipe_failure)?
+            .map(|options| {
+                options
+                    .declarations
+                    .into_iter()
+                    .map(|decl| (decl.name, decl.default))
+                    .collect()
+            })
+            .unwrap_or_default();
         out.insert(
             name,
             Overlaid {
                 contributors: who,
+                roots: repos,
+                defaults,
                 recipes: evaluation.recipes,
                 warnings: evaluation.warnings,
             },
@@ -535,14 +653,18 @@ pub(crate) fn merged(
 ) -> Result<Evaluation, Failure> {
     Repos::open_as(repos)
         .and_then(|repos| repos.evaluate_with(name, set))
-        .map_err(|e| match e {
-            laft_build::Error::Report(report) => Failure::config(report),
-            laft_build::Error::Problems(problems) => {
-                let code = problems.first().map(|p| p.code).unwrap_or_default();
-                let text: Vec<String> = problems.iter().map(ToString::to_string).collect();
-                Failure::new(exit::CONFIG, text.join("\n")).code(code)
-            }
-        })
+        .map_err(recipe_failure)
+}
+
+fn recipe_failure(e: laft_build::Error) -> Failure {
+    match e {
+        laft_build::Error::Report(report) => Failure::config(report),
+        laft_build::Error::Problems(problems) => {
+            let code = problems.first().map(|p| p.code).unwrap_or_default();
+            let text: Vec<String> = problems.iter().map(ToString::to_string).collect();
+            Failure::new(exit::CONFIG, text.join("\n")).code(code)
+        }
+    }
 }
 
 #[cfg(test)]

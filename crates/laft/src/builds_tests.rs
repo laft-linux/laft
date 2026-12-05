@@ -313,9 +313,10 @@ fn a_snapshot_that_cannot_be_unpacked_leaves_no_tree_behind() {
     let bytes = b"this is not an archive".as_slice();
     let url = publish_snapshot(dir.path(), bytes);
     let source = source_of(bytes);
+    let snapshots = SnapshotMap::new();
     let mut run = Run {
         env: &env,
-        snapshots: &BTreeMap::new(),
+        sources: Sources::snapshots(&snapshots),
         indexes: &[index_of(
             &url,
             entry_of(
@@ -353,9 +354,10 @@ fn a_snapshot_unpacks_into_the_cache_of_its_hash() {
     );
     let url = publish_snapshot(dir.path(), &bytes);
     let source = source_of(&bytes);
+    let snapshots = SnapshotMap::new();
     let mut run = Run {
         env: &env,
-        snapshots: &BTreeMap::new(),
+        sources: Sources::snapshots(&snapshots),
         indexes: &[index_of(
             &url,
             entry_of(
@@ -391,9 +393,10 @@ fn a_published_dependency_is_not_marked_before_it_is_seeded() {
             laft_core::StoreId::from_manifest_hash(&laft_core::Blake3Hash::of(b"m")),
         ),
     )];
+    let snapshots = SnapshotMap::new();
     let mut run = Run {
         env: &env,
-        snapshots: &BTreeMap::new(),
+        sources: Sources::snapshots(&snapshots),
         indexes: &indexes,
         options: &build_options(),
         values: &BTreeMap::new(),
@@ -424,9 +427,10 @@ fn the_seed_of_an_equal_offer_follows_the_repository_priority() {
     let mut high = index_of("file:///tmp/high", entry);
     high.repo.priority = 9;
     let indexes = vec![low, high];
+    let snapshots = SnapshotMap::new();
     let run = Run {
         env: &env,
-        snapshots: &BTreeMap::new(),
+        sources: Sources::snapshots(&snapshots),
         indexes: &indexes,
         options: &build_options(),
         values: &BTreeMap::new(),
@@ -476,9 +480,10 @@ fn a_view_that_refuses_a_candidate_does_not_shadow_another_view() {
         ("cli".parse().expect("a name"), fixed(false)),
         ("desk".parse().expect("a name"), fixed(true)),
     ]);
+    let snapshots = SnapshotMap::new();
     let run = Run {
         env: &env,
-        snapshots: &BTreeMap::new(),
+        sources: Sources::snapshots(&snapshots),
         indexes: &indexes,
         options: &build_options(),
         values: &values,
@@ -1053,7 +1058,7 @@ fn a_failed_build_reports_the_stderr_of_its_phase() {
     let error = crate::builds::run(
         &round.env,
         std::slice::from_ref(&round.request),
-        &round.snapshots,
+        Sources::snapshots(&round.snapshots),
         &round.indexes,
         &build_options(),
         &BTreeMap::new(),
@@ -1121,7 +1126,7 @@ fn a_round_seeds_builds_publishes_and_a_second_round_rests() {
     let built = match run(
         &env,
         std::slice::from_ref(&request),
-        &snapshots,
+        Sources::snapshots(&snapshots),
         &indexes,
         &build_options(),
         &BTreeMap::new(),
@@ -1181,7 +1186,7 @@ fn a_round_seeds_builds_publishes_and_a_second_round_rests() {
     let again = run(
         &env,
         &[request],
-        &snapshots,
+        Sources::snapshots(&snapshots),
         &indexes,
         &build_options(),
         &BTreeMap::new(),
@@ -1229,7 +1234,7 @@ fn a_run_seeds_the_build_view_of_its_build_from_the_repositories() {
     let built = run(
         &env,
         std::slice::from_ref(&request),
-        &snapshots,
+        Sources::snapshots(&snapshots),
         &indexes,
         &build_options(),
         &BTreeMap::new(),
@@ -1258,7 +1263,7 @@ fn a_run_seeds_the_build_view_of_its_build_from_the_repositories() {
     let again = run(
         &env,
         &[request],
-        &snapshots,
+        Sources::snapshots(&snapshots),
         &indexes,
         &build_options(),
         &BTreeMap::new(),
@@ -1302,7 +1307,7 @@ fn a_second_variant_of_a_package_builds_with_the_first() {
     let built = match run(
         &env,
         &[request, static_request],
-        &snapshots,
+        Sources::snapshots(&snapshots),
         &indexes,
         &build_options(),
         &BTreeMap::new(),
@@ -1356,6 +1361,15 @@ fn a_second_variant_of_a_package_builds_with_the_first() {
 
 #[test]
 fn a_split_only_request_builds_its_origin_with_the_requested_values() {
+    split_build(false);
+}
+
+#[test]
+fn a_merged_split_build_uses_the_routes_roots_and_hash_of_the_requested_values() {
+    split_build(true);
+}
+
+fn split_build(overlaid: bool) {
     let dir = laft_test::tempdir();
     let Some(Round {
         env,
@@ -1405,9 +1419,11 @@ package hello {
     fs::write(www.join(&snapshot.file), bytes).expect("the snapshot is published");
     let mut record = publish_empty(&www, "hello-extra", "The base repository's split");
     record.meta.origin = "hello".parse().expect("a name");
+    let mut removed = publish_empty(&www, "hello-removed", "A former split of the base recipe");
+    removed.meta.origin = "hello".parse().unwrap();
     let accepted = &mut indexes[0].accepted.index;
     accepted.recipes = Some(snapshot);
-    accepted.packages.push(record);
+    accepted.packages.extend([record, removed]);
     accepted.options.insert(
         "hello".parse().expect("a name"),
         vec![laft_index::OptionDecl {
@@ -1417,19 +1433,100 @@ package hello {
             doc: String::new(),
         }],
     );
-    let (buildables, routes) = crate::resolve::buildables(&indexes);
+    let (buildables, mut routes) = crate::resolve::buildables(&indexes);
     let name: Name = "hello-extra".parse().expect("a name");
     let request = Request::of(&request_of(name.as_str(), true), "system");
     let local = Local::of(env.root.path());
-    for _ in 0..2 {
-        let result = run(
+    let core = &indexes[0].name;
+    let owner = core.clone();
+    let origin: Name = "hello".parse().unwrap();
+    let overlay_name: Name = "custom".parse().unwrap();
+    let stack = if overlaid {
+        let source = &routes[&(name.clone(), Variant::Dynamic)];
+        let base = snapshot_dir(&env, &source.snapshot.blake3);
+        unpack_snapshot(&env, &indexes, core, &source.snapshot, "test snapshot").unwrap();
+        let overlay = dir.path().join("overlay");
+        let recipes = overlay.join("recipes/hello");
+        fs::create_dir_all(&recipes).unwrap();
+        fs::write(overlay.join("recipes.stav"), "recipe_repo other-label {}\n").unwrap();
+        fs::write(
+            recipes.join("package.stav"),
+            br#"import "laft/options" as opt
+package hello {
+  summary = force(if opt.llvm { "Overlay selected" } else { "Overlay default" })
+}
+"#,
+        )
+        .unwrap();
+        let opened = overlays::Overlay {
+            name: overlay_name.clone(),
+            path: overlay,
+            extends: vec![owner.clone()],
+            names: BTreeSet::from([origin.clone()]),
+        };
+        let who = overlays::Contributors {
+            owner: Some(owner.clone()),
+            overlays: vec![overlay_name.clone()],
+        };
+        overlays::merge_all(
+            &[opened],
+            BTreeMap::from([(origin.clone(), who)]),
+            &BTreeMap::from([(owner.clone(), base)]),
+            &|_| BTreeMap::new(),
+        )
+        .unwrap()
+    } else {
+        BTreeMap::new()
+    };
+    if overlaid {
+        let mut static_base = routes[&(name.clone(), Variant::Dynamic)].clone();
+        static_base.variant = Variant::Static;
+        routes.insert((name.clone(), Variant::Static), static_base);
+        let sources = Sources::new(&routes, &stack, &indexes).unwrap();
+        assert!(sources.get(&name, Variant::Static).is_none());
+        let removed: Name = "hello-removed".parse().unwrap();
+        assert!(routes.contains_key(&(removed.clone(), Variant::Dynamic)));
+        assert!(sources.get(&removed, Variant::Dynamic).is_none());
+        let unavailable = Request {
+            variant: Variant::Static,
+            ..request.clone()
+        };
+        let failure = run(
             &env,
-            std::slice::from_ref(&request),
-            &routes,
+            &[unavailable],
+            sources,
             &indexes,
             &build_options(),
             &BTreeMap::new(),
             &Publication::default(),
+        )
+        .expect_err("the base route stays masked");
+        assert!(
+            failure
+                .message
+                .contains("the merged recipes do not build hello-extra:static"),
+            "{failure:?}"
+        );
+        assert!(
+            !failure
+                .hints
+                .iter()
+                .any(|hint| hint.contains("add a repository"))
+        );
+    }
+    let publication = Publication {
+        repo_names: BTreeSet::from([owner.clone()]),
+        masked_overlays: BTreeSet::new(),
+    };
+    for _ in 0..2 {
+        let result = run(
+            &env,
+            std::slice::from_ref(&request),
+            Sources::new(&routes, &stack, &indexes).unwrap(),
+            &indexes,
+            &build_options(),
+            &BTreeMap::new(),
+            &publication,
         )
         .expect("the split is built and published");
         assert_eq!(result.names, std::slice::from_ref(&name));
@@ -1447,7 +1544,28 @@ package hello {
                 .expect("readable"),
         )
         .expect("buildinfo");
-        assert_eq!(info.recipe_repos[0].name, indexes[0].name);
+        let mut repos = vec![owner.clone()];
+        if overlaid {
+            repos.push(overlay_name.clone());
+            let main = index
+                .packages
+                .iter()
+                .find(|e| e.meta.name == origin)
+                .unwrap();
+            assert_eq!(main.meta.summary, "Overlay selected");
+            let initial = stack[&origin].recipes[0].recipe_inputs;
+            assert_ne!(
+                info.recipe_inputs, initial,
+                "provenance must record the requested values, not the system evaluation"
+            );
+        }
+        assert_eq!(
+            info.recipe_repos
+                .iter()
+                .map(|r| r.name.clone())
+                .collect::<Vec<_>>(),
+            repos
+        );
     }
     let buildable = buildables
         .iter()
@@ -1658,7 +1776,7 @@ fn a_second_option_set_of_a_published_dependency_is_seeded() {
     let built = run(
         &env,
         &requests,
-        &snapshots,
+        Sources::snapshots(&snapshots),
         &indexes,
         &build_options(),
         &BTreeMap::new(),
@@ -1753,9 +1871,10 @@ fn a_missing_requested_output_is_not_recovered_from_the_local_index() {
         .expect("the old output was published");
     let current = publish_empty(&www, "hello", "The only output of the current build");
     let current = output_pair(&out, &current, &www);
+    let snapshots = SnapshotMap::new();
     let run = Run {
         env: &env,
-        snapshots: &BTreeMap::new(),
+        sources: Sources::snapshots(&snapshots),
         indexes: &[],
         options: &build_options(),
         values: &BTreeMap::new(),
@@ -1772,6 +1891,7 @@ fn a_missing_requested_output_is_not_recovered_from_the_local_index() {
             view: "system".to_owned(),
             reasons: Vec::new(),
         },
+        overlay_inputs: None,
     };
     let error = run
         .publish_outputs(&[current], &[request("hello"), request("hello-extra")])
@@ -1829,10 +1949,12 @@ fn a_record_with_another_option_set_is_not_reused() {
     let mut request = Routed {
         origin: item.name.clone(),
         request: Request::of(&request_of("hello", true), "system"),
+        overlay_inputs: None,
     };
+    let snapshots = SnapshotMap::new();
     let run = Run {
         env: &env,
-        snapshots: &BTreeMap::new(),
+        sources: Sources::snapshots(&snapshots),
         indexes: &[],
         options: &build_options(),
         values: &BTreeMap::new(),
@@ -1881,7 +2003,7 @@ fn an_up_to_date_round_publishes_only_the_recorded_outputs() {
     let built = run(
         &env,
         std::slice::from_ref(&request),
-        &snapshots,
+        Sources::snapshots(&snapshots),
         &indexes,
         &options,
         &BTreeMap::new(),
@@ -1912,7 +2034,7 @@ fn an_up_to_date_round_publishes_only_the_recorded_outputs() {
     run(
         &env,
         &[request],
-        &snapshots,
+        Sources::snapshots(&snapshots),
         &indexes,
         &options,
         &BTreeMap::new(),
@@ -2010,7 +2132,7 @@ fn the_build_view_options_follow_the_dep_options_setting() {
     context.dep_options = laft_config::DepOptions::Context;
     let run = Run {
         env: &env,
-        snapshots: &snapshots,
+        sources: Sources::snapshots(&snapshots),
         indexes: &indexes,
         options: &context,
         values: &values,
@@ -2020,7 +2142,7 @@ fn the_build_view_options_follow_the_dep_options_setting() {
     };
     let source = &snapshots[&("gtk4".parse().expect("a name"), Variant::default())];
     let request = run
-        .dependency(&reference, source, "system")
+        .dependency(&reference, Source::Snapshot(source), "system")
         .expect("the context builds a request");
     assert_eq!(
         request.values.get("x11"),
@@ -2040,7 +2162,7 @@ fn the_build_view_options_follow_the_dep_options_setting() {
     defaults.dep_options = laft_config::DepOptions::Defaults;
     let run = Run {
         env: &env,
-        snapshots: &snapshots,
+        sources: Sources::snapshots(&snapshots),
         indexes: &indexes,
         options: &defaults,
         values: &values,
@@ -2049,7 +2171,7 @@ fn the_build_view_options_follow_the_dep_options_setting() {
         seeded: BTreeSet::new(),
     };
     let request = run
-        .dependency(&reference, source, "system")
+        .dependency(&reference, Source::Snapshot(source), "system")
         .expect("the defaults build a request");
     assert_eq!(
         request.values.get("x11"),
@@ -2105,7 +2227,7 @@ fn the_origins_fixed_options_reject_a_published_split_with_other_values() {
     .into();
     let mut run = Run {
         env: &env,
-        snapshots: &snapshots,
+        sources: Sources::snapshots(&snapshots),
         indexes: &indexes,
         options: &build_options(),
         values: &values,

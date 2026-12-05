@@ -380,7 +380,7 @@ pub(crate) fn apply(env: &Env, request: &Request) -> Result<u8, Failure> {
         let built = crate::builds::run(
             env,
             &requests,
-            &planned.snapshots,
+            crate::builds::Sources::new(&planned.snapshots, &BTreeMap::new(), &indexes)?,
             &indexes,
             &config.build,
             &planned.loaded.options,

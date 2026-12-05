@@ -309,3 +309,47 @@ fn the_base_merges_first_then_the_overlays_in_the_order_they_apply() {
         ]
     );
 }
+
+#[test]
+fn a_merged_split_routes_to_its_origin_with_the_declared_defaults() {
+    let dir = laft_test::tempdir();
+    let core = base(dir.path());
+    let mine = write_repo(
+        dir.path(),
+        "mine",
+        "\"main\"",
+        &[(
+            "hello",
+            "package hello {\n  split = [doc]\n  subpackage extra { files = [\"usr/share/**\"] }\n}\n",
+        )],
+    );
+    fs::write(
+        core.join("recipes/hello/options.stav"),
+        "struct Options {\n  ## Enable another build mode.\n  llvm: Bool = false\n}\n",
+    )
+    .unwrap();
+    let overlays = [open(&name("custom"), &mine).unwrap()];
+    let (contributors, _) = contributors(&overlays, &owners(&[("hello", "main")]));
+    let merged = merge_all(
+        &overlays,
+        contributors,
+        &BTreeMap::from([(name("main"), core.clone())]),
+        &|_| BTreeMap::from([("llvm".to_owned(), OptionValue::Bool(true))]),
+    )
+    .unwrap();
+    let routes = Routes::of(&merged, &[]).unwrap();
+    let split = name("hello-extra");
+    let route = routes.get(&split, laft_core::Variant::Dynamic).unwrap();
+    assert_eq!(route.recipe.name, name("hello"));
+    assert_eq!(
+        route.source.roots,
+        [(name("main"), core), (name("custom"), mine)]
+    );
+    assert_eq!(route.source.defaults["llvm"], OptionValue::Bool(false));
+    assert_eq!(route.recipe.option_values["llvm"], OptionValue::Bool(true));
+    assert!(routes.owns(&split));
+    let doc = name("hello-doc");
+    assert!(routes.owns(&doc));
+    assert!(routes.get(&doc, Variant::Dynamic).is_some());
+    assert!(routes.get(&split, laft_core::Variant::Static).is_none());
+}

@@ -35,7 +35,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use laft_build::{BuildRoot, Builder, Buildinfo, Mode, Recipe, Repos, SourceCache, view};
-use laft_core::{Blake3Hash, Dep, Name, OptionConstraint, OptionValue, PkgRef, Provide};
+use laft_core::{Blake3Hash, Dep, Name, OptionConstraint, OptionValue, PkgRef, Provide, Variant};
 use laft_store::read_regular;
 use serde_json::Value;
 
@@ -44,6 +44,7 @@ use crate::failure::{Failure, exit};
 use crate::local::{
     BUILDINFO_MAX_BYTES, ExpectedOutput, Local, PackageFile, Publication, write_new,
 };
+use crate::overlays;
 use crate::resolve::{SnapshotMap, SnapshotSource};
 
 /// The account local builds run as, `laft-build` of the system accounts.
@@ -116,6 +117,7 @@ impl Request {
 struct Routed {
     request: Request,
     origin: Name,
+    overlay_inputs: Option<Blake3Hash>,
 }
 
 impl Routed {
@@ -126,6 +128,80 @@ impl Routed {
 
 type Roots = Vec<(Name, PathBuf)>;
 type GroupKey = (Roots, BTreeMap<String, OptionValue>);
+
+/// The snapshot routes and merged routes available for one build round.
+pub(crate) struct Sources<'a> {
+    /// The ordinary routes, masked for overlay-owned names.
+    snapshots: &'a SnapshotMap,
+    /// The routes and name ownership of the enabled overlays.
+    overlays: overlays::Routes<'a>,
+}
+
+impl<'a> Sources<'a> {
+    /// Indexes the available origins and separates ownership from variants.
+    ///
+    /// # Errors
+    ///
+    /// Fails if merged origins disagree about ownership of an output.
+    pub(crate) fn new(
+        snapshots: &'a SnapshotMap,
+        merged: &'a BTreeMap<Name, overlays::Overlaid>,
+        indexes: &[RepoIndex],
+    ) -> Result<Self, Failure> {
+        Ok(Self {
+            snapshots,
+            overlays: overlays::Routes::of(merged, indexes)?,
+        })
+    }
+
+    #[cfg(test)]
+    /// Snapshot-only routing, without overlay ownership.
+    pub(crate) fn snapshots(snapshots: &'a SnapshotMap) -> Self {
+        Self {
+            snapshots,
+            overlays: overlays::Routes::default(),
+        }
+    }
+
+    fn get(&self, name: &Name, variant: Variant) -> Option<Source<'a>> {
+        if self.overlays.owns(name) {
+            self.overlays.get(name, variant).map(Source::Merged)
+        } else {
+            self.snapshots
+                .get(&(name.clone(), variant))
+                .map(Source::Snapshot)
+        }
+    }
+
+    fn missing_owned(&self, name: &Name, item: impl std::fmt::Display) -> Option<Failure> {
+        self.overlays.owns(name).then(|| {
+            Failure::general(format!("the merged recipes do not build {item}"))
+                .hint("adjust or disable the overlay that owns this package")
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Source<'a> {
+    Snapshot(&'a SnapshotSource),
+    Merged(overlays::Route<'a>),
+}
+
+impl Source<'_> {
+    fn origin(&self) -> &Name {
+        match self {
+            Self::Snapshot(source) => &source.origin,
+            Self::Merged(route) => &route.recipe.name,
+        }
+    }
+
+    fn defaults(&self) -> &BTreeMap<String, OptionValue> {
+        match self {
+            Self::Snapshot(source) => &source.defaults,
+            Self::Merged(route) => &route.source.defaults,
+        }
+    }
+}
 
 /// The build requests of one resolution: the system view's, then the
 /// initrd closure's, then the views' in name order.
@@ -156,7 +232,7 @@ pub(crate) fn requests_of(resolved: &crate::resolve::Resolved<'_>) -> Vec<Reques
 
 /// Runs every build `requests` needs and publishes the results.
 ///
-/// `snapshots` says which repository and snapshot build each name,
+/// `sources` routes each output and variant to a recipe origin and its roots,
 /// `options` carries the build settings of the configuration, and
 /// `values` holds the fixed and preferred option values of every view.
 /// `publication` carries repository and ownership evidence for the local index.
@@ -169,7 +245,7 @@ pub(crate) fn requests_of(resolved: &crate::resolve::Resolved<'_>) -> Vec<Reques
 pub(crate) fn run(
     env: &Env,
     requests: &[Request],
-    snapshots: &SnapshotMap,
+    sources: Sources<'_>,
     indexes: &[RepoIndex],
     options: &laft_config::Build,
     values: &BTreeMap<Name, laft_config::OptionValues>,
@@ -178,7 +254,7 @@ pub(crate) fn run(
     let root = ensure_build_root(env)?;
     let mut run = Run {
         env,
-        snapshots,
+        sources,
         indexes,
         options,
         values,
@@ -200,7 +276,10 @@ pub(crate) fn run(
                  which is an internal error",
             ));
         }
-        let Some(source) = snapshots.get(&(request.name.clone(), request.variant)) else {
+        let Some(source) = run.sources.get(&request.name, request.variant) else {
+            if let Some(error) = run.sources.missing_owned(&request.name, request.item()) {
+                return Err(error);
+            }
             return Err(Failure::new(
                 exit::FAILURE,
                 format!(
@@ -220,12 +299,8 @@ pub(crate) fn run(
         if !queued.insert(key) {
             continue;
         }
-        run.unpack(source)?;
         let view = request.view.clone();
-        let routed = Routed {
-            request,
-            origin: source.origin.clone(),
-        };
+        let routed = run.route(source, request)?;
         let references = run.scan(&here.0, std::slice::from_ref(&routed), &root)?;
         groups.entry(here.clone()).or_default().push(routed);
         for reference in references {
@@ -273,7 +348,7 @@ enum Where {
 /// The state of one run.
 struct Run<'a> {
     env: &'a Env,
-    snapshots: &'a SnapshotMap,
+    sources: Sources<'a>,
     indexes: &'a [RepoIndex],
     options: &'a laft_config::Build,
     values: &'a BTreeMap<Name, laft_config::OptionValues>,
@@ -284,11 +359,51 @@ struct Run<'a> {
 }
 
 impl<'a> Run<'a> {
-    fn roots(&self, source: &SnapshotSource) -> Roots {
-        vec![(
-            source.repo.clone(),
-            snapshot_dir(self.env, &source.snapshot.blake3),
-        )]
+    fn roots(&self, source: Source<'_>) -> Roots {
+        match source {
+            Source::Snapshot(source) => vec![(
+                source.repo.clone(),
+                snapshot_dir(self.env, &source.snapshot.blake3),
+            )],
+            Source::Merged(route) => route.source.roots.clone(),
+        }
+    }
+
+    fn route(&mut self, source: Source<'_>, request: Request) -> Result<Routed, Failure> {
+        let origin = source.origin().clone();
+        let overlay_inputs = match source {
+            Source::Snapshot(snapshot) => {
+                self.unpack(snapshot)?;
+                None
+            }
+            Source::Merged(route) => {
+                let evaluation = overlays::merged(&route.source.roots, &origin, &request.values)?;
+                let Some(recipe) = evaluation
+                    .recipes
+                    .iter()
+                    .find(|r| r.variant == request.variant)
+                else {
+                    return Err(Failure::general(format!(
+                        "the merged recipe {origin} does not build {}",
+                        request.variant
+                    )));
+                };
+                if !overlays::output_names(recipe)?.contains(&request.name) {
+                    return Err(Failure::general(format!(
+                        "the merged recipe {origin} does not declare {}",
+                        request.item()
+                    )));
+                }
+                Some(recipe.recipe_inputs.ok_or_else(|| {
+                    Failure::general(format!("the merged recipe {origin} has no recipe inputs"))
+                })?)
+            }
+        };
+        Ok(Routed {
+            request,
+            origin,
+            overlay_inputs,
+        })
     }
 
     /// Where `reference` comes from, with the request for it when another
@@ -296,12 +411,16 @@ impl<'a> Run<'a> {
     /// marked here: it is recorded only once it is actually seeded, so
     /// that the group that needs it seeds it.
     fn depends_on(&mut self, reference: &PkgRef, view: &str) -> Result<Where, Failure> {
-        let name = reference.name().clone();
-        if self.candidate(reference, view).is_some() {
+        if !self.sources.overlays.owns(reference.name())
+            && self.candidate(reference, view).is_some()
+        {
             return Ok(Where::Published);
         }
-        match self.snapshots.get(&(name, reference.variant())) {
-            None => Ok(Where::Nothing),
+        match self.sources.get(reference.name(), reference.variant()) {
+            None => match self.sources.missing_owned(reference.name(), reference) {
+                Some(error) => Err(error),
+                None => Ok(Where::Nothing),
+            },
             Some(source) => {
                 let dependency = self.dependency(reference, source, view)?;
                 Ok(Where::Group {
@@ -317,21 +436,21 @@ impl<'a> Run<'a> {
     fn dependency(
         &self,
         reference: &PkgRef,
-        source: &SnapshotSource,
+        source: Source<'_>,
         view: &str,
     ) -> Result<Request, Failure> {
-        let mut values = source.defaults.clone();
+        let mut values = source.defaults().clone();
         let mut fixed = BTreeSet::new();
         if self.options.dep_options == laft_config::DepOptions::Context
             && let Some(context) = view_values(self.values, view)
         {
-            if let Some(set) = context.fixed.get(&source.origin) {
+            if let Some(set) = context.fixed.get(source.origin()) {
                 for (option, setting) in set {
                     values.insert(option.clone(), setting.value.clone());
                     fixed.insert(option.clone());
                 }
             }
-            if let Some(preferred) = context.preferred.get(&source.origin) {
+            if let Some(preferred) = context.preferred.get(source.origin()) {
                 for (option, value) in preferred {
                     values
                         .entry(option.clone())
@@ -343,8 +462,8 @@ impl<'a> Run<'a> {
             constrain(constraint, &mut values, &fixed, reference)?;
         }
         Ok(Request {
-            name: source.name.clone(),
-            variant: source.variant,
+            name: reference.name().clone(),
+            variant: reference.variant(),
             values,
             view: view.to_owned(),
             reasons: vec![format!("{reference}, which no repository publishes")],
@@ -658,9 +777,17 @@ impl<'a> Run<'a> {
         root: &BuildRoot,
     ) -> Result<(), Failure> {
         let names = item_labels(requests.iter());
+        let source = if requests
+            .iter()
+            .any(|routed| routed.overlay_inputs.is_some())
+        {
+            "merged recipes"
+        } else {
+            "a recipe snapshot"
+        };
         self.env
             .ui
-            .phase("building", format!("{names} from a recipe snapshot"));
+            .phase("building", format!("{names} from {source}"));
         let arguments = self.build_arguments(roots, requests.iter(), root, false);
         let report = self.build_once(&arguments, &names)?;
         let mut pairs = self.reported(root, &report)?;
@@ -759,7 +886,7 @@ impl<'a> Run<'a> {
                 origin: &routed.origin,
                 variant: routed.request.variant,
                 values: &routed.request.values,
-                overlay_inputs: None,
+                overlay_inputs: routed.overlay_inputs,
             })
             .collect();
         Local::of(self.env.root.path()).add(pairs, &expected, self.publication)?;
@@ -854,6 +981,9 @@ impl<'a> Run<'a> {
         let named = info.package.name == item.name
             && info.package.variant == item.variant
             && info.build_key == stored.record.key
+            && routed
+                .overlay_inputs
+                .is_none_or(|inputs| info.recipe_inputs == Some(inputs))
             && stored.record.outputs.len() == info.outputs.len()
             && stored.files.len() == info.outputs.len()
             && stored.record.outputs.iter().all(|(name, id)| {
