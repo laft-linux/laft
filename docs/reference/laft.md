@@ -203,6 +203,8 @@ When `check` reads only the cache, a missing index fails with `C1710` and status
 
 When Laft validates package references against an index, it also recognizes the output names that the merged recipes declare under the system or any named view's option values. Recognizing a name does not guarantee that the requested variant is available or that a split will contain files. The name check does not make the merged recipes candidates for `check`, `plan` or `apply`.
 
+When the build runner receives a merged recipe, it authorizes only the outputs that the origin owns and declares at the requested options and variant. Later builds can use their verified store IDs only after those packages enter the build store.
+
 `laft doctor` discovers repositories without typing package options. It reports an enabled repository with a missing or unusable cached index as an index health problem.
 
 The local repository lives at `/laft/local`, and its index is signed with the key in `/laft/state/local.key`. Another machine adds a served repository like any other, with the output of `laft repo key local` as its `key` and `allow_http = true` for a plain `http://` URL. `laft repo serve` answers only `GET` and `HEAD` for regular files below the repository and resumes partial downloads. It lists no directories, follows no symlinks and accepts no uploads. It reports every request on standard error unless `--quiet` is given, and with `--json` it prints the address it listens on as one JSON document. Before it starts serving, it signs the index again when the index would expire within a day. See [sharing local builds](../guide/options#sharing-local-builds).

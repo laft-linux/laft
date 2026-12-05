@@ -178,19 +178,6 @@ impl<'a> Routes<'a> {
         self.origins.contains_key(name)
     }
 
-    /// The owned output names routed to this origin and variant.
-    pub(crate) fn outputs_of<'b>(
-        &'b self,
-        origin: &'b Name,
-        variant: Variant,
-    ) -> impl Iterator<Item = &'b Name> {
-        self.outputs
-            .iter()
-            .filter_map(move |((name, output_variant), route)| {
-                (*output_variant == variant && route.recipe.name == *origin).then_some(name)
-            })
-    }
-
     /// Classifies a store ID using its published buildinfo, even with no
     /// enabled overlays. Missing or unverified overlay provenance returns
     /// `None`. The caller must supply metadata already verified for that ID

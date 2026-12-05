@@ -121,7 +121,12 @@ impl Request {
 struct Routed {
     request: Request,
     origin: Name,
-    overlay_inputs: Option<Blake3Hash>,
+    merged: Option<MergedBuild>,
+}
+
+struct MergedBuild {
+    inputs: Blake3Hash,
+    owned_outputs: BTreeSet<Name>,
 }
 
 impl Routed {
@@ -518,7 +523,7 @@ impl<'a> Run<'a> {
 
     fn route(&mut self, source: Source<'_>, request: Request) -> Result<Routed, Failure> {
         let origin = source.origin().clone();
-        let overlay_inputs = match source {
+        let merged = match source {
             Source::Snapshot(snapshot) => {
                 self.unpack(snapshot)?;
                 None
@@ -535,21 +540,28 @@ impl<'a> Run<'a> {
                         request.variant
                     )));
                 };
-                if !overlays::output_names(recipe)?.contains(&request.name) {
+                let mut outputs = overlays::output_names(recipe)?;
+                if !outputs.contains(&request.name) {
                     return Err(Failure::general(format!(
                         "the merged recipe {origin} does not declare {}",
                         request.item()
                     )));
                 }
-                Some(recipe.recipe_inputs.ok_or_else(|| {
+                let inputs = recipe.recipe_inputs.ok_or_else(|| {
                     Failure::general(format!("the merged recipe {origin} has no recipe inputs"))
-                })?)
+                })?;
+                let owners = self.sources.overlays.origins();
+                outputs.retain(|name| owners.get(name).copied() == Some(&origin));
+                Some(MergedBuild {
+                    inputs,
+                    owned_outputs: outputs,
+                })
             }
         };
         Ok(Routed {
             request,
             origin,
-            overlay_inputs,
+            merged,
         })
     }
 
@@ -561,12 +573,11 @@ impl<'a> Run<'a> {
 
     fn group_admission(&self, requests: &[Routed]) -> view::StoreAdmission {
         let mut admission = self.sources.admission.clone();
-        for routed in requests.iter().filter(|r| r.overlay_inputs.is_some()) {
-            for name in self
-                .sources
-                .overlays
-                .outputs_of(&routed.origin, routed.request.variant)
-            {
+        for routed in requests {
+            let Some(merged) = &routed.merged else {
+                continue;
+            };
+            for name in &merged.owned_outputs {
                 admission
                     .producers
                     .entry(name.clone())
@@ -1019,10 +1030,7 @@ impl<'a> Run<'a> {
         root: &BuildRoot,
     ) -> Result<(), Failure> {
         let names = item_labels(requests.iter());
-        let source = if requests
-            .iter()
-            .any(|routed| routed.overlay_inputs.is_some())
-        {
+        let source = if requests.iter().any(|routed| routed.merged.is_some()) {
             "merged recipes"
         } else {
             "a recipe snapshot"
@@ -1076,10 +1084,10 @@ impl<'a> Run<'a> {
             .merged
             .into_iter()
             .filter(|output| {
-                self.sources
-                    .overlays
-                    .get(&output.name, output.variant)
-                    .is_some_and(|route| route.recipe.name == output.origin)
+                policy.authorizes(
+                    &output.name,
+                    &laft_build::Item::new(output.origin.clone(), output.variant),
+                )
             })
             .collect::<Vec<_>>();
         if !merged.is_empty() {
@@ -1210,7 +1218,7 @@ impl<'a> Run<'a> {
                 origin: &routed.origin,
                 variant: routed.request.variant,
                 values: &routed.request.values,
-                overlay_inputs: routed.overlay_inputs,
+                overlay_inputs: routed.merged.as_ref().map(|merged| merged.inputs),
             })
             .collect();
         Local::of(self.env.root.path()).add(pairs, &expected, self.publication)
@@ -1305,8 +1313,9 @@ impl<'a> Run<'a> {
             && info.package.variant == item.variant
             && info.build_key == stored.record.key
             && routed
-                .overlay_inputs
-                .is_none_or(|inputs| info.recipe_inputs == Some(inputs))
+                .merged
+                .as_ref()
+                .is_none_or(|merged| info.recipe_inputs == Some(merged.inputs))
             && stored.record.outputs.len() == info.outputs.len()
             && stored.files.len() == info.outputs.len()
             && stored.record.outputs.iter().all(|(name, id)| {

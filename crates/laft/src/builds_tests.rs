@@ -2036,7 +2036,7 @@ fn a_missing_requested_output_is_not_recovered_from_the_local_index() {
             view: "system".to_owned(),
             reasons: Vec::new(),
         },
-        overlay_inputs: None,
+        merged: None,
     };
     let error = run
         .publish_outputs(&[current], &[request("hello"), request("hello-extra")])
@@ -2094,7 +2094,7 @@ fn a_record_with_another_option_set_is_not_reused() {
     let mut request = Routed {
         origin: item.name.clone(),
         request: Request::of(&request_of("hello", true), "system"),
-        overlay_inputs: None,
+        merged: None,
     };
     let snapshots = SnapshotMap::new();
     let run = Run {
@@ -2296,7 +2296,7 @@ fn the_build_view_options_follow_the_dep_options_setting() {
                 reasons: Vec::new(),
             },
             origin: source.origin.clone(),
-            overlay_inputs: None,
+            merged: None,
         }]),
         ..Default::default()
     };
@@ -2347,7 +2347,7 @@ fn the_build_view_options_follow_the_dep_options_setting() {
                 reasons: Vec::new(),
             },
             origin: source.origin.clone(),
-            overlay_inputs: None,
+            merged: None,
         }]),
         ..Default::default()
     };
@@ -3348,4 +3348,295 @@ fn coalescing_views(dep_options: laft_config::DepOptions) {
     )
     .expect("all views can use the same build");
     assert_eq!(built.names, [hello]);
+}
+
+/// The recipe repository of a path overlay for `hello`, whose explicit
+/// subpackages follow its `llvm` option: the default declares
+/// `hello-extra`, `llvm = true` declares `hello-tools` instead.
+fn conditional_overlay(dir: &Path) -> PathBuf {
+    let overlay = dir.join("overlay");
+    let recipes = overlay.join("recipes/hello");
+    fs::create_dir_all(&recipes).expect("writable");
+    fs::write(overlay.join("recipes.stav"), "recipe_repo custom {}\n").expect("writable");
+    fs::write(
+        recipes.join("options.stav"),
+        b"struct Options {\n  ## Build the tools split instead of the extra split.\n  llvm: Bool = false\n}\n",
+    )
+    .expect("writable");
+    fs::write(
+        recipes.join("package.stav"),
+        br#"import "laft/options" as opt
+package hello {
+  summary = force(if opt.llvm { "Tools selected" } else { "Extra selected" })
+  subpackages = force(if opt.llvm {
+    { tools = { files = ["usr/share/hello/tools.txt"] } }
+  } else {
+    { extra = { files = ["usr/share/hello/extra.txt"] } }
+  })
+}
+"#,
+    )
+    .expect("writable");
+    overlay
+}
+
+fn conditional_hello(dir: &Path, origin: &Name, owner: &Name) -> overlays::Merged {
+    let overlay_name: Name = "custom".parse().expect("a name");
+    let base = dir.join("base");
+    let recipes = base.join("recipes/hello");
+    fs::create_dir_all(&recipes).expect("writable");
+    fs::write(base.join("recipes.stav"), "recipe_repo core {}\n").expect("writable");
+    fs::write(
+        recipes.join("package.stav"),
+        br#"package hello {
+  version = "1.0"
+  summary = "The base recipe"
+  license = [MIT]
+  empty = true
+  build custom {}
+  split = []
+  env = { LD_LIBRARY_PATH = "/usr/lib" }
+  phases {
+    install = "mkdir -p \"$DESTDIR/usr/share/hello\" && printf tools > \"$DESTDIR/usr/share/hello/tools.txt\""
+  }
+}
+"#,
+    )
+    .expect("writable");
+    overlays::merge_all(
+        &[overlays::Overlay {
+            name: overlay_name.clone(),
+            path: conditional_overlay(dir),
+            extends: vec![owner.clone()],
+            names: BTreeSet::from([origin.clone()]),
+        }],
+        BTreeMap::from([(
+            origin.clone(),
+            overlays::Contributors {
+                owner: Some(owner.clone()),
+                overlays: vec![overlay_name],
+            },
+        )]),
+        &BTreeMap::from([(owner.clone(), base)]),
+        &|_| BTreeMap::new(),
+    )
+    .expect("the configured evaluation evaluates")
+}
+
+/// The group admission of a routed request authorizes exactly the split
+/// the routed recipe declares at the request values: the split the
+/// configured evaluation declares but the routed recipe drops must not
+/// stay authorized.
+#[test]
+fn producers_authorize_the_split_the_request_values_declare() {
+    let dir = laft_test::tempdir();
+    let env = env_of(dir.path());
+    let origin: Name = "hello".parse().expect("a name");
+    let tools: Name = "hello-tools".parse().expect("a name");
+    let extra: Name = "hello-extra".parse().expect("a name");
+    let configured = conditional_hello(dir.path(), &origin, &"core".parse().unwrap());
+    let names = |values: &BTreeMap<String, OptionValue>| {
+        let recipe = overlays::merged(&configured[&origin].roots, &origin, values)
+            .expect("the merged recipe evaluates")
+            .recipes
+            .into_iter()
+            .find(|recipe| recipe.variant == Variant::default())
+            .expect("the merged recipe builds the dynamic variant");
+        overlays::output_names(&recipe).expect("the split names parse")
+    };
+    assert_eq!(
+        names(&BTreeMap::new()),
+        BTreeSet::from([origin.clone(), extra.clone()]),
+        "the configured evaluation declares the extra split"
+    );
+    let values = BTreeMap::from([("llvm".to_owned(), OptionValue::Bool(true))]);
+    assert_eq!(
+        names(&values),
+        BTreeSet::from([origin.clone(), tools.clone()]),
+        "the request values declare the tools split"
+    );
+    // Both names stay reserved for the owner, so the index of the
+    // repository the overlay extends publishes both splits of `hello`.
+    let entry = |name: &str, llvm: bool| {
+        let mut meta = meta_of(name, "1.0");
+        meta.origin = origin.clone();
+        meta.options
+            .insert("llvm".to_owned(), OptionValue::Bool(llvm));
+        entry_of(
+            meta,
+            laft_core::StoreId::from_manifest_hash(&Blake3Hash::of(name.as_bytes())),
+        )
+    };
+    let mut index = index_of("file:///tmp/none", entry("hello-extra", false));
+    index
+        .accepted
+        .index
+        .packages
+        .push(entry("hello-tools", true));
+    let indexes = vec![index];
+    let snapshots = SnapshotMap::new();
+    let mut run = Run {
+        env: &env,
+        sources: Sources::new(&snapshots, &configured, &indexes).expect("the routes index"),
+        indexes: &indexes,
+        options: &build_options(),
+        values: &BTreeMap::new(),
+        publication: &Publication::default(),
+        built: Built::default(),
+        seeded: BTreeSet::new(),
+    };
+    let source = run
+        .sources
+        .get(&origin, Variant::default())
+        .expect("the merged route");
+    let routed = run
+        .route(
+            source,
+            Request {
+                name: origin.clone(),
+                variant: Variant::default(),
+                values,
+                view: "system".to_owned(),
+                reasons: Vec::new(),
+            },
+        )
+        .expect("the request routes at its own values");
+    assert!(
+        routed.merged.is_some(),
+        "the routed recipe records its inputs"
+    );
+    let admission = run.group_admission(&[routed]);
+    assert!(
+        admission.owned.contains(&tools) && admission.owned.contains(&extra),
+        "both names are reserved for the origin: {:?}",
+        admission.owned
+    );
+    let producer = laft_build::Item::new(origin.clone(), Variant::default());
+    assert!(
+        admission.authorizes(&tools, &producer),
+        "producers must authorize {tools}, which the routed recipe declares at the request values"
+    );
+    assert!(
+        !admission.authorizes(&extra, &producer),
+        "producers must not authorize {extra}, which the routed recipe no longer declares"
+    );
+}
+
+#[test]
+fn a_later_group_uses_the_published_id_of_a_split_declared_at_request_values() {
+    let dir = laft_test::tempdir();
+    let Some(Round {
+        env,
+        mut snapshots,
+        mut indexes,
+        mut request,
+        hello,
+        www,
+    }) = round_of(dir.path())
+    else {
+        return;
+    };
+    let mut meta = meta_of("hello-tools", "1.0");
+    meta.origin = hello.clone();
+    meta.summary = "The ordinary tools split".to_owned();
+    let stale = publish_with_meta(&www, meta, &[]);
+    let root = ensure_build_root(&env).unwrap();
+    root.store()
+        .insert(&www.join(&stale.file), &stale.id, &root.tmp())
+        .unwrap();
+    let tools = stale.meta.name.clone();
+    indexes[0].accepted.index.packages.push(stale.clone());
+    let configured = conditional_hello(dir.path(), &hello, &indexes[0].name);
+    let worker: Name = "worker".parse().unwrap();
+    let archive = archive_of(
+        dir.path(),
+        &[
+            ("recipes.stav", b"recipe_repo core {}\n"),
+            (
+                "recipes/worker/package.stav",
+                br#"package worker {
+  version = "1.0"
+  summary = "The tools consumer"
+  license = [MIT]
+  build_deps = [hello-tools]
+  empty = true
+  build custom {}
+  split = []
+  env = { LD_LIBRARY_PATH = "/usr/lib" }
+  phases {
+    install = "test -f /usr/share/hello/tools.txt"
+  }
+}
+"#,
+            ),
+        ],
+    );
+    let hash = Blake3Hash::of(&archive);
+    let mut source = snapshots[&(hello.clone(), request.variant)].clone();
+    source.name = worker.clone();
+    source.origin = worker.clone();
+    source.snapshot = laft_index::RecipeSnapshot {
+        file: format!("recipes/{hash}.tar.zst"),
+        size: archive.len() as u64,
+        blake3: hash,
+    };
+    fs::write(www.join(&source.snapshot.file), archive).unwrap();
+    indexes[0].accepted.index.recipes = Some(source.snapshot.clone());
+    snapshots.insert((worker.clone(), request.variant), source);
+    let publication = Publication {
+        repo_names: BTreeSet::from([indexes[0].name.clone()]),
+        masked_overlays: BTreeSet::new(),
+    };
+    let mut run = Run {
+        env: &env,
+        sources: Sources::new(&snapshots, &configured, &indexes).unwrap(),
+        indexes: &indexes,
+        options: &build_options(),
+        values: &BTreeMap::new(),
+        publication: &publication,
+        built: Built::default(),
+        seeded: BTreeSet::new(),
+    };
+    assert!(run.sources.overlays.get(&tools, request.variant).is_none());
+    let consumer = Request {
+        name: worker,
+        ..request.clone()
+    };
+    request
+        .values
+        .insert("llvm".to_owned(), OptionValue::Bool(true));
+    let source = run.sources.get(&request.name, request.variant).unwrap();
+    let roots = run.roots(source);
+    let routed = run.route(source, request).unwrap();
+    run.build(&roots, &[routed], &root)
+        .expect("the producer builds");
+    let index = Local::of(env.root.path()).index().unwrap().unwrap();
+    let split = index
+        .packages
+        .iter()
+        .find(|entry| entry.meta.name == tools)
+        .unwrap();
+    assert_ne!(split.id, stale.id);
+    assert!(
+        run.sources.admission.admits(&tools, split.id),
+        "the verified split must be admitted without a configured route"
+    );
+    assert!(!run.sources.admission.admits(&tools, stale.id));
+
+    let source = run.sources.get(&consumer.name, consumer.variant).unwrap();
+    let key = run.group_key(source, &consumer);
+    let requests = [run.route(source, consumer).unwrap()];
+    let plan = run.group_plan(&key, &requests, &root, false).unwrap();
+    assert!(plan.upstream.is_empty() && plan.imports.is_empty());
+    run.build(&key.roots, &requests, &root)
+        .expect("the later group uses the admitted split");
+    let sidecar = root.out().join("worker-1.0-r1.buildinfo.json");
+    let info = Buildinfo::from_json(&fs::read(sidecar).unwrap()).unwrap();
+    let ids: Vec<_> = info
+        .build_view
+        .iter()
+        .filter(|entry| entry.name == tools)
+        .map(|entry| entry.id)
+        .collect();
+    assert_eq!(ids, [split.id]);
 }
