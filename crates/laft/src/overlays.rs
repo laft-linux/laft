@@ -50,9 +50,7 @@ pub(crate) type Merged = BTreeMap<Name, Overlaid>;
 pub(crate) struct ViewMerges {
     /// The system evaluation, also used by the initrd.
     pub(crate) system: Merged,
-    /// Evaluations at different option values, by named view and origin.
-    /// An origin absent here uses the system evaluation.
-    pub(crate) named: BTreeMap<Name, Merged>,
+    named: BTreeMap<Name, Merged>,
 }
 
 /// The merged recipe and source stack for one output and variant.
@@ -115,29 +113,9 @@ impl<'a> Routes<'a> {
         merged: &'a BTreeMap<Name, Overlaid>,
         indexes: &[RepoIndex],
     ) -> Result<Self, Failure> {
+        let mut routes = Self::from_sources(merged.iter())?;
         if merged.is_empty() {
-            return Ok(Self::default());
-        }
-        let mut origins = BTreeMap::new();
-        let mut outputs = BTreeMap::new();
-        let mut own = |name: Name, origin: &'a Name| {
-            if let Some(previous) = origins.insert(name.clone(), origin)
-                && previous != origin
-            {
-                return Err(Failure::general(format!(
-                    "the overlaid recipes {previous} and {origin} both own {name}"
-                )));
-            }
-            Ok(())
-        };
-        for (origin, source) in merged {
-            own(origin.clone(), origin)?;
-            for recipe in &source.recipes {
-                for name in output_names(recipe)? {
-                    own(name.clone(), origin)?;
-                    outputs.insert((name, recipe.variant), Route { source, recipe });
-                }
-            }
+            return Ok(routes);
         }
         for index in indexes.iter().filter(|index| !index.implicit_local) {
             for package in &index.accepted.index.packages {
@@ -145,11 +123,49 @@ impl<'a> Routes<'a> {
                 if let Some((origin, source)) = merged.get_key_value(&meta.origin)
                     && source.contributors.owner.as_ref() == Some(&index.name)
                 {
-                    own(meta.name.clone(), origin)?;
+                    claim(&mut routes.origins, meta.name.clone(), origin)?;
                 }
             }
         }
-        Ok(Self { origins, outputs })
+        Ok(routes)
+    }
+
+    /// Indexes the executable outputs of a named view from its overrides
+    /// and the unchanged system origins. Indexed ownership is added once
+    /// from the system merge, not from each view's evaluations.
+    ///
+    /// # Errors
+    ///
+    /// Fails when a split has an invalid name or two origins claim an output.
+    pub(crate) fn for_view(system: &'a Merged, overrides: &'a Merged) -> Result<Self, Failure> {
+        Self::from_sources(
+            system
+                .iter()
+                .map(|(origin, source)| (origin, overrides.get(origin).unwrap_or(source))),
+        )
+    }
+
+    fn from_sources(
+        sources: impl IntoIterator<Item = (&'a Name, &'a Overlaid)>,
+    ) -> Result<Self, Failure> {
+        let mut routes = Self::default();
+        for (origin, source) in sources {
+            claim(&mut routes.origins, origin.clone(), origin)?;
+            for recipe in &source.recipes {
+                for name in output_names(recipe)? {
+                    claim(&mut routes.origins, name.clone(), origin)?;
+                    routes
+                        .outputs
+                        .insert((name, recipe.variant), Route { source, recipe });
+                }
+            }
+        }
+        Ok(routes)
+    }
+
+    /// The executable routes, keyed by output name and variant.
+    pub(crate) fn outputs(&self) -> &BTreeMap<(Name, Variant), Route<'a>> {
+        &self.outputs
     }
 
     /// The merged origin of every owned output, even without a buildable variant.
@@ -202,6 +218,27 @@ impl<'a> Routes<'a> {
     pub(crate) fn get(&self, name: &Name, variant: Variant) -> Option<Route<'a>> {
         self.outputs.get(&(name.clone(), variant)).copied()
     }
+}
+
+/// Reserves an overlay output, rejecting a different origin even when
+/// its claim comes from another view or an index rather than a route.
+///
+/// # Errors
+///
+/// Fails if a different origin already owns `name`.
+pub(crate) fn claim<'a>(
+    origins: &mut BTreeMap<Name, &'a Name>,
+    name: Name,
+    origin: &'a Name,
+) -> Result<(), Failure> {
+    if let Some(previous) = origins.insert(name.clone(), origin)
+        && previous != origin
+    {
+        return Err(Failure::general(format!(
+            "the overlaid recipes {previous} and {origin} both own {name}"
+        )));
+    }
+    Ok(())
 }
 
 /// The package names a recipe can emit. Empty splits may not be emitted.
@@ -750,6 +787,12 @@ impl ViewMerges {
             }
         }
         Ok(Self { system, named })
+    }
+
+    /// Evaluations at different option values, by named view and origin.
+    /// The system view is not a key. An absent origin uses the system evaluation.
+    pub(crate) fn named(&self) -> &BTreeMap<Name, Merged> {
+        &self.named
     }
 
     /// The names declared in any retained evaluation. The catalog does not

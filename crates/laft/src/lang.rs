@@ -1,7 +1,7 @@
 //! `laft fmt`, `check`, `eval`, `options` and `explain`: the configuration
 //! language tools with Laft's prelude and catalog loaded.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -150,13 +150,13 @@ pub(crate) fn check(env: &Env, file: Option<&Path>, refresh: bool) -> Result<u8,
     let universe = resolve::universe(&indexes);
     let host = laft_activate::Host::detect(&loaded.config.boot, env.root.path());
     let (buildable, _snapshots) = resolve::buildables(&indexes);
+    let no_merges = crate::overlays::ViewMerges::default();
+    let overlays = resolve::OverlayInputs::of(&no_merges, &indexes)?;
     let context = resolve::ViewContext {
         options: &loaded.options,
         buildable: &buildable,
         allow_builds: loaded.config.build.missing == laft_config::Missing::Build,
-        overlaid: &BTreeMap::new(),
-        overlay_origins: &BTreeMap::new(),
-        overlay_artifacts: &BTreeSet::new(),
+        overlays: &overlays,
     };
     resolve::resolve(
         &universe,

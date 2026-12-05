@@ -457,9 +457,7 @@ fn the_initrd_resolves_with_the_systems_option_values_and_buildables() {
         options: &options,
         buildable: &[buildable(Variant::Dynamic), buildable(Variant::Static)],
         allow_builds: true,
-        overlaid: &BTreeMap::new(),
-        overlay_origins: &BTreeMap::new(),
-        overlay_artifacts: &BTreeSet::new(),
+        overlays: &OverlayInputs::default(),
     };
     let installed = InstalledMetas {
         views: BTreeMap::new(),
@@ -693,7 +691,6 @@ fn every_closure_shares_overlay_ownership_and_verified_ids() {
         ),
     ]);
     let no_options = BTreeMap::new();
-    let overlay_origins = BTreeMap::from([(name.clone(), &published.meta.origin)]);
     let overlay_artifacts = BTreeSet::from([local_build.id]);
     let empty = InstalledMetas::default();
     let installed = InstalledMetas {
@@ -738,6 +735,15 @@ fn every_closure_shares_overlay_ownership_and_verified_ids() {
             Some(published.id),
         ),
     ] {
+        let overlays = OverlayInputs {
+            origins: overlaid
+                .keys()
+                .map(|n| (n.clone(), &published.meta.origin))
+                .collect(),
+            system: overlaid,
+            named: BTreeMap::new(),
+            artifacts: overlay_artifacts.clone(),
+        };
         let context = ViewContext {
             options: if expected.is_none() {
                 &options
@@ -746,9 +752,7 @@ fn every_closure_shares_overlay_ownership_and_verified_ids() {
             },
             buildable: &[],
             allow_builds: false,
-            overlaid: &overlaid,
-            overlay_origins: &overlay_origins,
-            overlay_artifacts: &overlay_artifacts,
+            overlays: &overlays,
         };
         let universe = universe(indexes);
         if expected.is_none() {
@@ -1205,4 +1209,366 @@ fn installed_metadata_requires_matching_store_id_and_package_name_in_every_view(
             "installed records for {name}"
         );
     }
+}
+
+#[test]
+fn merged_split_availability_follows_the_view_without_unmasking_base_outputs() {
+    use std::fs;
+
+    use crate::overlays::{self, Routes};
+    use laft_config::{LoadOptions, Overlay, OverlaySource, PkgError};
+
+    let dir = laft_test::tempdir();
+    let name = |text: &str| text.parse::<Name>().unwrap();
+    let origin = name("routepkg");
+    let system = name(SYSTEM);
+    let tools = name("tools");
+    let extra = name("routepkg-extra");
+    let doc = name("routepkg-doc");
+    let removed = name("routepkg-dev");
+    let variant = Variant::Dynamic;
+    let core = name("core");
+    let base = dir.path().join("core");
+    let overlay = dir.path().join("custom");
+    for (root, descriptor, recipe) in [
+        (
+            &base,
+            "recipe_repo core {}\n",
+            r#"package routepkg {
+  version = "1.0"
+  summary = "Route fixture"
+  license = [MIT]
+  source main {
+    url = ["https://example.org/routepkg.tar.gz"]
+    sha256 = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+  }
+  build custom {}
+  split = [dev]
+}
+"#,
+        ),
+        (
+            &overlay,
+            "recipe_repo custom { extends = [\"core\"] }\n",
+            r#"import "laft/options" as opt
+
+package routepkg {
+  split = force([doc])
+  if opt.extras {
+    subpackage extra { files = ["usr/bin/routepkg-extra"] }
+  }
+}
+"#,
+        ),
+    ] {
+        let recipes = root.join("recipes/routepkg");
+        fs::create_dir_all(&recipes).unwrap();
+        fs::write(root.join("recipes.stav"), descriptor).unwrap();
+        fs::write(recipes.join("package.stav"), recipe).unwrap();
+    }
+    fs::write(
+        base.join("recipes/routepkg/options.stav"),
+        "struct Options {\n  ## Include the extra output.\n  extras: Bool = false\n}\n",
+    )
+    .unwrap();
+    let enabled = overlays::ordered(
+        overlays::path_overlays(&BTreeMap::from([(
+            name("custom"),
+            Overlay {
+                source: OverlaySource::Path(overlay.clone()),
+                order: 0,
+                enable: true,
+            },
+        )]))
+        .unwrap(),
+    );
+    let (contributors, ignored) =
+        overlays::contributors(&enabled, &BTreeMap::from([(origin.clone(), core.clone())]));
+    assert!(ignored.is_empty());
+
+    let fallback = |output: &Name, version: &str, id: &str| {
+        let mut meta = meta_of(
+            output.as_str(),
+            version,
+            &[("extras", OptionValue::Bool(false))],
+        );
+        meta.origin = origin.clone();
+        entry(meta, id)
+    };
+    let published_extra = fallback(&extra, "2.0", "published-extra");
+    let published_removed = fallback(&removed, "1.0", "published-dev");
+    let indexes_for = |system_dep: Option<&Name>, initrd_dep: Option<&Name>| {
+        let mut consumer = meta_of("route-consumer", "1.0", &[]);
+        consumer
+            .depends
+            .extend(system_dep.map(|dep| dep.as_str().parse::<laft_core::Dep>().unwrap()));
+        let mut busybox = meta_of("busybox", "1.37.0", &[]);
+        busybox.variant = Variant::Static;
+        busybox
+            .depends
+            .extend(initrd_dep.map(|dep| dep.as_str().parse::<laft_core::Dep>().unwrap()));
+        let mut fsck = meta_of("e2fsprogs", "1.47.0", &[]);
+        fsck.variant = Variant::Static;
+        [
+            repo_index(
+                "core",
+                10,
+                vec![
+                    entry(meta_of("routepkg", "1.0", &[]), "origin"),
+                    published_removed.clone(),
+                    entry(consumer, "consumer"),
+                    entry(busybox, "busybox"),
+                    entry(fsck, "e2fsprogs"),
+                    entry(meta_of("linux", "6.12.0", &[]), "kernel"),
+                    entry(meta_of("intel-ucode", "20261001", &[]), "microcode"),
+                ],
+                BTreeMap::from([(origin.clone(), vec![bool_decl("extras", false)])]),
+                false,
+            ),
+            repo_index(
+                "fallback",
+                1,
+                vec![published_extra.clone()],
+                BTreeMap::new(),
+                false,
+            ),
+        ]
+    };
+    let indexes = indexes_for(None, Some(&doc));
+    let config_path = dir.path().join("system.stav");
+    fs::write(
+        &config_path,
+        r#"system {
+  fs "/" { device = "UUID=1", fstype = ext4 }
+  fs "/boot" { device = "UUID=2", fstype = vfat }
+  package.routepkg.extras = false
+  packages = [routepkg-doc]
+  view tools {
+    inherit = none
+    package.routepkg.extras = true
+    packages = [routepkg-doc, routepkg-extra]
+  }
+}
+"#,
+    )
+    .unwrap();
+    let discovery = laft_config::discover(
+        dir.path(),
+        &config_path,
+        &|_| Ok(Vec::new()),
+        LoadOptions {
+            allow_unsafe_permissions: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let declarations = crate::env::options_of(&indexes);
+    let prepared = discovery.prepare(&declarations).unwrap();
+    let values = &prepared.view_options()[&system];
+    let system_merged = overlays::merge_all(
+        &enabled,
+        contributors,
+        &BTreeMap::from([(core, base.clone())]),
+        &|origin| {
+            let mut selected = values.preferred.get(origin).cloned().unwrap_or_default();
+            if let Some(fixed) = values.fixed.get(origin) {
+                selected.extend(fixed.iter().map(|(k, v)| (k.clone(), v.value.clone())));
+            }
+            selected
+        },
+    )
+    .unwrap();
+    let merged = overlays::ViewMerges::of(system_merged, values, prepared.view_options()).unwrap();
+    let catalog = merged.output_catalog().unwrap();
+    assert_eq!(
+        catalog,
+        BTreeSet::from([origin.clone(), doc.clone(), extra.clone()])
+    );
+    let loaded = prepared
+        .finish(&|pkg| {
+            let name = pkg.name();
+            let indexed = indexes.iter().any(|repo| {
+                repo.accepted
+                    .index
+                    .packages
+                    .iter()
+                    .any(|p| &p.meta.name == name)
+            });
+            if catalog.contains(name) || indexed {
+                Ok(())
+            } else {
+                Err(PkgError {
+                    message: format!("unknown fixture package {name}"),
+                    help: None,
+                })
+            }
+        })
+        .unwrap();
+
+    // Route construction must not need to open recipe files after replay.
+    fs::remove_dir_all(base).unwrap();
+    fs::remove_dir_all(overlay).unwrap();
+    let system_routes = Routes::of(&merged.system, &indexes).unwrap();
+    let tools_routes = Routes::for_view(&merged.system, &merged.named()[&tools]).unwrap();
+    assert!(!system_routes.owns(&extra));
+    assert!(system_routes.get(&extra, variant).is_none());
+    assert_eq!(
+        tools_routes.get(&extra, variant).unwrap().recipe.name,
+        origin
+    );
+    for routes in [&system_routes, &tools_routes] {
+        assert_eq!(routes.get(&doc, variant).unwrap().recipe.name, origin);
+        assert!(routes.get(&removed, variant).is_none());
+    }
+    let overlays = OverlayInputs::of(&merged, &indexes).unwrap();
+    assert_eq!(overlays.origins.get(&extra).copied(), Some(&origin));
+    assert_eq!(overlays.origins.get(&removed).copied(), Some(&origin));
+
+    let host = laft_activate::Host {
+        cpu_vendor: Some("GenuineIntel".to_owned()),
+        ..Default::default()
+    };
+    let empty = InstalledMetas::default();
+    let resolved = resolve_route_fixture(
+        &indexes,
+        &loaded.config,
+        &loaded.options,
+        &merged,
+        &empty,
+        &host,
+    )
+    .expect("each closure can use outputs of its own merge");
+    for (closure, outputs, extras) in [
+        (&resolved.system, vec![&doc], false),
+        (&resolved.initrd, vec![&doc], false),
+        (&resolved.views[&tools], vec![&doc, &extra], true),
+    ] {
+        assert_eq!(closure.builds.len(), outputs.len(), "{}", closure.view);
+        for output in outputs {
+            assert!(!closure.packages.contains_key(output), "{}", closure.view);
+            let build = closure
+                .builds
+                .iter()
+                .find(|b| &b.buildable.name == output)
+                .unwrap();
+            assert_eq!(build.buildable.variant, variant);
+            assert_eq!(build.buildable.version.as_str(), "1.0");
+            assert_eq!(build.buildable.defaults["extras"], OptionValue::Bool(false));
+            assert_eq!(build.values["extras"], OptionValue::Bool(extras));
+        }
+    }
+
+    for (output, published) in [(&extra, &published_extra), (&removed, &published_removed)] {
+        let previous = fallback(output, "0.9", "installed-base");
+        let installed = InstalledMetas {
+            views: [SYSTEM, INITRD]
+                .into_iter()
+                .map(|view| {
+                    (
+                        view.to_owned(),
+                        BTreeMap::from([(output.clone(), (previous.id, previous.meta.clone()))]),
+                    )
+                })
+                .collect(),
+        };
+        for (view, consumer, code) in [
+            (SYSTEM, None, "S001"),
+            (SYSTEM, Some("route-consumer"), "S003"),
+            (INITRD, Some("busybox"), "S003"),
+        ] {
+            let indexes = indexes_for(
+                (consumer == Some("route-consumer")).then_some(output),
+                (view == INITRD).then_some(output),
+            );
+            let mut config = loaded.config.clone();
+            config.packages = if view == SYSTEM {
+                vec![request(
+                    consumer.unwrap_or(output.as_str()),
+                    "route fixture",
+                )]
+            } else {
+                Vec::new()
+            };
+            let mut control = config.clone();
+            control.views.clear();
+            let mut candidates = vec![
+                (&empty, published.id, &indexes[..]),
+                (&installed, previous.id, &indexes[..]),
+            ];
+            // The named-view output stays owned even without its fallback index.
+            if output == &extra {
+                candidates.push((&installed, previous.id, &indexes[..1]));
+            }
+            for (installed, base_id, indexes) in candidates {
+                let base = resolve_route_fixture(
+                    indexes,
+                    &control,
+                    &loaded.options,
+                    &overlays::ViewMerges::default(),
+                    installed,
+                    &host,
+                )
+                .expect("the base candidate really satisfies this closure without overlays");
+                let closure = if view == SYSTEM {
+                    &base.system
+                } else {
+                    &base.initrd
+                };
+                assert_eq!(closure.packages[output].candidate.id, base_id);
+
+                let failure = resolve_route_fixture(
+                    indexes,
+                    &config,
+                    &loaded.options,
+                    &merged,
+                    installed,
+                    &host,
+                )
+                .expect_err("an owned output with no route cannot fall back to base");
+                assert_eq!(failure.exit, crate::failure::exit::RESOLVE, "{failure:?}");
+                assert_eq!(failure.code.as_deref(), Some(code), "{failure:?}");
+                assert!(
+                    failure.message.contains(&format!("view {view:?}:")),
+                    "{failure:?}"
+                );
+                assert!(failure.message.contains(output.as_str()), "{failure:?}");
+                if let Some(consumer) = consumer {
+                    assert!(
+                        failure.context.iter().any(|line| line
+                            .trim_start()
+                            .strip_prefix("needed by ")
+                            .and_then(|line| line.split([' ', ':']).next())
+                            == Some(consumer)),
+                        "{failure:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn resolve_route_fixture<'i>(
+    indexes: &'i [RepoIndex],
+    config: &SystemConfig,
+    options: &BTreeMap<Name, laft_config::OptionValues>,
+    merged: &crate::overlays::ViewMerges,
+    installed: &'i InstalledMetas,
+    host: &laft_activate::Host,
+) -> Result<Resolved<'i>, Failure> {
+    let overlays = OverlayInputs::of(merged, indexes)?;
+    let context = ViewContext {
+        options,
+        buildable: &[],
+        allow_builds: false,
+        overlays: &overlays,
+    };
+    resolve(
+        &universe(indexes),
+        config,
+        &context,
+        &services(config)?,
+        installed,
+        &Upgrade::None,
+        host,
+    )
 }

@@ -14,6 +14,7 @@ use laft_svc::ServiceSet;
 
 use crate::env::RepoIndex;
 use crate::failure::Failure;
+use crate::overlays::{self, Routes, ViewMerges};
 
 /// The view name of the system view.
 pub(crate) const SYSTEM: &str = "system";
@@ -311,6 +312,75 @@ pub(crate) fn view_requests(
     (requests, alternatives)
 }
 
+/// Global overlay ownership and the options for building or reusing each
+/// owned output in a particular view.
+#[derive(Default)]
+pub(crate) struct OverlayInputs<'a> {
+    origins: BTreeMap<Name, &'a Name>,
+    system: BTreeMap<Name, laft_resolve::Overlaid>,
+    named: BTreeMap<Name, BTreeMap<Name, laft_resolve::Overlaid>>,
+    artifacts: BTreeSet<StoreId>,
+}
+
+impl<'a> OverlayInputs<'a> {
+    /// Projects each view's evaluated routes into build offers. Ownership
+    /// includes every view's outputs and the owner's indexed removed splits.
+    ///
+    /// # Errors
+    ///
+    /// Fails on invalid split names or conflicting ownership across origins.
+    pub(crate) fn of(merges: &'a ViewMerges, indexes: &[RepoIndex]) -> Result<Self, Failure> {
+        let system = Routes::of(&merges.system, indexes)?;
+        let mut origins = system.origins().clone();
+        let mut named = BTreeMap::new();
+        for (view, overrides) in merges.named() {
+            let routes = Routes::for_view(&merges.system, overrides)?;
+            for (name, &origin) in routes.origins() {
+                overlays::claim(&mut origins, name.clone(), origin)?;
+            }
+            named.insert(view.clone(), Self::offers(&routes));
+        }
+        Ok(Self {
+            origins,
+            system: Self::offers(&system),
+            named,
+            artifacts: BTreeSet::new(),
+        })
+    }
+
+    fn offers(routes: &Routes<'_>) -> BTreeMap<Name, laft_resolve::Overlaid> {
+        let mut offers = BTreeMap::<_, laft_resolve::Overlaid>::new();
+        for ((name, variant), route) in routes.outputs() {
+            let overlaid = offers
+                .entry(name.clone())
+                .or_insert_with(|| laft_resolve::Overlaid {
+                    overlays: route.source.contributors.overlays.clone(),
+                    ..Default::default()
+                });
+            overlaid.buildable.insert(
+                *variant,
+                Buildable {
+                    name: name.clone(),
+                    version: route.recipe.version.clone(),
+                    rev: route.recipe.rev,
+                    variant: *variant,
+                    defaults: route.source.defaults.clone(),
+                    replaces: Vec::new(),
+                },
+            );
+        }
+        offers
+    }
+
+    fn view(&self, name: &Name) -> BTreeMap<Name, laft_resolve::Overlaid> {
+        let mut overlaid = self.named.get(name).unwrap_or(&self.system).clone();
+        for output in self.origins.keys() {
+            overlaid.entry(output.clone()).or_default();
+        }
+        overlaid
+    }
+}
+
 /// What the views resolve with besides their requests.
 pub(crate) struct ViewContext<'a> {
     /// The fixed and preferred option values, by view name, the system
@@ -321,12 +391,8 @@ pub(crate) struct ViewContext<'a> {
     /// Whether the views may select a package that a recipe snapshot
     /// builds after the resolution.
     pub(crate) allow_builds: bool,
-    /// Merged ownership and eligible local artifacts, by output name.
-    pub(crate) overlaid: &'a BTreeMap<Name, laft_resolve::Overlaid>,
-    /// Recipe origins of the overlay-owned outputs, including removed splits.
-    pub(crate) overlay_origins: &'a BTreeMap<Name, &'a Name>,
-    /// Verified overlay IDs that ordinary resolution must not select.
-    pub(crate) overlay_artifacts: &'a BTreeSet<StoreId>,
+    /// Global overlay ownership, per-view offers and exact artifact evidence.
+    pub(crate) overlays: &'a OverlayInputs<'a>,
 }
 
 impl ViewContext<'_> {
@@ -345,11 +411,10 @@ impl ViewContext<'_> {
             .get(option_view)
             .map(option_request)
             .unwrap_or_default();
+        input.overlaid = self.overlays.view(option_view);
         let mut aliases = Vec::new();
-        for (name, &origin) in self.overlay_origins {
-            let Some(overlay) = self.overlaid.get(name) else {
-                continue;
-            };
+        for (name, &origin) in &self.overlays.origins {
+            let overlay = &input.overlaid[name];
             if name == origin {
                 continue;
             }
@@ -382,8 +447,7 @@ impl ViewContext<'_> {
         input.options.extend(aliases);
         input.buildable = self.buildable.to_vec();
         input.allow_builds = self.allow_builds;
-        input.overlaid = self.overlaid.clone();
-        input.overlay_artifacts = self.overlay_artifacts.clone();
+        input.overlay_artifacts = self.overlays.artifacts.clone();
         Ok(input)
     }
 }
@@ -395,10 +459,11 @@ impl ViewContext<'_> {
 /// so that a package in both closures, the kernel included, is built the
 /// same. When `allow_builds` is false, selecting a package that
 /// `buildable` can build fails with S011, and when it is true, the
-/// resolution carries the build requests to run. All views share the
-/// same overlay ownership and artifact evidence. Overlay outputs inherit
-/// their recipe's option settings in each view. Merged builds are explicit
-/// requests and do not depend on `allow_builds`.
+/// resolution carries the build requests to run. Each view uses its own
+/// overlay offers and reusable IDs but masks base packages for all owned
+/// names. The initrd uses system routes and its own installed state.
+/// Overlay outputs inherit their origin's option settings. Merged builds
+/// do not depend on `allow_builds`.
 pub(crate) fn resolve<'a>(
     universe: &Universe<'a>,
     config: &SystemConfig,

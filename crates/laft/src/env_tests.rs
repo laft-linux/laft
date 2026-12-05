@@ -637,12 +637,12 @@ fn typed_load_path_overlay_accepts_a_split_emitted_only_by_a_named_view() {
     let plain = "plain".parse().expect("a view name");
     assert!(loaded.config.views.contains_key(&plain));
     assert!(
-        !merged.named.contains_key(&plain),
+        !merged.named().contains_key(&plain),
         "reuse the system evaluation"
     );
 
     let named = merged
-        .named
+        .named()
         .get(&tools)
         .expect("retain the evaluated recipes for tools");
     let routes = overlays::Routes::of(named, &indexes).expect("tools routes");
