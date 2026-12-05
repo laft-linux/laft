@@ -765,3 +765,138 @@ fn a_followed_repository_named_local_owns_its_published_recipes() {
         "local"
     );
 }
+
+#[test]
+fn installed_metadata_requires_matching_store_id_and_package_name_in_every_view() {
+    use std::fs;
+
+    use laft_core::{Blake3Hash, to_canonical_json};
+    use laft_pkg::{Compression, Manifest, write_package};
+    use laft_store::{
+        GenerationInput, Init, PackageInput, PackageRecord, Plan, Transaction, ViewInput,
+    };
+
+    let dir = laft_test::tempdir();
+    let root = Root::new(dir.path());
+    let payload = laft_test::tempdir();
+    let view_name: Name = "workbench".parse().expect("a view name");
+    let kept = meta_of("kept", "1.0", &[]);
+    let subject = meta_of("subject", "1.0", &[]);
+    let lock = root.lock("test").expect("a temporary root lock");
+    let mut tx = Transaction::begin(
+        &lock,
+        &Plan {
+            command: "test".into(),
+            previous: None,
+            views: [view_name.clone()].into(),
+        },
+    )
+    .expect("the transaction begins");
+    let [(kept_input, kept_id), (subject_input, _)] = [&kept, &subject].map(|meta| {
+        let meta_json = meta.to_json().expect("valid metadata");
+        let manifest = Manifest::new(meta.identity(), Blake3Hash::of(&meta_json), vec![])
+            .expect("a valid manifest");
+        let path = dir.path().join(manifest.package().file_name());
+        let mut bytes = Vec::new();
+        write_package(
+            &mut bytes,
+            payload.path(),
+            meta,
+            &manifest,
+            Compression::DEVELOPMENT,
+        )
+        .expect("the package writes");
+        fs::write(&path, bytes).expect("a writable fixture directory");
+        let id = manifest.store_id();
+        let dir = tx.add(&path, &id).expect("the store accepts the package");
+        (
+            PackageInput {
+                dir,
+                reasons: vec![],
+            },
+            id,
+        )
+    });
+    let packages = vec![kept_input, subject_input];
+    let version = tx
+        .assemble_view(&ViewInput {
+            name: view_name.clone(),
+            packages: packages.clone(),
+            alternatives: BTreeMap::new(),
+            users: BTreeMap::new(),
+            groups: BTreeMap::new(),
+        })
+        .expect("the declared view assembles");
+    tx.assemble_generation(&GenerationInput {
+        packages: packages.clone(),
+        initrd_packages: packages,
+        carry_over: vec![],
+        alternatives: BTreeMap::new(),
+        views: BTreeMap::from([(view_name.clone(), version)]),
+        message: None,
+        laft_version: "0.1.0".into(),
+        arch: "x86_64-v3".into(),
+        init: Init {
+            backend: "runit".into(),
+            exec: vec!["/usr/bin/runit".into()],
+        },
+        config: b"{}\n".to_vec(),
+        config_files: vec![],
+        indexes: vec![],
+        etc: Default::default(),
+    })
+    .expect("the generation assembles");
+    let number = tx.close().expect("the transaction closes");
+    let mut generation = root
+        .generation(number)
+        .expect("the generation record loads");
+    let mut view = root
+        .view(&view_name, version)
+        .expect("the view record loads");
+
+    let mismatch_records = |records: &mut Vec<PackageRecord>| {
+        let record = records
+            .iter_mut()
+            .find(|record| record.name == subject.name)
+            .expect("the subject was recorded");
+        let wrong_name = PackageRecord {
+            name: "unrelated".parse().expect("a package name"),
+            ..record.clone()
+        };
+        record.id = kept_id;
+        records.push(wrong_name);
+    };
+    mismatch_records(&mut generation.packages);
+    mismatch_records(&mut generation.initrd_packages);
+    mismatch_records(&mut view.packages);
+
+    view.view_gen += 1;
+    let view_dir = root
+        .path()
+        .join("laft/views")
+        .join(view_name.as_str())
+        .join(view.view_gen.to_string());
+    fs::create_dir(&view_dir).expect("a fresh fixture view directory");
+    fs::write(
+        view_dir.join("view.json"),
+        to_canonical_json(&view).expect("the fixture view record serializes"),
+    )
+    .expect("the fixture view record writes");
+    generation.views.insert(view_name.clone(), view.view_gen);
+
+    let installed = InstalledMetas::of(&root, Some(&generation));
+    let expected = BTreeMap::from([(
+        kept.name.clone(),
+        Installed {
+            id: kept_id,
+            meta: &kept,
+        },
+    )]);
+    for name in [SYSTEM, INITRD, view_name.as_str()] {
+        assert_eq!(
+            installed.view(name),
+            expected,
+            "installed records for {name}"
+        );
+    }
+}

@@ -205,8 +205,12 @@ impl Store {
         self.load(dir_name).map(|(_, meta)| meta)
     }
 
-    /// Reads the manifest and the metadata of entry `dir_name`.
-    pub(crate) fn load(&self, dir_name: &str) -> Result<(Manifest, Meta)> {
+    /// Reads the validated manifest and metadata of entry `dir_name` together.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`Self::meta`] does.
+    pub fn load(&self, dir_name: &str) -> Result<(Manifest, Meta)> {
         let manifest = self.manifest(dir_name)?;
         let meta = self.meta_of(dir_name, &manifest)?;
         Ok((manifest, meta))

@@ -29,8 +29,8 @@ pub(crate) struct InstalledMetas {
 }
 
 impl InstalledMetas {
-    /// The installed packages of the system view and the declared views of
-    /// `generation`.
+    /// The installed packages of the system, initrd and declared views of
+    /// `generation` whose records match their store entries.
     pub(crate) fn of(root: &Root, generation: Option<&Generation>) -> Self {
         let mut views = BTreeMap::new();
         let Some(generation) = generation else {
@@ -40,7 +40,11 @@ impl InstalledMetas {
         let read = |records: &[laft_store::PackageRecord]| {
             records
                 .iter()
-                .filter_map(|p| Some((p.name.clone(), (p.id, store.meta(&p.dir).ok()?))))
+                .filter_map(|p| {
+                    let (manifest, meta) = store.load(&p.dir).ok()?;
+                    (manifest.store_id() == p.id && meta.name == p.name)
+                        .then(|| (p.name.clone(), (p.id, meta)))
+                })
                 .collect::<BTreeMap<_, _>>()
         };
         views.insert(SYSTEM.to_owned(), read(&generation.packages));
