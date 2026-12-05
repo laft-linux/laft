@@ -201,20 +201,14 @@ impl<'a> Sources<'a> {
             if !checked.insert(id) {
                 continue;
             }
-            let Some(info) = local.overlay_buildinfo(meta, id, repo_names) else {
-                continue;
-            };
-            if self
-                .overlays
-                .get(&meta.name, meta.variant)
-                .is_some_and(|route| {
-                    route.recipe.name == meta.origin
-                        && overlays::matches_artifact(route.source, meta, &info)
-                })
-            {
-                self.admission.allowed.insert(id);
-            } else {
-                self.admission.hidden.insert(id);
+            match self.overlays.artifact(local, id, meta, repo_names) {
+                Some(overlays::Artifact::Current) => {
+                    self.admission.allowed.insert(id);
+                }
+                Some(overlays::Artifact::Stale) => {
+                    self.admission.hidden.insert(id);
+                }
+                None => {}
             }
         }
         Ok(())

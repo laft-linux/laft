@@ -17,13 +17,14 @@ use std::path::{Path, PathBuf};
 
 use laft_build::{Evaluation, Recipe, Report, Repos};
 use laft_config::{Loaded, OverlaySource};
-use laft_core::{Name, OptionValue, Variant};
+use laft_core::{Name, OptionValue, StoreId, Variant};
 
 use laft_store::Lock;
 
 use crate::builds;
 use crate::env::{Env, RepoIndex, SyncMode};
 use crate::failure::{Failure, exit};
+use crate::local::Local;
 
 /// An overlaid name: who contributes to its recipe, and what merging
 /// gave.
@@ -72,6 +73,15 @@ pub(crate) fn matches_artifact(
             && recipe.recipe_inputs == Some(inputs)
             && output_names(recipe).is_ok_and(|names| names.contains(&meta.name))
     })
+}
+
+/// Verified overlay provenance and whether the current merged recipe can reuse it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Artifact {
+    /// The exact output matches the current merged recipe and variant.
+    Current,
+    /// The output came from an overlay but does not match a current route.
+    Stale,
 }
 
 /// Ownership by output name and executable routes by output and variant.
@@ -153,6 +163,29 @@ impl<'a> Routes<'a> {
             .filter_map(move |((name, output_variant), route)| {
                 (*output_variant == variant && route.recipe.name == *origin).then_some(name)
             })
+    }
+
+    /// Classifies a store ID using its published buildinfo, even with no
+    /// enabled overlays. Missing or unverified overlay provenance returns
+    /// `None`. The caller must supply metadata already verified for that ID
+    /// and all configured repository names, including disabled ones.
+    /// This does not authorize replacing the artifact in the local index.
+    pub(crate) fn artifact(
+        &self,
+        local: &Local,
+        id: StoreId,
+        meta: &laft_pkg::Meta,
+        repo_names: &BTreeSet<Name>,
+    ) -> Option<Artifact> {
+        let info = local.overlay_buildinfo(meta, id, repo_names)?;
+        let current = self.get(&meta.name, meta.variant).is_some_and(|route| {
+            route.recipe.name == meta.origin && matches_artifact(route.source, meta, &info)
+        });
+        Some(if current {
+            Artifact::Current
+        } else {
+            Artifact::Stale
+        })
     }
 
     /// The merged origin route for the requested output and variant.

@@ -747,6 +747,226 @@ fn every_closure_shares_overlay_ownership_and_verified_ids() {
 }
 
 #[test]
+fn published_overlay_buildinfo_controls_split_reuse() {
+    use std::fs;
+
+    use crate::local::Local;
+    use crate::overlays::{self, Artifact, Routes};
+    use laft_build::{Buildinfo, BuildinfoHost, Output, RepoState};
+    use laft_core::Blake3Hash;
+
+    let dir = laft_test::tempdir();
+    let core: Name = "core".parse().unwrap();
+    let custom: Name = "custom".parse().unwrap();
+    let origin: Name = "shell".parse().unwrap();
+    let base = dir.path().join("core");
+    let path = dir.path().join("custom");
+    for (root, descriptor, recipe) in [
+        (
+            &base,
+            "recipe_repo core {}\n",
+            r#"package shell {
+  version = "1.0"
+  summary = "Test shell"
+  license = [MIT]
+  source main {
+    url = ["https://example.org/shell.tar.gz"]
+    sha256 = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+  }
+  build custom {}
+}
+"#,
+        ),
+        (
+            &path,
+            "recipe_repo custom { extends = [\"core\"] }\n",
+            "package shell { subpackage extra { files = [\"usr/share/**\"] } }\n",
+        ),
+    ] {
+        let recipes = root.join("recipes/shell");
+        fs::create_dir_all(&recipes).unwrap();
+        fs::write(root.join("recipes.stav"), descriptor).unwrap();
+        fs::write(recipes.join("package.stav"), recipe).unwrap();
+    }
+    let enabled = overlays::ordered(
+        overlays::path_overlays(&BTreeMap::from([(
+            custom.clone(),
+            laft_config::Overlay {
+                source: laft_config::OverlaySource::Path(path),
+                order: 0,
+                enable: true,
+            },
+        )]))
+        .unwrap(),
+    );
+    let (contributors, ignored) =
+        overlays::contributors(&enabled, &BTreeMap::from([(origin.clone(), core.clone())]));
+    assert!(ignored.is_empty());
+    let merged = overlays::merge_all(
+        &enabled,
+        contributors,
+        &BTreeMap::from([(core.clone(), base)]),
+        &|_| BTreeMap::new(),
+    )
+    .unwrap();
+
+    let mut meta = meta_of("shell-extra", "1.0", &[]);
+    meta.origin = origin;
+    let name = &meta.name;
+    let current = entry(meta.clone(), "current split");
+    let stale = entry(meta.clone(), "stale split");
+    let published = entry(
+        Meta {
+            version: "2.0".parse().unwrap(),
+            ..meta.clone()
+        },
+        "published split",
+    );
+    let mut local_index = repo_index(
+        "local",
+        i64::MAX,
+        vec![stale.clone()],
+        BTreeMap::new(),
+        false,
+    );
+    local_index.implicit_local = true;
+    let indexes = [
+        repo_index("core", 1, vec![published.clone()], BTreeMap::new(), true),
+        local_index,
+    ];
+    let routes = Routes::of(&merged, &indexes[..1]).unwrap();
+    let route = routes
+        .get(name, meta.variant)
+        .expect("the split has a merged route");
+    let buildable = Buildable {
+        name: name.clone(),
+        version: route.recipe.version.clone(),
+        rev: route.recipe.rev,
+        variant: route.recipe.variant,
+        defaults: route.source.defaults.clone(),
+        replaces: Vec::new(),
+    };
+
+    let local = Local::of(dir.path());
+    let sidecars = dir.path().join("laft/local/buildinfo");
+    fs::create_dir_all(&sidecars).unwrap();
+    let write = |id: StoreId, info: &Buildinfo| {
+        fs::write(sidecars.join(format!("{id}.json")), info.to_json()).unwrap();
+    };
+    let mut info = Buildinfo::for_recipe(
+        route.recipe,
+        Blake3Hash::of(b"build key"),
+        BuildinfoHost {
+            laft_build: "test".into(),
+            kernel: "test".into(),
+            jobs: 1,
+            started: "2026-01-01T00:00:00Z".parse().unwrap(),
+            finished: "2026-01-01T00:00:01Z".parse().unwrap(),
+        },
+    );
+    assert!(info.recipe_inputs.is_some());
+    info.recipe_repos = route
+        .recipe
+        .repos
+        .iter()
+        .map(|repo| RepoState {
+            name: repo.clone(),
+            commit: None,
+            dirty: true,
+        })
+        .collect();
+    info.outputs.push(Output {
+        name: name.clone(),
+        variant: meta.variant,
+        id: current.id,
+        file: meta.identity().file_name(),
+    });
+    write(current.id, &info);
+    let wrong = entry(meta.clone(), "wrong split").id;
+    write(wrong, &info);
+    let mut old = info.clone();
+    old.outputs[0].id = stale.id;
+    old.recipe_inputs = Some(Blake3Hash::of(b"old recipe inputs"));
+    assert_ne!(old.recipe_inputs, info.recipe_inputs);
+    write(stale.id, &old);
+
+    let repo_names = BTreeSet::from([core.clone()]);
+    let disabled = Routes::default();
+    for (case, routes, indexes, id, expected) in [
+        (
+            "matching inputs",
+            &routes,
+            &indexes[..1],
+            current.id,
+            Some(current.id),
+        ),
+        ("stale inputs", &routes, &indexes[..], stale.id, None),
+        (
+            "overlay disabled",
+            &disabled,
+            &indexes[..1],
+            current.id,
+            Some(published.id),
+        ),
+    ] {
+        let artifact = routes.artifact(&local, id, &meta, &repo_names);
+        let installed = InstalledMetas {
+            views: BTreeMap::from([(
+                SYSTEM.to_owned(),
+                BTreeMap::from([(name.clone(), (id, meta.clone()))]),
+            )]),
+        };
+        let mut input = ResolveInput::new(SYSTEM);
+        input.installed = installed.view(SYSTEM);
+        input.requests = vec![request("shell-extra", "system.stav")];
+        if artifact.is_some() {
+            input.overlay_artifacts.insert(id);
+        }
+        if routes.owns(name) {
+            input.overlaid.insert(
+                name.clone(),
+                laft_resolve::Overlaid {
+                    overlays: route.source.contributors.overlays.clone(),
+                    buildable: BTreeMap::from([(meta.variant, buildable.clone())]),
+                    builds: matches!(&artifact, Some(Artifact::Current))
+                        .then_some(id)
+                        .into_iter()
+                        .collect(),
+                },
+            );
+        }
+        let resolved = universe(indexes).resolve(&input).unwrap();
+        assert_eq!(
+            resolved.packages.get(name).map(|p| p.candidate.id),
+            expected,
+            "{case}"
+        );
+        if let Some(expected) = expected {
+            assert!(resolved.builds.is_empty());
+            assert_eq!(resolved.packages[name].kept_installed, expected == id);
+        } else {
+            let [build] = resolved.builds.as_slice() else {
+                panic!("a stale split needs exactly one merged build");
+            };
+            assert_eq!(build.buildable, buildable);
+        }
+        if expected == Some(current.id) {
+            assert!(matches!(artifact, Some(Artifact::Current)));
+        } else {
+            assert!(matches!(artifact, Some(Artifact::Stale)));
+        }
+    }
+    assert!(routes.artifact(&local, wrong, &meta, &repo_names).is_none());
+    // A configured repo named custom need not have an accepted index to count as a repo.
+    let configured_with_disabled_repo = BTreeSet::from([core, custom]);
+    assert!(
+        disabled
+            .artifact(&local, current.id, &meta, &configured_with_disabled_repo)
+            .is_none()
+    );
+}
+
+#[test]
 fn a_followed_repository_named_local_owns_its_published_recipes() {
     let index = repo_index(
         "local",
