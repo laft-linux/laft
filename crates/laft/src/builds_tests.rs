@@ -4633,3 +4633,162 @@ fn disabled_overlays_hide_stale_runner_artifacts_without_masking_ordinary_offers
         .collect();
     assert_eq!(imported, BTreeSet::from([fallback.id, shared.id]));
 }
+
+#[test]
+fn an_unchanged_merged_split_reuses_its_build_until_the_overlay_install_changes() {
+    let dir = laft_test::tempdir();
+    let Some(Round {
+        env,
+        snapshots,
+        indexes,
+        hello,
+        ..
+    }) = round_of(dir.path())
+    else {
+        return;
+    };
+    let owner = &indexes[0].name;
+    let configured = conditional_hello(dir.path(), &hello, owner);
+    let [(_, base), (overlay_name, overlay_path)] = configured[&hello].roots.as_slice() else {
+        panic!("expected the base and overlay roots");
+    };
+    let overlay = overlays::Overlay {
+        name: overlay_name.clone(),
+        path: overlay_path.clone(),
+        extends: vec![owner.clone()],
+        names: BTreeSet::from([hello.clone()]),
+    };
+    let request = Request::of(&request_of("hello-tools", true), "system");
+    let recipe_path = overlay.path.join("recipes/hello/package.stav");
+    let recipe = fs::read_to_string(&recipe_path).unwrap();
+    let with_install = |payload: &str| {
+        let body = recipe.trim_end().strip_suffix('}').unwrap();
+        fs::write(
+            &recipe_path,
+            format!(
+                r#"{body}  phases {{
+    install = force("""
+      mkdir -p "$DESTDIR/usr/share/hello"
+      printf {payload} > "$DESTDIR/usr/share/hello/tools.txt"
+      """)
+  }}
+}}
+"#
+            ),
+        )
+        .unwrap();
+        overlays::merge_all(
+            std::slice::from_ref(&overlay),
+            BTreeMap::from([(hello.clone(), configured[&hello].contributors.clone())]),
+            &BTreeMap::from([(owner.clone(), base.clone())]),
+            &|_| request.values.clone(),
+        )
+        .expect("the overlay merges at the requested options")
+    };
+    let publication = Publication {
+        repo_names: BTreeSet::from([owner.clone()]),
+        ..Publication::default()
+    };
+    let run_merged = |merged: &overlays::Merged| {
+        let result = run(
+            &env,
+            std::slice::from_ref(&request),
+            system_sources(&snapshots, merged, &indexes),
+            &indexes,
+            &build_options(),
+            &BTreeMap::new(),
+            &publication,
+        )
+        .expect("the runner processes the merged request");
+        assert_eq!(result.names, std::slice::from_ref(&request.name));
+    };
+    let local = Local::of(env.root.path());
+    let index = || local.index().unwrap().expect("a local index");
+    let published_split = |index: &laft_index::Index| {
+        let splits: Vec<_> = index
+            .packages
+            .iter()
+            .filter(|entry| entry.meta.name == request.name)
+            .collect();
+        let [entry] = splits.as_slice() else {
+            panic!("expected exactly one published split, got {splits:?}");
+        };
+        assert_eq!(entry.meta.options, request.values);
+        assert_eq!(entry.meta.origin, hello);
+        (*entry).clone()
+    };
+    let local_repo = env.path("/laft/local");
+    let sidecar = |id| local_repo.join(format!("buildinfo/{id}.json"));
+    let check_payload = |entry: &laft_index::IndexEntry, bytes: &[u8], expected: &[u8]| {
+        assert_eq!(Blake3Hash::of(bytes), entry.blake3);
+        let package = laft_pkg::Reader::new(bytes).unwrap();
+        assert_eq!(package.manifest().store_id(), entry.id);
+        let unpacked = laft_test::tempdir();
+        package.unpack(unpacked.path()).unwrap();
+        assert_eq!(
+            fs::read(unpacked.path().join("usr/share/hello/tools.txt")).unwrap(),
+            expected
+        );
+    };
+    let expected_inputs = |merged: &overlays::Merged| {
+        merged[&hello]
+            .recipes
+            .iter()
+            .find(|recipe| recipe.variant == request.variant)
+            .unwrap()
+            .recipe_inputs
+            .expect("the merged recipe has input provenance")
+    };
+
+    let merged = with_install("first");
+    run_merged(&merged);
+    let original_index = index();
+    let original = published_split(&original_index);
+    let pool = local_repo.join(&original.file);
+    let original_pool = fs::read(&pool).unwrap();
+    check_payload(&original, &original_pool, b"first");
+    let original_sidecar = fs::read(sidecar(original.id)).unwrap();
+    let original_info = Buildinfo::from_json(&original_sidecar).unwrap();
+    assert_eq!(original_info.recipe_inputs, Some(expected_inputs(&merged)));
+    let out = BuildRoot::new(env.path("/laft/build"))
+        .out()
+        .join(original_info.file_name());
+    assert_eq!(fs::read(&out).unwrap(), original_sidecar);
+
+    // Rebuilding can reproduce the same package ID, but it replaces this buildinfo.
+    let sentinel = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+    File::options()
+        .write(true)
+        .open(&out)
+        .unwrap()
+        .set_modified(sentinel)
+        .unwrap();
+    let mtime = || fs::metadata(&out).unwrap().modified().unwrap();
+    assert_eq!(mtime(), sentinel);
+    run_merged(&merged);
+    assert_eq!(mtime(), sentinel, "the identical request rebuilt the split");
+    assert_eq!(fs::read(&out).unwrap(), original_sidecar);
+    assert_eq!(fs::read(sidecar(original.id)).unwrap(), original_sidecar);
+    assert_eq!(fs::read(&pool).unwrap(), original_pool);
+    assert_eq!(index(), original_index);
+
+    let changed = with_install("second");
+    run_merged(&changed);
+    assert_ne!(mtime(), sentinel, "the changed overlay did not rebuild");
+    let new_index = index();
+    assert_eq!(new_index.generation, original_index.generation + 1);
+    let rebuilt = published_split(&new_index);
+    assert_eq!(rebuilt.meta.identity(), original.meta.identity());
+    assert_ne!(rebuilt.id, original.id);
+    let new_sidecar = fs::read(sidecar(rebuilt.id)).unwrap();
+    assert_eq!(fs::read(&out).unwrap(), new_sidecar);
+    let new_info = Buildinfo::from_json(&new_sidecar).unwrap();
+    assert_ne!(new_info.build_key, original_info.build_key);
+    assert_ne!(new_info.recipe_inputs, original_info.recipe_inputs);
+    assert_eq!(new_info.recipe_inputs, Some(expected_inputs(&changed)));
+    check_payload(
+        &rebuilt,
+        &fs::read(local_repo.join(&rebuilt.file)).unwrap(),
+        b"second",
+    );
+}
