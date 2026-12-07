@@ -35,15 +35,20 @@ impl RecipeCapture<'_> {
 /// Captures contributing repositories before checking that their current
 /// inputs still render the supplied recipe. Finish only after copying inputs.
 pub(crate) fn capture_recipe<'a>(repos: &'a Repos, recipe: &Recipe) -> RecipeCapture<'a> {
+    let merged = repos
+        .replacement(&recipe.name)
+        .is_ok_and(|winner| winner.is_none());
     let contributors: Vec<_> = repos
         .repos()
         .iter()
         .filter(|repo| {
-            let dir = repo.path.join("recipes").join(recipe.name.as_str());
             recipe.repos.contains(&repo.name)
-                || ["package.stav", "options.stav"]
-                    .iter()
-                    .any(|file| dir.join(file).try_exists().unwrap_or(true))
+                || (merged && {
+                    let dir = repo.path.join("recipes").join(recipe.name.as_str());
+                    ["package.stav", "options.stav"]
+                        .iter()
+                        .any(|file| dir.join(file).try_exists().unwrap_or(true))
+                })
         })
         .collect();
     let mut warned = vec![false; contributors.len()];

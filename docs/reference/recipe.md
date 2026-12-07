@@ -240,9 +240,13 @@ The identity of a recipe repository.
 |---|---|---|---|
 | `arch` | `Set<Str> where nonEmpty` | `["x86_64-v3"]` | Architectures this repository builds for. |
 | `extends` | `List<Str>` | `[]` | Recipe repositories whose recipes this one overrides or depends on. |
-| `replace` | `Set<Pkg>` | `[]` | Bare recipe names declared as replacements. The declaration does not yet change recipe evaluation. |
+| `replace` | `Set<Pkg>` | `[]` | Bare recipe names to replace instead of merging. |
 | `toolchain_epoch` | `Int where 0..=1000000` | `0` | Incrementing it forces a rebuild of every package in the repository. |
 | `source_mirrors` | `List<Str>` | `[]` | Content addressed source mirrors, tried after a source's own URLs. |
+
+A replacement must have a `package.stav` in the overlay and a recipe of the same name in a repository it extends. Otherwise the builder reports `R023`. The replacement is a complete recipe. It inherits no fields, patches or option declarations from the base.
+
+When a later overlay also has a `package.stav` for that recipe, only the later recipe is used. It must also define a complete recipe, even if it does not declare `replace`. `BW116` names the ignored overlays and the winner. An overlay with only `options.stav` cannot win or add options to a replacement. Recipes not listed for replacement still merge normally.
 
 ## Stage files
 

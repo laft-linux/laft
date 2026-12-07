@@ -15,7 +15,7 @@ use crate::recipe::{
     Source, Split, Subpackage, Update, Vendor, VendorKind,
 };
 use crate::record;
-use crate::repo::RecipeRepo;
+use crate::repo::{RecipeRepo, Repos};
 use crate::schema::{self, Build};
 use crate::style::{self, StyleInput};
 use crate::target::{ARCH, Target};
@@ -27,9 +27,8 @@ pub(crate) struct Cx<'a> {
     pub(crate) target: Target,
     /// The contributing repositories, lowest priority first.
     pub(crate) repos: &'a [&'a RecipeRepo],
-    /// Every repository of the run, lowest priority first, which the
-    /// options of any package this one depends on come from.
-    pub(crate) all_repos: &'a [&'a RecipeRepo],
+    /// The full stack, which selects option sources for dependencies.
+    pub(crate) all_repos: &'a Repos,
     pub(crate) found: Vec<FileDiagnostic>,
 }
 
@@ -388,7 +387,14 @@ fn check_constraints(cx: &mut Cx<'_>, keys: &[&str], deps: &[PkgRef]) {
         if dep.options().is_empty() {
             continue;
         }
-        let (decls, found) = options::declarations(cx.all_repos, dep.name());
+        let roots = match cx.all_repos.option_roots(dep.name()) {
+            Ok(roots) => roots,
+            Err(problem) => {
+                cx.error(keys, problem.code, problem.message);
+                continue;
+            }
+        };
+        let (decls, found) = options::declarations(&roots, dep.name());
         match &decls {
             Some(decls) if found.is_empty() => {
                 for constraint in dep.options().as_slice() {
@@ -398,7 +404,7 @@ fn check_constraints(cx: &mut Cx<'_>, keys: &[&str], deps: &[PkgRef]) {
                 }
             }
             Some(_) => cx.absorb(found),
-            None if found.is_empty() && declares_recipe(cx, dep.name()) => {
+            None if found.is_empty() && declares_recipe(&roots, dep.name()) => {
                 for constraint in dep.options().as_slice() {
                     cx.error(
                         keys,
@@ -434,9 +440,9 @@ fn reject_constraints(cx: &mut Cx<'_>, keys: &[&str], refs: &[PkgRef], what: &st
     }
 }
 
-/// Whether any repository of the run holds a recipe of `name`.
-fn declares_recipe(cx: &Cx<'_>, name: &Name) -> bool {
-    cx.all_repos.iter().any(|r| {
+/// Whether the selected repositories hold a recipe of `name`.
+fn declares_recipe(repos: &[&RecipeRepo], name: &Name) -> bool {
+    repos.iter().any(|r| {
         r.path
             .join(RECIPES)
             .join(name.as_str())

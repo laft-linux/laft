@@ -99,9 +99,9 @@ pub struct PublishSet {
 /// An ordered set of recipe repositories, lowest priority first, and the
 /// packages they define.
 ///
-/// A package is evaluated from its recipe in every repository that has
-/// one, as one Stav root in repository order, so a later repository is an
-/// overlay that merges into the earlier recipes.
+/// Normally the recipes of a package merge in repository order as one Stav
+/// root. When a repository declares a replacement, only the last repository
+/// with a recipe for the package is used.
 ///
 /// ```
 /// use laft_build::Repos;
@@ -137,7 +137,7 @@ pub struct Evaluation {
     /// The recipes, `dynamic` before `static`. A package that does not
     /// build for this architecture has none.
     pub recipes: Vec<Recipe>,
-    /// The warnings of the language. It holds no errors.
+    /// Recipe selection and language warnings. This report holds no errors.
     pub warnings: Report,
 }
 
@@ -160,15 +160,19 @@ impl Repos {
     /// Returns the [`Report`] of a descriptor that does not evaluate, or
     /// the problems `R004` (a missing or invalid descriptor, a repository
     /// name used twice, or `extends` naming a repository that is not
-    /// earlier in the list) and `R003` (a recipe directory whose name is
-    /// not a package name).
+    /// earlier in the list), `R003` (a recipe directory whose name is
+    /// not a package name) and `R023` (a replacement without its own
+    /// recipe file or a recipe in an earlier repository it extends).
     pub fn open(paths: &[impl AsRef<Path>]) -> Result<Self, Error> {
         Self::open_ordered(paths.iter().map(|path| (path.as_ref(), None)))
     }
 
     /// Opens recipe repositories in merge order, with optional explicit names.
     /// A named root uses the supplied name and order instead of its descriptor
-    /// name and `extends`. Bare roots must extend only earlier roots.
+    /// name and `extends` for ordering. Bare roots must extend only earlier
+    /// roots. A named root can be inventoried without its bases. When reading
+    /// a recipe or its options, a replacement must match a recipe in an
+    /// earlier root whose supplied name is in the replacing root's `extends`.
     ///
     /// # Errors
     ///
@@ -202,8 +206,9 @@ impl Repos {
         Self::collect(repos, named, problems)
     }
 
-    /// Opens `repos` in merge order under their supplied names. Descriptor
-    /// `extends` is not checked because the caller chooses the roots.
+    /// Opens `repos` in merge order under their supplied names. As in
+    /// [`Repos::open_ordered`], replacement membership is checked when a
+    /// recipe or its options are read, not during inventory.
     ///
     /// # Errors
     ///
@@ -268,7 +273,22 @@ impl Repos {
                 ));
             }
             let index = repos.len();
-            for name in recipe_dirs(&repo.path, &mut problems) {
+            let local = recipe_dirs(&repo.path, &mut problems);
+            for name in &repo.replace {
+                if local.binary_search(name).is_err() {
+                    problems.push(Problem::new(
+                        "R023",
+                        format!(
+                            "recipe repository {} replaces {name} but has no {RECIPES}/{name}/{RECIPE_FILE}",
+                            repo.name
+                        ),
+                    ));
+                } else if !named.contains(&repo.name) {
+                    let earlier = packages.get(name).into_iter().flatten().map(|&i| &repos[i]);
+                    problems.extend(replacement_base_problem(&repo, name, earlier));
+                }
+            }
+            for name in local {
                 packages.entry(name).or_default().push(index);
             }
             repos.push(repo);
@@ -290,26 +310,21 @@ impl Repos {
         &self.repos
     }
 
-    /// The option declarations of the package `name`, from the
-    /// `options.stav` files of every repository that contributes to it, or
-    /// `None` when no repository ships one for it.
+    /// The option declarations of the package `name`, merged from its
+    /// `options.stav` files, or read only from the winning repository for
+    /// a replacement. Returns `None` when no selected file exists.
     ///
     /// # Errors
     ///
-    /// Returns the `R071` and `R072` problems of a file that breaks a
-    /// rule of the option grammar.
+    /// Returns `R023` for an invalid replacement, or `R071` and `R072`
+    /// for an options file that breaks a rule of the option grammar.
     pub fn options(&self, name: &Name) -> Result<Option<PackageOptions>, Error> {
-        let all: Vec<&RecipeRepo> = self.repos.iter().collect();
-        let (declared, found) = options::declarations(&all, name);
-        if !found.is_empty() {
-            return Err(Error::Problems(
-                found
-                    .into_iter()
-                    .map(|f| Problem::new(f.diagnostic.code, f.diagnostic.message))
-                    .collect(),
-            ));
-        }
-        Ok(declared.map(|decls| PackageOptions {
+        self.package_options(name).map_err(Error::Problems)
+    }
+
+    fn package_options(&self, name: &Name) -> Result<Option<PackageOptions>, Vec<Problem>> {
+        let roots = self.option_roots(name).map_err(|problem| vec![problem])?;
+        Ok(read_options(&roots, name)?.map(|decls| PackageOptions {
             declarations: decls.to_index(),
         }))
     }
@@ -319,27 +334,23 @@ impl Repos {
     ///
     /// # Errors
     ///
-    /// Returns the `R071` and `R072` problems of any `options.stav`.
+    /// Returns the problems described by [`Repos::options`].
     pub fn option_declarations(&self) -> Result<BTreeMap<Name, Vec<OptionDecl>>, Error> {
-        let all: Vec<&RecipeRepo> = self.repos.iter().collect();
         let mut out = BTreeMap::new();
         let mut problems = Vec::new();
         for name in self.packages.keys() {
-            let (declared, found) = options::declarations(&all, name);
-            problems.extend(found);
-            if let Some(decls) = declared {
-                out.insert(name.clone(), decls.to_index());
+            match self.package_options(name) {
+                Ok(Some(options)) => {
+                    out.insert(name.clone(), options.declarations);
+                }
+                Ok(None) => {}
+                Err(found) => problems.extend(found),
             }
         }
         if problems.is_empty() {
             Ok(out)
         } else {
-            Err(Error::Problems(
-                problems
-                    .into_iter()
-                    .map(|f| Problem::new(f.diagnostic.code, f.diagnostic.message))
-                    .collect(),
-            ))
+            Err(Error::Problems(problems))
         }
     }
 
@@ -349,13 +360,69 @@ impl Repos {
     }
 
     /// The repositories that have a recipe for the package `name`, lowest
-    /// priority first.
+    /// priority first, including recipes ignored in favor of a replacement.
     pub fn repos_with(&self, name: &Name) -> impl Iterator<Item = &RecipeRepo> {
         self.packages
             .get(name)
             .into_iter()
             .flatten()
             .map(|&index| &self.repos[index])
+    }
+
+    /// The single effective repository for a replacement, or `None` if
+    /// the recipes merge. Validate named roots here because they can be
+    /// collected with only the bases needed for a particular origin.
+    pub(crate) fn replacement(&self, name: &Name) -> Result<Option<&RecipeRepo>, Problem> {
+        let Some(indices) = self.packages.get(name) else {
+            return Ok(None);
+        };
+        let mut replaced = false;
+        for (pos, &index) in indices.iter().enumerate() {
+            let repo = &self.repos[index];
+            if repo.replace.contains(name) {
+                if self.named.contains(&repo.name) {
+                    let earlier = indices[..pos].iter().map(|&i| &self.repos[i]);
+                    if let Some(problem) = replacement_base_problem(repo, name, earlier) {
+                        return Err(problem);
+                    }
+                }
+                replaced = true;
+            }
+        }
+        Ok(indices.last().filter(|_| replaced).map(|&i| &self.repos[i]))
+    }
+
+    /// The roots to consult for a package's options. An ordinary package
+    /// can get options from a repository without a `package.stav` for it.
+    pub(crate) fn option_roots(&self, name: &Name) -> Result<Vec<&RecipeRepo>, Problem> {
+        Ok(self.option_roots_for(self.replacement(name)?))
+    }
+
+    fn option_roots_for<'a>(&'a self, replacement: Option<&'a RecipeRepo>) -> Vec<&'a RecipeRepo> {
+        replacement.map_or_else(|| self.repos.iter().collect(), |winner| vec![winner])
+    }
+
+    fn replacement_warning(&self, name: &Name, winner: &RecipeRepo) -> Option<FileDiagnostic> {
+        let ignored = self
+            .repos_with(name)
+            .filter(|repo| repo.name != winner.name && !repo.extends.is_empty())
+            .map(|repo| repo.name.as_str())
+            .collect::<Vec<_>>();
+        if ignored.is_empty() {
+            return None;
+        }
+        Some(FileDiagnostic {
+            file: None,
+            diagnostic: Diagnostic::warning(
+                "BW116",
+                Span { start: 0, end: 0 },
+                format!(
+                    "using the complete recipe for {name} from {} and ignoring overlays {}",
+                    winner.name,
+                    ignored.join(", ")
+                ),
+            ),
+        })
     }
 
     /// The host path of the file at the sandbox path `path`, which is below
@@ -385,10 +452,10 @@ impl Repos {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Problems`] for a package no repository defines, and
-    /// otherwise a [`Report`] with every error found, together with the
-    /// warnings, when the recipe does not type check or evaluate, or when
-    /// it breaks one of the recipe rules of the crate documentation.
+    /// Returns [`Error::Problems`] for a package no repository defines, an
+    /// invalid replacement or invalid option declarations. Returns a [`Report`]
+    /// when the recipe does not type check or evaluate, or when it breaks
+    /// one of the recipe rules of the crate documentation.
     pub fn evaluate(&self, name: &Name) -> Result<Evaluation, Error> {
         self.evaluate_with(name, &BTreeMap::new())
     }
@@ -412,17 +479,15 @@ impl Repos {
                 format!("no recipe repository defines package {name}"),
             )]));
         };
-        let repos: Vec<&RecipeRepo> = indices.iter().map(|&i| &self.repos[i]).collect();
-        let all: Vec<&RecipeRepo> = self.repos.iter().collect();
-        let (declared, found) = options::declarations(&all, name);
-        if !found.is_empty() {
-            return Err(Error::Problems(
-                found
-                    .into_iter()
-                    .map(|f| Problem::new(f.diagnostic.code, f.diagnostic.message))
-                    .collect(),
-            ));
-        }
+        let replacement = self
+            .replacement(name)
+            .map_err(|problem| Error::Problems(vec![problem]))?;
+        let repos: Vec<_> = replacement.map_or_else(
+            || indices.iter().map(|&i| &self.repos[i]).collect(),
+            |winner| vec![winner],
+        );
+        let option_roots = self.option_roots_for(replacement);
+        let declared = read_options(&option_roots, name).map_err(Error::Problems)?;
         let bad = match &declared {
             Some(decls) => decls.problems(&format!("the build of {name}"), set),
             None if set.is_empty() => Vec::new(),
@@ -448,16 +513,28 @@ impl Repos {
                 .collect(),
             roots.iter().map(ImportRoot::new).collect(),
         );
-        let checked = stav::check(&host, &spec).map_err(|e| Error::Report(own_codes(&e)))?;
-        let first = evaluate_variant(
-            &checked,
-            name,
-            &repos,
-            &all,
-            Variant::Dynamic,
-            declared.as_ref(),
-            set,
-        )?;
+        let warning = replacement.and_then(|winner| self.replacement_warning(name, winner));
+        let report_error = |report: Report| {
+            if let Some(warning) = &warning {
+                Error::Report(report.with_items(report.iter().cloned().chain([warning.clone()])))
+            } else {
+                Error::Report(report)
+            }
+        };
+        let checked = stav::check(&host, &spec).map_err(|e| report_error(own_codes(&e)))?;
+        let evaluate = |variant| {
+            evaluate_variant(
+                &checked,
+                name,
+                &repos,
+                self,
+                variant,
+                declared.as_ref(),
+                set,
+            )
+            .map_err(report_error)
+        };
+        let first = evaluate(Variant::Dynamic)?;
         let mut recipes = Vec::new();
         let builds = convert::builds_for_arch(&repos, first.arch.as_deref());
         for variant in first.variants.iter().copied().collect::<BTreeSet<_>>() {
@@ -467,38 +544,59 @@ impl Repos {
             let recipe = if variant == Variant::Dynamic {
                 first.recipe.clone()
             } else {
-                evaluate_variant(
-                    &checked,
-                    name,
-                    &repos,
-                    &all,
-                    variant,
-                    declared.as_ref(),
-                    set,
-                )?
-                .recipe
+                evaluate(variant)?.recipe
             };
             recipes.push(recipe);
         }
-        let warnings = checked.diagnostics(checked.warnings().iter().cloned());
+        let warnings = checked.diagnostics(checked.warnings().iter().cloned().chain(warning));
         Ok(Evaluation { recipes, warnings })
     }
 }
 
+fn replacement_base_problem<'a>(
+    repo: &RecipeRepo,
+    name: &Name,
+    earlier: impl IntoIterator<Item = &'a RecipeRepo>,
+) -> Option<Problem> {
+    (!earlier.into_iter().any(|base| repo.extends.contains(&base.name))).then(|| {
+        Problem::new(
+            "R023",
+            format!(
+                "recipe repository {} replaces {name} but no earlier repository it extends has a recipe for {name}",
+                repo.name
+            ),
+        )
+    })
+}
+
+fn read_options(
+    roots: &[&RecipeRepo],
+    name: &Name,
+) -> Result<Option<options::Declarations>, Vec<Problem>> {
+    let (declared, found) = options::declarations(roots, name);
+    if found.is_empty() {
+        Ok(declared)
+    } else {
+        Err(found
+            .into_iter()
+            .map(|f| Problem::new(f.diagnostic.code, f.diagnostic.message))
+            .collect())
+    }
+}
+
 /// Evaluates the checked recipe of `name` for `variant`, checks it against
-/// the recipe rules and converts it. `repos` are the repositories that
-/// contribute to the package and `all` every repository of the run, whose
-/// recipes the dependencies may name. `declared` and `set` are the option
-/// declarations of the package and the values of this evaluation.
+/// the recipe rules and converts it. `repos` are the effective recipe
+/// repositories and `all` is the full stack used for dependency checks.
+/// `declared_options` and `set` are the declarations and chosen values.
 fn evaluate_variant(
     checked: &Checked,
     name: &Name,
     repos: &[&RecipeRepo],
-    all: &[&RecipeRepo],
+    all: &Repos,
     variant: Variant,
     declared_options: Option<&options::Declarations>,
     set: &BTreeMap<String, OptionValue>,
-) -> Result<OneVariant, Error> {
+) -> Result<OneVariant, Report> {
     let target = Target::new(variant);
     let mut values = target.values();
     if let Some(decls) = declared_options {
@@ -506,9 +604,7 @@ fn evaluate_variant(
     }
     // The errors of any step are reported with the warnings of the check.
     let failed = |errors: Vec<FileDiagnostic>| {
-        Error::Report(
-            checked.diagnostics(errors.into_iter().chain(checked.warnings().iter().cloned())),
-        )
+        checked.diagnostics(errors.into_iter().chain(checked.warnings().iter().cloned()))
     };
     let evaluated = checked
         .eval_with(&Limits::default(), &values)

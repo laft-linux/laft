@@ -239,6 +239,50 @@ fn options_only_overlays_are_captured_without_changing_recipe_contributors() {
 }
 
 #[test]
+fn replacement_buildinfo_records_only_the_winning_repository() {
+    let dir = laft_test::tempdir();
+    let base = dir.path().join("base");
+    repo(&base);
+    let winner = support::write_repo(
+        &dir.path().join("winner"),
+        "winner",
+        "  extends = [\"core\"]\n  replace = [hello]\n",
+        &[(
+            "recipes/hello/package.stav",
+            &support::recipe("hello", "  empty = true\n  build custom {}\n"),
+        )],
+    );
+    let options_only = support::write_repo(
+        &dir.path().join("options-only"),
+        "options-only",
+        "  extends = [\"core\"]\n",
+        &[(
+            "recipes/hello/options.stav",
+            "struct Options {\n  ## Enable the extra feature.\n  feature: Bool = true\n}\n",
+        )],
+    );
+    let repos = Repos::open(&[base, winner, options_only]).expect("the recipe stack opens");
+    let recipe = support::evaluate(&repos, "hello").remove(0);
+    assert!(recipe.option_values.is_empty());
+    let root = BuildRoot::new(dir.path().join("build"));
+    let sources = sources(&root);
+    let builder = Builder::new(&repos, &sources, &root, Mode::View(dir.path().join("usr")));
+    let inputs = builder
+        .key_inputs(&recipe)
+        .expect("the recipe has valid inputs");
+    let outcome = builder
+        .build(&recipe, &inputs, None)
+        .expect("the replacement builds");
+    let names: Vec<_> = outcome
+        .buildinfo
+        .recipe_repos
+        .iter()
+        .map(|state| state.name.as_str())
+        .collect();
+    assert_eq!(names, ["winner"]);
+}
+
+#[test]
 fn retained_recipes_from_restored_inputs_never_record_clean_provenance() {
     for influence in ["script", "import", "descriptor", "options"] {
         let dir = laft_test::tempdir();

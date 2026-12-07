@@ -11,8 +11,9 @@
 //! Building a set of recipes takes these steps:
 //!
 //! 1. [`Repos::open`] reads the recipe repositories, lowest priority
-//!    first. A later repository is an overlay: its recipe for a package
-//!    merges into the earlier ones through Stav merging.
+//!    first. Recipes for the same package normally merge in that order.
+//!    If a repository declares `replace` for the package, only the last
+//!    recipe for that name is used.
 //! 2. [`Repos::evaluate`] evaluates one package for each variant it
 //!    builds, checks it and converts it into a [`Recipe`], with the build
 //!    style rendered into phase scripts and the whole environment
@@ -87,6 +88,8 @@
 //! | `R020` | a reference to a package of the run in a variant it does not build |
 //! | `R021` | a reference that no recipe of the run and no published package satisfies |
 //! | `R022` | more than one recipe of the run for the same package and variant, reported once with their repositories |
+//! | `R023` | a replacement without its own recipe file or a matching recipe in an earlier repository it extends |
+//! | `BW116` | an earlier overlay ignored in favor of the last complete recipe for a replaced name |
 //! | `R073` | a build that was asked for an option the recipe does not declare, or a tag the option does not have, or an option constraint in a dependency that the package it names does not declare |
 //! | `B010` | dirty items that depend on each other in a cycle |
 //!

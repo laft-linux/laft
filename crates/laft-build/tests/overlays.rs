@@ -177,6 +177,257 @@ fn a_descriptor_rejects_a_qualified_replacement_recipe_name() {
     assert!(problems[0].message.contains("ripgrep:static"));
 }
 
+const DEMO_RECIPE: &str = "recipes/demo/package.stav";
+const REPLACE_DEMO: &str = "  extends = [\"core\"]\n  replace = [demo]\n";
+
+#[test]
+fn a_replacement_recipe_is_independent_of_base_changes() {
+    let dir = laft_test::tempdir();
+    let base_recipe = |value: &str| {
+        support::recipe(
+            "demo",
+            &format!(
+                "{}  build custom {{}}\n  patches = [./base.patch]\n  env = {{ BASE_ONLY = \"{value}\" }}\n",
+                support::SOURCE,
+            ),
+        )
+    };
+    let core = support::write_repo(
+        &dir.path().join("core"),
+        "core",
+        "",
+        &[
+            (DEMO_RECIPE, &base_recipe("before")),
+            ("recipes/demo/base.patch", "base\n"),
+            (
+                "recipes/demo/options.stav",
+                "struct Options {\n  ## Enable the base feature.\n  feature: Bool = true\n}\n",
+            ),
+            (
+                "recipes/other/package.stav",
+                &support::recipe("other", "  empty = true\n  build custom {}\n"),
+            ),
+        ],
+    );
+    let earlier = support::write_repo(
+        &dir.path().join("earlier"),
+        "earlier",
+        "  extends = [\"core\"]\n",
+        &[(
+            DEMO_RECIPE,
+            "package demo {\n  env = { EARLIER_ONLY = \"earlier\" }\n}\n",
+        )],
+    );
+    let personal = support::write_repo(
+        &dir.path().join("personal"),
+        "personal",
+        REPLACE_DEMO,
+        &[
+            (
+                DEMO_RECIPE,
+                &support::recipe(
+                    "demo",
+                    &format!(
+                        "{}  build custom {{}}\n  patches = [./replacement.patch]\n",
+                        support::SOURCE,
+                    ),
+                ),
+            ),
+            ("recipes/demo/replacement.patch", "replacement\n"),
+            (
+                "recipes/other/package.stav",
+                "package other {\n  env = { OVERLAY_VALUE = \"personal\" }\n}\n",
+            ),
+        ],
+    );
+    let open = || Repos::open(&[&core, &earlier, &personal]).expect("the repositories open");
+    let repos = open();
+    let before = support::evaluate(&repos, "demo");
+    assert!(!before.is_empty(), "the replacement builds a recipe");
+    for recipe in &before {
+        assert_eq!(recipe.repos, [support::name("personal")]);
+        assert_eq!(recipe.env["RECIPE"], "/build/recipes/personal/demo");
+        let patches: Vec<_> = recipe
+            .patches
+            .iter()
+            .map(|patch| patch.path.as_str())
+            .collect();
+        assert_eq!(patches, ["/build/recipes/personal/demo/replacement.patch"]);
+        assert!(recipe.option_values.is_empty());
+        assert!(!recipe.env.contains_key("BASE_ONLY"));
+        assert!(!recipe.env.contains_key("EARLIER_ONLY"));
+        assert!(recipe.recipe_inputs.is_some());
+    }
+    let other = support::evaluate(&repos, "other");
+    let other = other.first().expect("the ordinary recipe builds");
+    assert_eq!(
+        other.repos,
+        [support::name("core"), support::name("personal")]
+    );
+    assert_eq!(other.env["RECIPE"], "/build/recipes/core/other");
+    assert_eq!(other.env["OVERLAY_VALUE"], "personal");
+
+    std::fs::write(core.join(DEMO_RECIPE), base_recipe("after")).expect("the base is writable");
+    let after = support::evaluate(&open(), "demo");
+    assert_eq!(
+        after, before,
+        "changing the base does not change the replacement"
+    );
+}
+
+#[test]
+fn a_later_ordinary_overlay_wins_over_a_replacement() {
+    let dir = laft_test::tempdir();
+    let write = |repo: &str, descriptor: &str, key: &str| {
+        let recipe = support::recipe(
+            "demo",
+            &format!(
+                "{}  build custom {{}}\n  env = {{ {key} = \"{repo}\" }}\n",
+                support::SOURCE,
+            ),
+        );
+        support::write_repo(
+            &dir.path().join(repo),
+            repo,
+            descriptor,
+            &[(DEMO_RECIPE, &recipe)],
+        )
+    };
+    let core = write("core", "", "BASE_ONLY");
+    let personal = write("personal", REPLACE_DEMO, "REPLACEMENT_ONLY");
+    let local = write("local", "  extends = [\"core\"]\n", "WINNER_ONLY");
+    let repos = Repos::open(&[core, personal, local]).expect("the repositories open");
+    let evaluated = repos
+        .evaluate(&support::name("demo"))
+        .expect("the winning recipe evaluates");
+    let warnings = &evaluated.warnings;
+    assert!(
+        warnings.iter().any(|item| {
+            let diagnostic = &item.diagnostic;
+            diagnostic.code == "BW116"
+                && diagnostic.message.contains("personal")
+                && diagnostic.message.contains("local")
+        }),
+        "expected BW116 to name the ignored overlay and its winner:\n{warnings}"
+    );
+    assert!(!evaluated.recipes.is_empty(), "the winner builds a recipe");
+    for recipe in &evaluated.recipes {
+        assert_eq!(recipe.repos, [support::name("local")]);
+        assert_eq!(recipe.env["RECIPE"], "/build/recipes/local/demo");
+        assert_eq!(recipe.env["WINNER_ONLY"], "local");
+        assert!(!recipe.env.contains_key("REPLACEMENT_ONLY"));
+        assert!(!recipe.env.contains_key("BASE_ONLY"));
+    }
+}
+
+fn assert_invalid_demo_replacement(paths: &[std::path::PathBuf]) {
+    let error = Repos::open(paths)
+        .and_then(|repos| repos.evaluate(&support::name("demo")))
+        .expect_err("an invalid replacement must fail to open or evaluate");
+    let matches = |code: &str, message: &str| {
+        code == "R023" && message.contains("demo") && message.contains("personal")
+    };
+    let found = match &error {
+        Error::Problems(problems) => problems.iter().any(|p| matches(p.code, &p.message)),
+        Error::Report(report) => report
+            .iter()
+            .any(|item| matches(item.diagnostic.code, &item.diagnostic.message)),
+    };
+    assert!(found, "expected R023 for personal replacing demo:\n{error}");
+}
+
+#[test]
+fn a_replacement_requires_its_own_recipe_file() {
+    let dir = laft_test::tempdir();
+    let demo = support::recipe("demo", "  empty = true\n  build custom {}\n");
+    let core = support::write_repo(
+        &dir.path().join("core"),
+        "core",
+        "",
+        &[(DEMO_RECIPE, &demo)],
+    );
+    let personal = support::write_repo(
+        &dir.path().join("personal"),
+        "personal",
+        REPLACE_DEMO,
+        &[("recipes/demo/notes", "there is no package.stav here\n")],
+    );
+    assert_invalid_demo_replacement(&[core, personal]);
+}
+
+#[test]
+fn a_replacement_requires_a_recipe_in_a_repository_it_extends() {
+    let dir = laft_test::tempdir();
+    let demo = support::recipe("demo", "  empty = true\n  build custom {}\n");
+    let core = support::write_repo(
+        &dir.path().join("core"),
+        "core",
+        "",
+        &[(
+            "recipes/other/package.stav",
+            &support::recipe("other", "  empty = true\n  build custom {}\n"),
+        )],
+    );
+    let unrelated = support::write_repo(
+        &dir.path().join("unrelated"),
+        "unrelated",
+        "",
+        &[(DEMO_RECIPE, &demo)],
+    );
+    let personal = support::write_repo(
+        &dir.path().join("personal"),
+        "personal",
+        REPLACE_DEMO,
+        &[(DEMO_RECIPE, &demo)],
+    );
+    assert_invalid_demo_replacement(&[core, unrelated, personal]);
+}
+
+#[test]
+fn a_named_stack_checks_replacement_membership_for_the_requested_origin() {
+    let dir = laft_test::tempdir();
+    let recipe = |name| support::recipe(name, "  empty = true\n  build custom {}\n");
+    let upstream = support::write_repo(
+        &dir.path().join("upstream"),
+        "upstream",
+        "",
+        &[(DEMO_RECIPE, &recipe("demo"))],
+    );
+    let overlay = support::write_repo(
+        &dir.path().join("personal"),
+        "personal",
+        "  extends = [\"core\", \"aux\"]\n  replace = [demo, extra]\n",
+        &[
+            (DEMO_RECIPE, &recipe("demo")),
+            ("recipes/extra/package.stav", &recipe("extra")),
+        ],
+    );
+    let named = (support::name("mine"), overlay);
+    let inventory = Repos::open_as(std::slice::from_ref(&named))
+        .expect("discovery does not yet have base snapshots");
+    let names: Vec<_> = inventory.packages().map(|name| name.as_str()).collect();
+    assert_eq!(names, ["demo", "extra"]);
+
+    let partial = Repos::open_as(&[(support::name("core"), upstream.clone()), named.clone()])
+        .expect("only the selected origin's owner and overlays are opened");
+    let selected = support::evaluate(&partial, "demo");
+    let selected = selected
+        .first()
+        .expect("the requested replacement evaluates");
+    assert_eq!(selected.repos, [support::name("mine")]);
+    let error = partial
+        .evaluate(&support::name("extra"))
+        .expect_err("the base of extra was not supplied");
+    assert!(error.to_string().contains("R023"), "{error}");
+
+    let unrelated = Repos::open_as(&[(support::name("unrelated"), upstream), named])
+        .expect("the named inventory can be opened before choosing an origin");
+    let error = unrelated
+        .evaluate(&support::name("demo"))
+        .expect_err("only the supplied name can satisfy the overlay's extends");
+    assert!(error.to_string().contains("R023"), "{error}");
+}
+
 #[test]
 fn a_directory_without_a_descriptor_is_not_a_recipe_repository() {
     let dir = laft_test::tempdir();
