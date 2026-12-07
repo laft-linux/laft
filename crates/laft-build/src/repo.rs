@@ -161,18 +161,23 @@ impl Repos {
     /// the problems `R004` (a missing or invalid descriptor, a repository
     /// name used twice, or `extends` naming a repository that is not
     /// earlier in the list), `R003` (a recipe directory whose name is
-    /// not a package name) and `R023` (a replacement without its own
-    /// recipe file or a recipe in an earlier repository it extends).
+    /// not a package name), `R023` (a replacement without its own recipe
+    /// file or a recipe in an earlier repository it extends) and `R024`
+    /// (a shared recipe name in unrelated repositories when one is standalone).
     pub fn open(paths: &[impl AsRef<Path>]) -> Result<Self, Error> {
         Self::open_ordered(paths.iter().map(|path| (path.as_ref(), None)))
     }
 
     /// Opens recipe repositories in merge order, with optional explicit names.
     /// A named root uses the supplied name and order instead of its descriptor
-    /// name and `extends` for ordering. Bare roots must extend only earlier
-    /// roots. A named root can be inventoried without its bases. When reading
-    /// a recipe or its options, a replacement must match a recipe in an
-    /// earlier root whose supplied name is in the replacing root's `extends`.
+    /// name and `extends` for ordering. The caller chooses how each named root
+    /// combines with earlier roots. A bare root must extend only earlier
+    /// roots. A bare standalone root cannot reuse an earlier recipe name,
+    /// and a bare overlay cannot merge into a bare standalone root that it
+    /// does not extend, directly or indirectly. A named root can be
+    /// inventoried without its bases. When reading a recipe or its options,
+    /// a replacement must match a recipe in an earlier root whose supplied
+    /// name is in the replacing root's `extends`.
     ///
     /// # Errors
     ///
@@ -212,7 +217,8 @@ impl Repos {
     ///
     /// # Errors
     ///
-    /// As [`Repos::open`], except that missing earlier bases are allowed.
+    /// As [`Repos::open`], except that standalone collisions are not checked
+    /// and missing earlier bases are allowed when inventorying.
     pub fn open_as(repos: &[(Name, PathBuf)]) -> Result<Self, Error> {
         Self::open_ordered(
             repos
@@ -288,7 +294,32 @@ impl Repos {
                     problems.extend(replacement_base_problem(&repo, name, earlier));
                 }
             }
+            let mut bases = None;
             for name in local {
+                if !named.contains(&repo.name)
+                    && let Some(earlier) = packages
+                        .get(&name)
+                        .into_iter()
+                        .flatten()
+                        .map(|&i| &repos[i])
+                        .filter(|earlier| earlier.name != repo.name)
+                        .find(|earlier| {
+                            repo.extends.is_empty()
+                                || (earlier.extends.is_empty()
+                                    && !named.contains(&earlier.name)
+                                    && !bases
+                                        .get_or_insert_with(|| extended_repos(&repo, &repos))
+                                        .contains(&earlier.name))
+                        })
+                {
+                    problems.push(Problem::new(
+                        "R024",
+                        format!(
+                            "{} and {} both define {name}, but at least one is a standalone recipe repository and they are unrelated. To use both, rename {name} in {} or extend {} and list {name} in replace",
+                            earlier.name, repo.name, repo.name, earlier.name
+                        ),
+                    ));
+                }
                 packages.entry(name).or_default().push(index);
             }
             repos.push(repo);
@@ -551,6 +582,19 @@ impl Repos {
         let warnings = checked.diagnostics(checked.warnings().iter().cloned().chain(warning));
         Ok(Evaluation { recipes, warnings })
     }
+}
+
+fn extended_repos<'a>(repo: &'a RecipeRepo, earlier: &'a [RecipeRepo]) -> BTreeSet<&'a Name> {
+    let mut seen = BTreeSet::new();
+    let mut pending: Vec<_> = repo.extends.iter().collect();
+    while let Some(name) = pending.pop() {
+        if seen.insert(name)
+            && let Some(base) = earlier.iter().find(|base| base.name == *name)
+        {
+            pending.extend(&base.extends);
+        }
+    }
+    seen
 }
 
 fn replacement_base_problem<'a>(

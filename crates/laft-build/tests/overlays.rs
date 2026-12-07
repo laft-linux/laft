@@ -428,6 +428,129 @@ fn a_named_stack_checks_replacement_membership_for_the_requested_origin() {
     assert!(error.to_string().contains("R023"), "{error}");
 }
 
+fn assert_standalone_collision(paths: &[&std::path::Path], names: [&str; 2]) {
+    let Err(Error::Problems(problems)) = Repos::open(paths) else {
+        panic!("the builder must reject a standalone recipe name collision at open");
+    };
+    let problem = problems
+        .iter()
+        .find(|problem| problem.code == "R024")
+        .expect("a standalone collision reports R024");
+    let message = &problem.message;
+    assert!(message.contains("demo"), "{message}");
+    for name in names {
+        assert!(message.contains(name), "{message}");
+    }
+    for word in ["rename", "extend", "replace"] {
+        assert!(message.contains(word), "{message}");
+    }
+}
+
+#[test]
+fn standalone_repositories_cannot_share_a_recipe_name_in_either_order() {
+    let dir = laft_test::tempdir();
+    let demo = support::recipe("demo", "  empty = true\n  build custom {}\n");
+    let write =
+        |name: &str| support::write_repo(&dir.path().join(name), name, "", &[(DEMO_RECIPE, &demo)]);
+    let core = write("core");
+    let personal = write("personal");
+    assert_standalone_collision(&[&core, &personal], ["core", "personal"]);
+    assert_standalone_collision(&[&personal, &core], ["core", "personal"]);
+}
+
+#[test]
+fn a_standalone_repository_cannot_reuse_a_recipe_added_by_an_earlier_overlay() {
+    let dir = laft_test::tempdir();
+    let core = support::write_repo(&dir.path().join("core"), "core", "", &[]);
+    let demo = support::recipe("demo", "  empty = true\n  build custom {}\n");
+    let earlier = support::write_repo(
+        &dir.path().join("earlier"),
+        "earlier",
+        "  extends = [\"core\"]\n",
+        &[(DEMO_RECIPE, &demo)],
+    );
+    let personal = support::write_repo(
+        &dir.path().join("personal"),
+        "personal",
+        "",
+        &[(DEMO_RECIPE, &demo)],
+    );
+    assert_standalone_collision(&[&core, &earlier, &personal], ["earlier", "personal"]);
+}
+
+#[test]
+fn an_overlay_cannot_merge_into_an_unrelated_standalone_repository() {
+    let dir = laft_test::tempdir();
+    let core = support::write_repo(&dir.path().join("core"), "core", "", &[]);
+    let demo = support::recipe("demo", "  empty = true\n  build custom {}\n");
+    let personal = support::write_repo(
+        &dir.path().join("personal"),
+        "personal",
+        "",
+        &[(DEMO_RECIPE, &demo)],
+    );
+    let overlay = support::write_repo(
+        &dir.path().join("overlay"),
+        "overlay",
+        "  extends = [\"core\"]\n",
+        &[(DEMO_RECIPE, &demo)],
+    );
+    assert_standalone_collision(&[&core, &personal, &overlay], ["personal", "overlay"]);
+}
+
+#[test]
+fn a_transitive_overlay_can_merge_with_its_standalone_base() {
+    let dir = laft_test::tempdir();
+    let demo = support::recipe("demo", "  empty = true\n  build custom {}\n");
+    let base = support::write_repo(
+        &dir.path().join("base"),
+        "base",
+        "",
+        &[(DEMO_RECIPE, &demo)],
+    );
+    let middle = support::write_repo(
+        &dir.path().join("middle"),
+        "middle",
+        "  extends = [\"base\"]\n",
+        &[],
+    );
+    let top = support::write_repo(
+        &dir.path().join("top"),
+        "top",
+        "  extends = [\"middle\"]\n",
+        &[(DEMO_RECIPE, "package demo {}\n")],
+    );
+    let repos = Repos::open(&[base, middle, top]).expect("transitive overlays can merge recipes");
+    let evaluated = support::evaluate(&repos, "demo");
+    assert_eq!(
+        evaluated[0].repos,
+        [support::name("base"), support::name("top")]
+    );
+}
+
+#[test]
+fn an_explicitly_named_root_can_overlay_a_bare_root_without_extends() {
+    let dir = laft_test::tempdir();
+    let demo = support::recipe("demo", "  empty = true\n  build custom {}\n");
+    let base = support::write_repo(
+        &dir.path().join("base"),
+        "base",
+        "",
+        &[(DEMO_RECIPE, &demo)],
+    );
+    let top = support::write_repo(
+        &dir.path().join("top"),
+        "top",
+        "",
+        &[(DEMO_RECIPE, "package demo {}\n")],
+    );
+    let alias = support::name("mine");
+    let repos = Repos::open_ordered([(base.as_path(), None), (top.as_path(), Some(&alias))])
+        .expect("the caller chooses how the named root overlays the base");
+    let evaluated = support::evaluate(&repos, "demo");
+    assert_eq!(evaluated[0].repos, [support::name("base"), alias]);
+}
+
 #[test]
 fn a_directory_without_a_descriptor_is_not_a_recipe_repository() {
     let dir = laft_test::tempdir();

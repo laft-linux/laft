@@ -89,6 +89,7 @@
 //! | `R021` | a reference that no recipe of the run and no published package satisfies |
 //! | `R022` | more than one recipe of the run for the same package and variant, reported once with their repositories |
 //! | `R023` | a replacement without its own recipe file or a matching recipe in an earlier repository it extends |
+//! | `R024` | a recipe name shared by unrelated repositories when at least one is standalone |
 //! | `BW116` | an earlier overlay ignored in favor of the last complete recipe for a replaced name |
 //! | `R073` | a build that was asked for an option the recipe does not declare, or a tag the option does not have, or an option constraint in a dependency that the package it names does not declare |
 //! | `B010` | dirty items that depend on each other in a cycle |

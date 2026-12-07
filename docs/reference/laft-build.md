@@ -11,7 +11,7 @@ laft-build [OPTIONS] <COMMAND>
 | Option | Meaning |
 |---|---|
 | `--root <DIR>` | The build root. Defaults to `$LAFT_BUILD_ROOT`, then to `$XDG_DATA_HOME/laft-build` or `~/.local/share/laft-build`. |
-| `--recipes [NAME=]DIR` | A recipe repository, lowest priority first. Repeat for overlays. An explicit `NAME` replaces the descriptor label in the build record and uses the given merge order instead of checking that root’s `extends` list. Defaults to the colon separated list in `$LAFT_RECIPES`. The `stage` command takes its repository from the stage file instead. |
+| `--recipes [NAME=]DIR` | A recipe repository, lowest priority first. Repeat for overlays. An explicit `NAME` replaces the descriptor label in the build record and uses the given order without checking that root’s `extends` list. Defaults to the colon separated list in `$LAFT_RECIPES`. The `stage` command takes its repository from the stage file instead. |
 | `--json` | Print machine readable JSON on standard output, and progress on standard error. |
 
 Global options go before the command. The system that `bootstrap` and `stage` build is their `--target`, after the command, so `--root` always names the build root:
@@ -22,6 +22,8 @@ laft-build --root ~/.cache/laft-bootstrap/build \
 ```
 
 Package arguments are package names, optionally with a variant, such as `zlib` or `busybox:static`.
+
+A repository with an empty `extends` list is standalone. Two bare recipe paths cannot supply the same recipe if either repository is standalone and the later repository does not extend the earlier one, directly or through another overlay. `R024` suggests renaming the recipe or extending the earlier repository and declaring a replacement. An explicitly named root (`NAME=DIR`) can join a stack without this check. A later bare standalone path still cannot reuse a recipe from an earlier root, named or not.
 
 ## Package options
 
