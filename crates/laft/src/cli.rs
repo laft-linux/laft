@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use laft_core::Name;
 
 /// Applies, switches and inspects a Laft system.
 #[derive(Debug, Parser)]
@@ -202,6 +203,9 @@ pub(crate) enum Command {
     /// Package repositories.
     #[command(subcommand)]
     Repo(RepoCommand),
+    /// Inspect enabled recipe overlays using the cache.
+    #[command(subcommand)]
+    Overlay(OverlayCommand),
     /// Views besides the system view.
     #[command(subcommand)]
     View(ViewCommand),
@@ -498,6 +502,20 @@ pub(crate) enum RepoCommand {
     Reset {
         /// The repository.
         name: String,
+    },
+}
+
+/// `laft overlay` commands.
+#[derive(Debug, Subcommand)]
+pub(crate) enum OverlayCommand {
+    /// List the enabled overlays in application order.
+    List,
+    /// Compare upstream recipes touched by an overlay with the final merged recipes.
+    Diff {
+        /// The enabled overlay whose recipes to inspect.
+        name: Name,
+        /// Limit the comparison to this recipe origin.
+        pkg: Option<Name>,
     },
 }
 

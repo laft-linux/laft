@@ -496,6 +496,185 @@ fn bumped(fx: &support::Fixture) {
 }
 
 #[test]
+fn overlay_list_reports_enabled_contributors_in_order_without_base_snapshots() {
+    let fx = fixture!(pkg("hello", "1.0"));
+    fx.publish_with_recipes(
+        vec![pkg("hello", "1.0")],
+        Some(&recipes(fx.dir(), "core", &["hello"])),
+    );
+    fx.configure("", "");
+    fx.laft(&["repo", "sync"]).expect(0);
+    overlay(
+        &fx.root(),
+        "\"core\"",
+        &[
+            (
+                "zebra",
+                &format!("package zebra {{\n  version = \"1.0\"\n{RECIPE}}}\n"),
+            ),
+            ("hello", "package hello {\n  version = force(\"2.0\")\n}\n"),
+        ],
+    );
+    let dir = fx.root().join("etc/laft/overlays");
+    recipes(&dir, "zed", &["gadget", "hello"]);
+    recipes(&dir, "alpha", &["tool"]);
+    recipes(&dir, "dormant", &["hidden"]);
+    fx.configure(
+        "",
+        "overlay mine { path = ./overlays/mine, order = 2 }
+         overlay dormant { path = ./overlays/recipes-dormant, enable = false }
+         overlay zed { path = ./overlays/recipes-zed, order = 1 }
+         overlay alpha { path = ./overlays/recipes-alpha, order = 2 }",
+    );
+
+    let json = fx.laft(&["overlay", "list", "--json"]).expect(0).json();
+    assert_eq!(
+        json,
+        serde_json::json!({
+            "laft_json": 1,
+            "overlays": [
+                {"name": "zed", "extends": [], "packages": ["gadget"]},
+                {"name": "alpha", "extends": [], "packages": ["tool"]},
+                {"name": "mine", "extends": ["core"], "packages": ["hello", "zebra"]},
+            ],
+        }),
+    );
+
+    let table = fx.laft(&["overlay", "list"]).expect(0);
+    let mut rows = table.stdout.lines().filter(|line| !line.trim().is_empty());
+    let header = rows.next().expect("a header");
+    assert_eq!(
+        header.split_whitespace().collect::<Vec<_>>(),
+        ["NAME", "EXTENDS", "RECIPES"],
+    );
+    let mine = rows
+        .find(|row| row.split_whitespace().next() == Some("mine"))
+        .expect("a row for mine");
+    let cells: Vec<_> = mine
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .filter(|token| !token.is_empty())
+        .collect();
+    assert_eq!(cells, ["mine", "core", "hello", "zebra"]);
+}
+
+#[test]
+fn overlay_diff_compares_upstream_with_the_final_path_and_url_merge() {
+    let fx = fixture!(pkg("hello", "1.0"));
+    let core = recipes(fx.dir(), "core", &["hello", "tool"]);
+    fs::write(
+        core.join("recipes/hello/package.stav"),
+        format!("package hello {{\n  version = \"1.0\"\n  variants = [dynamic]\n{RECIPE}}}\n"),
+    )
+    .expect("the core recipe is writable");
+    fx.publish_with_recipes(vec![pkg("hello", "1.0"), pkg("tool", "1.0")], Some(&core));
+    overlay(
+        &fx.root(),
+        "\"core\"",
+        &[
+            ("hello", "package hello {\n  version = force(\"2.0\")\n}\n"),
+            ("tool", "package tool {\n  version = force(\"3.0\")\n}\n"),
+        ],
+    );
+    let friends = recipes(fx.dir(), "friends", &["hello"]);
+    fs::write(
+        friends.join("recipes.stav"),
+        "recipe_repo friends {\n  extends = [\"core\"]\n}\n",
+    )
+    .expect("the overlay descriptor is writable");
+    fs::write(
+        friends.join("recipes/hello/package.stav"),
+        "package hello {\n  summary = force(\"A friendly package\")\n}\n",
+    )
+    .expect("the overlay recipe is writable");
+    let url = fx.publish_overlay("friends", vec![pkg("gadget", "1.0")], &friends, "core");
+    let config = format!(
+        "overlay mine {{ path = ./overlays/mine, order = 1 }}\n  \
+         overlay friends {{ url = \"{url}\", key = \"{}\", order = 2 }}",
+        fx.public_key(),
+    );
+    fx.configure("", &config);
+    fx.laft(&["repo", "sync"]).expect(0);
+    fx.laft(&["check", "--refresh"]).expect(0);
+    for name in ["www", "www-friends"] {
+        fs::rename(
+            fx.dir().join(name),
+            fx.dir().join(format!("{name}-offline")),
+        )
+        .expect("the published repository can be moved");
+    }
+
+    let all = fx.laft(&["overlay", "diff", "mine"]).expect(0);
+    let labels: Vec<_> = all
+        .stdout
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .collect();
+    for label in ["hello", "tool", "dynamic"] {
+        assert!(labels.contains(&label), "{}", all.stdout);
+    }
+    for line in [
+        r#"- version: "1.0""#,
+        r#"+ version: "2.0""#,
+        r#"+ version: "3.0""#,
+        r#"- meta.summary: "A package""#,
+        r#"+ meta.summary: "A friendly package""#,
+    ] {
+        assert!(
+            all.stdout.contains(line),
+            "missing {line:?}:\n{}",
+            all.stdout
+        );
+    }
+
+    let filtered = fx
+        .laft(&["overlay", "diff", "mine", "hello", "--json"])
+        .expect(0)
+        .json();
+    assert_eq!(filtered["laft_json"], 1);
+    assert_eq!(filtered["overlay"], "mine");
+    let selected = filtered["recipes"].as_array().expect("a recipe list");
+    assert_eq!(selected.len(), 1, "{filtered}");
+    let recipe = &selected[0];
+    assert_eq!(recipe["name"], "hello");
+    assert!(!recipe["variant"].is_null(), "{recipe}");
+    assert_eq!(
+        recipe["changes"]["version"],
+        serde_json::json!({"before": "1.0", "after": "2.0"}),
+    );
+    assert_eq!(
+        recipe["changes"]["meta.summary"],
+        serde_json::json!({"before": "A package", "after": "A friendly package"}),
+    );
+
+    fx.laft(&["overlay", "diff", "friends", "tool"]).expect(2);
+    fx.laft(&["overlay", "diff", "unknown"]).expect(2);
+    fx.configure(
+        "",
+        &config.replace("overlay mine {", "overlay mine { enable = false,"),
+    );
+    fx.laft(&["overlay", "diff", "mine"]).expect(2);
+}
+
+#[test]
+fn overlay_diff_reports_a_missing_base_snapshot_without_fetching_it() {
+    let fx = fixture!(pkg("hello", "1.0"));
+    bumped(&fx);
+    let cache = fx.root().join("laft/cache/recipes");
+    let assert_cold = || match fs::read_dir(&cache) {
+        Ok(mut entries) => assert!(entries.next().is_none(), "the recipe cache is not empty"),
+        Err(error) => assert_eq!(error.kind(), std::io::ErrorKind::NotFound, "{error}"),
+    };
+    assert_cold();
+    let cold = fx.laft(&["overlay", "diff", "mine", "hello"]).expect(11);
+    assert_cold();
+    assert!(cold.stderr.contains("C1712"), "{}", cold.stderr);
+    assert!(
+        cold.stderr.contains("laft check --refresh"),
+        "{}",
+        cold.stderr,
+    );
+}
+
+#[test]
 fn plan_and_apply_merge_the_overlays_too() {
     let fx = fixture!(pkg("hello", "1.0"));
     bumped(&fx);

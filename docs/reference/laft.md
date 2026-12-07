@@ -239,6 +239,34 @@ Laft identifies retained overlay artifacts by the published buildinfo for the ex
 
 The local repository lives at `/laft/local`, and its index is signed with the key in `/laft/state/local.key`. Another machine adds a served repository like any other, with the output of `laft repo key local` as its `key` and `allow_http = true` for a plain `http://` URL. `laft repo serve` answers only `GET` and `HEAD` for regular files below the repository and resumes partial downloads. It lists no directories, follows no symlinks and accepts no uploads. It reports every request on standard error unless `--quiet` is given, and with `--json` it prints the address it listens on as one JSON document. Before it starts serving, it signs the index again when the index would expire within a day. See [sharing local builds](../guide/options#sharing-local-builds).
 
+## Overlay inspection
+
+`laft overlay list` shows the enabled system overlays in application order. Each row shows what the overlay extends and the recipe names it contributes to. A recipe that belongs to a repository the overlay does not extend does not appear in that row.
+
+```text
+$ laft overlay list
+NAME     EXTENDS  RECIPES
+mine     core     hello
+friends  core     hello
+```
+
+`laft overlay diff <NAME> [<PKG>]` compares those recipes with their bases from the currently accepted repository snapshots. The named overlay selects which recipes to show. The result includes every enabled contributor to each selected recipe, in application order. `PKG` is the recipe name, not the name of a split output. Both sides use the system view's effective package options.
+
+```text
+$ laft overlay diff mine hello
+hello:dynamic
+- meta.summary: "A package"
++ meta.summary: "A friendly package"
+- version: "1.0"
++ version: "2.0"
+```
+
+The diff shows changed fields for each build variant. Nested fields use dotted names. Keys that contain path punctuation use brackets with a quoted key, and lists are compared as a whole. A recipe with no base is compared with an empty one. If the selected recipes have no changes, the command prints `no recipe changes`. An unknown or disabled overlay, or a recipe the named overlay does not contribute to, exits with status 2.
+
+With `--json`, `overlay list` returns an `overlays` array with `name`, `extends` and `packages` fields. `overlay diff` returns the `overlay` name and a `recipes` array. Each recipe entry has `name`, `variant` and `changes`. The `changes` object maps each changed field to its `before` and `after` values. An absent field has no key on the corresponding side.
+
+Neither command syncs indexes, fetches snapshots or builds packages. Listing does not need the base snapshots. If a needed snapshot is missing, run `laft check --refresh` first.
+
 ## Services
 
 | Command | Meaning |

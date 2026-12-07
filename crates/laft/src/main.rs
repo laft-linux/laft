@@ -71,7 +71,8 @@ use clap::Parser;
 use laft_resolve::Upgrade;
 
 use crate::cli::{
-    BootCommand, Cli, Command, EtcCommand, GensCommand, RepoCommand, Shell, ViewCommand,
+    BootCommand, Cli, Command, EtcCommand, GensCommand, OverlayCommand, RepoCommand, Shell,
+    ViewCommand,
 };
 use crate::env::Env;
 use crate::failure::{Failure, exit};
@@ -212,6 +213,10 @@ fn run(env: &Env, global: &cli::Global, command: Command) -> Result<u8, Failure>
         Command::Repo(RepoCommand::Serve { listen }) => repo::serve(env, listen.as_deref()),
         Command::Repo(RepoCommand::Key { repository }) => repo::key(env, &repository),
         Command::Repo(RepoCommand::Reset { name }) => repo::reset(env, &name),
+        Command::Overlay(OverlayCommand::List) => overlays::overlay_commands::list(env),
+        Command::Overlay(OverlayCommand::Diff { name, pkg }) => {
+            overlays::overlay_commands::diff(env, &name, pkg.as_ref())
+        }
         Command::View(ViewCommand::List) => repo::view_list(env),
         Command::View(ViewCommand::Show { name }) => repo::view_show(env, &name),
         Command::Fmt {

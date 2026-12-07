@@ -649,7 +649,12 @@ fn recorded_esp(root: &Root) -> Option<String> {
 }
 
 /// Collects indexed option declarations and declarations for recipes added by overlays.
-fn config_options(
+///
+/// # Errors
+///
+/// Fails if an overlay repository cannot be opened or an added recipe's option
+/// declarations cannot be read or are invalid.
+pub(crate) fn config_options(
     discovery: &Discovery,
     indexes: &[RepoIndex],
     overlays: &[Overlay],

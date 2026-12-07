@@ -28,6 +28,10 @@ use crate::env::{Env, RepoIndex, SyncMode};
 use crate::failure::{Failure, exit};
 use crate::local::{Local, overlay_names};
 
+/// Cached overlay inspection commands.
+#[path = "overlay_commands.rs"]
+pub(crate) mod overlay_commands;
+
 /// An overlaid name: who contributes to its recipe, and what merging
 /// gave.
 #[derive(Debug, Clone)]
@@ -598,7 +602,6 @@ pub(crate) fn evaluate(
     overlays: Vec<Overlay>,
     lock: Option<&Lock>,
 ) -> Result<Merged, Failure> {
-    let fetch = lock.is_some();
     if overlays.is_empty() {
         return Ok(BTreeMap::new());
     }
@@ -614,19 +617,7 @@ pub(crate) fn evaluate(
             ),
         );
     }
-    let mut bases: BTreeMap<Name, PathBuf> = BTreeMap::new();
-    for owner in names.values().filter_map(|who| who.owner.as_ref()) {
-        if bases.contains_key(owner) {
-            continue;
-        }
-        let index = indexes
-            .iter()
-            .find(|index| !index.implicit_local && index.name == *owner)
-            .ok_or_else(|| Failure::general(format!("repo {owner} has no index")))?;
-        let dir = snapshot(env, indexes, index, fetch, &format!("repo {owner}"))?;
-        check_base(owner, &dir)?;
-        bases.insert(owner.clone(), dir);
-    }
+    let bases = base_snapshots(env, indexes, &names, lock.is_some())?;
     let merged = merge_all(&overlays, names, &bases, &|name| values(options, name))?;
     for (name, overlaid) in &merged {
         crate::report::emit(&env.ui, &overlaid.warnings);
@@ -948,6 +939,29 @@ pub(crate) fn contributors(
         }
     }
     (names, ignored)
+}
+
+/// Opens only the base snapshots of the owners of the selected origins.
+fn base_snapshots(
+    env: &Env,
+    indexes: &[RepoIndex],
+    names: &BTreeMap<Name, Contributors>,
+    fetch: bool,
+) -> Result<BTreeMap<Name, PathBuf>, Failure> {
+    let mut bases = BTreeMap::new();
+    for owner in names.values().filter_map(|who| who.owner.as_ref()) {
+        if bases.contains_key(owner) {
+            continue;
+        }
+        let index = indexes
+            .iter()
+            .find(|index| !index.implicit_local && index.name == *owner)
+            .ok_or_else(|| Failure::general(format!("repo {owner} has no index")))?;
+        let dir = snapshot(env, indexes, index, fetch, &format!("repo {owner}"))?;
+        check_base(owner, &dir)?;
+        bases.insert(owner.clone(), dir);
+    }
+    Ok(bases)
 }
 
 /// Checks that the recipe snapshot of the repository `owner` at `dir`
