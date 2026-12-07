@@ -13,6 +13,8 @@ use stav::{AttrPath, Format, SchemaIndex};
 use crate::cli::EvalFormat;
 use crate::env::{Env, SyncMode};
 use crate::failure::{Failure, exit};
+use crate::local::Local;
+use crate::overlays::ViewRoutes;
 use crate::resolve::{self, InstalledMetas};
 
 /// The `.stav` files below `dir`, sorted, outside `secrets/`.
@@ -142,7 +144,7 @@ pub(crate) fn check(env: &Env, file: Option<&Path>, refresh: bool) -> Result<u8,
     } else {
         SyncMode::Cached
     };
-    let (loaded, indexes, _merged) = env.load_with_indexes(mode, lock.as_ref())?;
+    let (loaded, indexes, merged) = env.load_with_indexes(mode, lock.as_ref())?;
     drop(lock);
     let active = env.active()?.map(|n| env.generation(n)).transpose()?;
     let installed = InstalledMetas::of(&env.root, active.as_ref());
@@ -150,9 +152,14 @@ pub(crate) fn check(env: &Env, file: Option<&Path>, refresh: bool) -> Result<u8,
     let universe = resolve::universe(&indexes);
     let host = laft_activate::Host::detect(&loaded.config.boot, env.root.path());
     let (buildable, _snapshots) = resolve::buildables(&indexes);
-    let no_merges = crate::overlays::ViewMerges::default();
-    let no_routes = crate::overlays::ViewRoutes::of(&no_merges, &indexes)?;
-    let overlays = resolve::OverlayInputs::of(&no_routes);
+    let routes = ViewRoutes::of(&merged, &indexes)?;
+    let overlays = resolve::OverlayInputs::collect(
+        &routes,
+        &indexes,
+        &installed,
+        &Local::of(env.root.path()),
+        &loaded.config.repos.keys().cloned().collect(),
+    );
     let context = resolve::ViewContext {
         options: &loaded.options,
         buildable: &buildable,

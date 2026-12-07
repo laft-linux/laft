@@ -17,6 +17,8 @@ use crate::activate::{self, Mode};
 use crate::cli::{ApplyArgs, PlanArgs};
 use crate::env::{Env, RepoIndex, SyncMode};
 use crate::failure::{Failure, exit};
+use crate::local::{Local, Publication};
+use crate::overlays::{ViewMerges, ViewRoutes};
 use crate::plan::{self, Plan};
 use crate::resolve::{self, InstalledMetas, Resolved};
 use crate::ui;
@@ -68,6 +70,16 @@ struct Planned<'i> {
     plan: Plan<'i>,
     resolved: Resolved<'i>,
     snapshots: resolve::SnapshotMap,
+    routes: ViewRoutes<'i>,
+    publication: Publication,
+}
+
+struct Planning<'i> {
+    merged: &'i ViewMerges,
+    installed: &'i InstalledMetas,
+    upgrade: &'i Upgrade,
+    rebuild: &'i BTreeSet<Name>,
+    build_missing: bool,
 }
 
 fn view_access(loaded: &Loaded) -> BTreeMap<Name, (Vec<String>, Vec<String>)> {
@@ -90,18 +102,16 @@ fn allow_builds(config: &laft_config::SystemConfig, flag: bool) -> bool {
 }
 
 /// Resolves and plans. The resolutions borrow from `indexes` and
-/// `installed`, which the caller keeps alive.
+/// the installed metadata, and the routes borrow from the retained merges.
 fn compute<'i>(
     env: &Env,
     loaded: Loaded,
     indexes: &'i [RepoIndex],
-    installed: &'i InstalledMetas,
-    upgrade: &Upgrade,
-    rebuild: &BTreeSet<Name>,
-    builds_allowed: bool,
+    planning: &Planning<'i>,
 ) -> Result<Planned<'i>, Failure> {
     let active = env.active()?.map(|n| env.generation(n)).transpose()?;
-    if let Some(unknown) = rebuild
+    if let Some(unknown) = planning
+        .rebuild
         .iter()
         .find(|n| !loaded.config.views.contains_key(*n))
     {
@@ -114,13 +124,19 @@ fn compute<'i>(
     let universe = resolve::universe(indexes);
     let host = host(env, &loaded.config);
     let (buildable, snapshots) = resolve::buildables(indexes);
-    let no_merges = crate::overlays::ViewMerges::default();
-    let no_routes = crate::overlays::ViewRoutes::of(&no_merges, indexes)?;
-    let overlays = resolve::OverlayInputs::of(&no_routes);
+    let routes = ViewRoutes::of(planning.merged, indexes)?;
+    let repo_names = loaded.config.repos.keys().cloned().collect();
+    let overlays = resolve::OverlayInputs::collect(
+        &routes,
+        indexes,
+        planning.installed,
+        &Local::of(env.root.path()),
+        &repo_names,
+    );
     let context = resolve::ViewContext {
         options: &loaded.options,
         buildable: &buildable,
-        allow_builds: allow_builds(&loaded.config, builds_allowed),
+        allow_builds: allow_builds(&loaded.config, planning.build_missing),
         overlays: &overlays,
     };
     let resolved = resolve::resolve(
@@ -128,10 +144,14 @@ fn compute<'i>(
         &loaded.config,
         &context,
         &services,
-        installed,
-        upgrade,
+        planning.installed,
+        planning.upgrade,
         &host,
     )?;
+    let publication = Publication {
+        repo_names,
+        masked_overlays: overlays.into_masked_overlays(),
+    };
     let mut names = vec!["system".to_owned()];
     names.extend(resolved.views.keys().map(ToString::to_string));
     env.ui.phase("resolving", names.join(", "));
@@ -164,7 +184,7 @@ fn compute<'i>(
         plan.nothing_to_do = false;
     }
     for view in plan.views.iter_mut() {
-        if rebuild.iter().any(|n| n.as_str() == view.name) {
+        if planning.rebuild.iter().any(|n| n.as_str() == view.name) {
             view.keep = None;
             plan.nothing_to_do = false;
         }
@@ -175,6 +195,8 @@ fn compute<'i>(
         plan,
         resolved,
         snapshots,
+        routes,
+        publication,
     })
 }
 
@@ -236,14 +258,13 @@ fn plan_selected(
         (true, true) => SyncMode::Always,
         (true, false) => SyncMode::IfStale,
     };
-    let (loaded, indexes) = {
+    let (loaded, indexes, merged) = {
         let lock = if mode == SyncMode::Cached {
             None
         } else {
             Some(env.lock("plan")?)
         };
-        let (loaded, indexes, _merged) = env.load_with_indexes(mode, lock.as_ref())?;
-        (loaded, indexes)
+        env.load_with_indexes(mode, lock.as_ref())?
     };
     if mode == SyncMode::Cached {
         for repo in &indexes {
@@ -266,10 +287,13 @@ fn plan_selected(
         env,
         loaded,
         &indexes,
-        &installed,
-        upgrade,
-        &rebuild,
-        args.build_missing,
+        &Planning {
+            merged: &merged,
+            installed: &installed,
+            upgrade,
+            rebuild: &rebuild,
+            build_missing: args.build_missing,
+        },
     )?;
     if env.ui.json {
         env.ui.doc(planned.plan.to_json());
@@ -313,19 +337,18 @@ pub(crate) fn apply(env: &Env, request: &Request) -> Result<u8, Failure> {
     } else {
         SyncMode::IfStale
     };
-    let (loaded, mut indexes, _merged) = env.load_with_indexes(mode, Some(&lock))?;
+    let (loaded, mut indexes, merged) = env.load_with_indexes(mode, Some(&lock))?;
     let rebuild = request.rebuild.select(&loaded);
     let active = env.active()?.map(|n| env.generation(n)).transpose()?;
     let installed = InstalledMetas::of(&env.root, active.as_ref());
-    let mut planned = compute(
-        env,
-        loaded,
-        &indexes,
-        &installed,
-        &request.upgrade,
-        &rebuild,
-        args.build_missing,
-    )?;
+    let planning = Planning {
+        merged: &merged,
+        installed: &installed,
+        upgrade: &request.upgrade,
+        rebuild: &rebuild,
+        build_missing: args.build_missing,
+    };
+    let mut planned = compute(env, loaded, &indexes, &planning)?;
     let plan = &planned.plan;
     let forced = args.force || !rebuild.is_empty();
     if plan.nothing_to_do && !forced {
@@ -382,14 +405,11 @@ pub(crate) fn apply(env: &Env, request: &Request) -> Result<u8, Failure> {
         let built = crate::builds::run(
             env,
             &requests,
-            crate::builds::Sources::new(&planned.snapshots, crate::overlays::ViewRoutes::default()),
+            crate::builds::Sources::new(&planned.snapshots, planned.routes),
             &indexes,
             &config.build,
             &planned.loaded.options,
-            &crate::local::Publication {
-                repo_names: config.repos.keys().cloned().collect(),
-                masked_overlays: BTreeSet::new(),
-            },
+            &planned.publication,
         )?;
         env.ui.event(json!({
             "event": "built",
@@ -400,7 +420,7 @@ pub(crate) fn apply(env: &Env, request: &Request) -> Result<u8, Failure> {
                 .collect::<Vec<_>>(),
             "bytes": built.bytes,
         }));
-        let local = crate::local::Local::of(env.root.path());
+        let local = Local::of(env.root.path());
         let source = local.source()?.ok_or_else(|| {
             Failure::new(
                 exit::FAILURE,
@@ -409,15 +429,7 @@ pub(crate) fn apply(env: &Env, request: &Request) -> Result<u8, Failure> {
         })?;
         let Planned { loaded, .. } = planned;
         replace_index(&mut indexes, source);
-        planned = compute(
-            env,
-            loaded,
-            &indexes,
-            &installed,
-            &request.upgrade,
-            &rebuild,
-            args.build_missing,
-        )?;
+        planned = compute(env, loaded, &indexes, &planning)?;
     }
     build_and_activate(env, &lock, request, &planned, &indexes)
 }

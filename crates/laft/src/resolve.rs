@@ -324,8 +324,10 @@ pub(crate) struct OverlayInputs<'a> {
 }
 
 impl<'a> OverlayInputs<'a> {
-    #[cfg(test)]
-    fn collect(
+    /// Classifies verified overlay artifacts and projects reusable IDs into
+    /// the offers of each consuming route context. `repo_names` must include
+    /// disabled repositories so they do not count as overlay contributors.
+    pub(crate) fn collect(
         routes: &ViewRoutes<'a>,
         indexes: &[RepoIndex],
         installed: &InstalledMetas,
@@ -343,10 +345,15 @@ impl<'a> OverlayInputs<'a> {
         )
     }
 
-    /// Projects each view's evaluated routes into build offers, preserving the
-    /// global ownership of outputs even where that view has no route.
+    /// Projects offers without any published artifact evidence for a fixture.
+    #[cfg(test)]
     pub(crate) fn of(routes: &ViewRoutes<'a>) -> Self {
         Self::project(routes, ArtifactEvidence::default())
+    }
+
+    /// Returns the classified IDs masked for ordinary local publication.
+    pub(crate) fn into_masked_overlays(self) -> BTreeSet<StoreId> {
+        self.artifacts
     }
 
     fn project(routes: &ViewRoutes<'a>, evidence: ArtifactEvidence) -> Self {

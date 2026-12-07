@@ -612,3 +612,231 @@ fn copy_tree(from: &Path, to: &Path) {
         }
     }
 }
+
+#[test]
+fn apply_settles_a_path_overlay_and_restores_the_signed_package_when_disabled() {
+    const MARKER: &str = "usr/share/hello/settlement.txt";
+    const POLICY: &str = "  build { missing = fail }";
+    const DECLARATION: &str = "  overlay mine { path = ./overlays/mine }";
+    const DISABLED: &str = "  overlay mine { path = ./overlays/mine, enable = false }";
+
+    if let Some(reason) = support::runner_unavailable() {
+        eprintln!("skipping: {reason}");
+        return;
+    }
+    let probe = laft_test::tempdir();
+    let build = probe.path().join("build");
+    let out = probe.path().join("out");
+    fs::create_dir(&build).expect("the probe build directory is writable");
+    fs::create_dir(&out).expect("the probe output directory is writable");
+    match laft_sandbox::Sandbox::new("/usr", build, out)
+        .command("/usr/bin/true")
+        .status()
+    {
+        Ok(status) => assert!(status.success(), "the sandbox probe exited with {status}"),
+        Err(error) if error.refuses_namespaces() => {
+            eprintln!("skipping: the build sandbox cannot create its namespaces: {error}");
+            return;
+        }
+        Err(error) => panic!("the build sandbox probe failed: {error}"),
+    }
+
+    for binary in ["laft-repo", "laft-build"] {
+        let path = Path::new(env!("CARGO_BIN_EXE_laft")).with_file_name(binary);
+        assert!(
+            path.is_file(),
+            "build {binary} next to laft: {}",
+            path.display()
+        );
+    }
+    let dash = fs::read("/usr/bin/dash").expect("the fixture needs the host's dash");
+    let loader = fs::read("/lib64/ld-linux-x86-64.so.2").expect("the fixture needs the ELF loader");
+    let libc = fs::read("/usr/lib/libc.so.6").expect("the fixture needs the host's libc");
+    let mkdir = fs::read("/usr/bin/mkdir").expect("the fixture needs the host's mkdir");
+    let fx = support::Fixture::new(vec![]).expect("the temporary fixture can assemble generations");
+    if rustix::process::getuid().is_root() {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(fx.dir(), fs::Permissions::from_mode(0o711))
+            .expect("the build account can traverse the fixture directory");
+    }
+
+    let core = recipes(fx.dir(), "core", &["hello"]);
+    fs::write(
+        core.join("recipes/hello/package.stav"),
+        r#"package hello {
+  version = "1.0"
+  summary = "A settlement probe"
+  license = [MIT]
+  empty = true
+  variants = [dynamic]
+  build custom {}
+  env = { LD_LIBRARY_PATH = "/usr/lib" }
+  phases {
+    install = """
+      mkdir -p "$DESTDIR/usr/share/hello"
+      printf 'recipe %s\n' "$LAFT_VERSION" > "$DESTDIR/usr/share/hello/settlement.txt"
+      """
+  }
+}
+"#,
+    )
+    .expect("the core recipe is writable");
+    let mut tools = Vec::new();
+    for &name in laft_build::view::BUILD_BASE {
+        tools.push(match name {
+            "dash" => pkg(name, "1")
+                .file("usr/bin/sh", &dash)
+                .file("usr/lib/ld-linux-x86-64.so.2", &loader)
+                .file("usr/lib/libc.so.6", &libc),
+            "coreutils" => pkg(name, "1").file("usr/bin/mkdir", &mkdir),
+            _ => pkg(name, "1"),
+        });
+    }
+    let builder = fx.publish_as("builder", tools, None);
+    let policy = format!(
+        "{POLICY}\n  repo builder {{ url = \"{builder}\", key = \"{}\" }}",
+        fx.public_key()
+    );
+    fx.publish_with_recipes(
+        vec![pkg("hello", "1.0").file(MARKER, b"signed ordinary package\n")],
+        Some(&core),
+    );
+    fx.configure(", hello", &policy);
+    fx.laft(&["apply", "-y", "--no-gc"]).expect(0);
+    let root = laft_store::Root::new(fx.root());
+    let ordinary = settlement_hello(&root, MARKER, b"signed ordinary package\n");
+    assert_eq!(ordinary.version.to_string(), "1.0");
+
+    overlay(
+        &fx.root(),
+        "\"core\"",
+        &[("hello", "package hello {\n  version = force(\"2.0\")\n}\n")],
+    );
+    fx.configure(", hello", &format!("{policy}\n{DECLARATION}"));
+    let checked = fx.laft(&["check", "--refresh"]).expect(0);
+    assert!(
+        checked.stderr.contains("hello 2.0  mine over core"),
+        "{}",
+        checked.stderr
+    );
+    let plan = fx.laft(&["plan", "--json"]).expect(0);
+    let document = plan.json();
+    let builds = document["builds"].as_array().expect("a build list");
+    assert!(
+        builds
+            .iter()
+            .any(|build| build["item"] == "hello" && build["version"] == "2.0"),
+        "plan must select the merged hello despite build.missing = fail:\n{}\n{}",
+        plan.stdout,
+        plan.stderr
+    );
+
+    fx.configure(", hello@2.0", &format!("{policy}\n{DECLARATION}"));
+    fx.laft(&["check"]).expect(0);
+    fx.configure(", hello", &format!("{policy}\n{DECLARATION}"));
+
+    fx.laft(&["apply", "-y", "--no-gc"]).expect(0);
+    let merged = settlement_hello(&root, MARKER, b"recipe 2.0\n");
+    assert_eq!(merged.version.to_string(), "2.0");
+    assert_ne!(merged.id, ordinary.id);
+    let local = root.path().join("laft/local");
+    let pool = local.join(format!("pool/{}.lpkg", merged.id));
+    assert!(pool.is_file(), "the merged artifact is in the local pool");
+    let sidecar = local.join(format!("buildinfo/{}.json", merged.id));
+    let info = laft_build::Buildinfo::from_json(&fs::read(sidecar).expect("retained buildinfo"))
+        .expect("the retained buildinfo parses");
+    assert!(!info.bootstrap);
+    assert!(
+        info.recipe_repos
+            .iter()
+            .any(|repo| repo.name.as_str() == "core")
+    );
+    assert!(
+        info.recipe_repos
+            .iter()
+            .any(|repo| repo.name.as_str() == "mine")
+    );
+    assert!(info.outputs.iter().any(|output| {
+        output.name == merged.name && output.variant == merged.variant && output.id == merged.id
+    }));
+
+    settlement_apply_without_build(&fx);
+    assert_eq!(
+        settlement_hello(&root, MARKER, b"recipe 2.0\n").id,
+        merged.id
+    );
+
+    fx.configure(", hello", &format!("{policy}\n{DISABLED}"));
+    settlement_apply_without_build(&fx);
+    let restored = settlement_hello(&root, MARKER, b"signed ordinary package\n");
+    assert_eq!(restored.id, ordinary.id);
+    assert!(
+        pool.is_file(),
+        "disabling the overlay did not delete its pool file"
+    );
+    assert_eq!(
+        root.store()
+            .manifest(&merged.dir)
+            .expect("the merged store entry remains resident")
+            .store_id(),
+        merged.id
+    );
+}
+
+fn settlement_hello(
+    root: &laft_store::Root,
+    marker: &str,
+    bytes: &[u8],
+) -> laft_store::PackageRecord {
+    let number = root
+        .default_generation()
+        .expect("the default is readable")
+        .expect("a default generation");
+    let generation = root
+        .generation(number)
+        .expect("the default generation is readable");
+    let hello = generation
+        .packages
+        .into_iter()
+        .find(|p| p.name.as_str() == "hello")
+        .expect("hello belongs to the default generation");
+    let installed = root.path().join(format!("laft/gens/{number}")).join(marker);
+    assert_eq!(
+        fs::read(installed).expect("hello's installed marker"),
+        bytes
+    );
+    let store = root.store();
+    assert_eq!(
+        store
+            .manifest(&hello.dir)
+            .expect("hello's store manifest")
+            .store_id(),
+        hello.id
+    );
+    assert_eq!(
+        fs::read(store.path(&hello.dir).join(marker)).expect("hello's store marker"),
+        bytes
+    );
+    hello
+}
+
+fn settlement_apply_without_build(fx: &support::Fixture) {
+    let run = fx.laft(&["apply", "--json", "-y", "--no-gc"]).expect(0);
+    let events = run.events();
+    let planned = events
+        .iter()
+        .find(|event| event["event"] == "plan")
+        .expect("a plan event");
+    assert_eq!(
+        planned["plan"]["builds"],
+        serde_json::json!([]),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        events.iter().all(|event| event["event"] != "built"),
+        "{}",
+        run.stdout
+    );
+    assert_eq!(events.last().expect("a result event")["event"], "result");
+}
