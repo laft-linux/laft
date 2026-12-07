@@ -1370,8 +1370,8 @@ impl<'p, 'u, 'a> Pass<'p, 'u, 'a> {
     /// when the snapshot has the package and the values satisfy `want` and
     /// every constraint of the branch: the declared defaults, with the
     /// preferred and fixed values of the view and the option constraints
-    /// of the learned dependencies and of `want` applied over them, in
-    /// that order. The build takes the option context of the view;
+    /// of the learned dependencies and of `want` applied to declared
+    /// options, in that order. The build takes the option context of the view;
     /// `dep_options` of the build planning decides how its build
     /// dependencies resolve.
     fn buildable_values(
@@ -1421,21 +1421,19 @@ impl<'p, 'u, 'a> Pass<'p, 'u, 'a> {
         }
         let mut values = b.defaults.clone();
         if let Some(req) = self.ctx.input.options.get(name) {
-            for (opt, value) in &req.preferred {
-                values.insert(opt.clone(), value.clone());
-            }
-            for (opt, fixed) in &req.fixed {
-                values.insert(opt.clone(), fixed.value.clone());
+            for (opt, value) in &mut values {
+                if let Some(fixed) = req.fixed.get(opt) {
+                    *value = fixed.value.clone();
+                } else if let Some(preferred) = req.preferred.get(opt) {
+                    *value = preferred.clone();
+                }
             }
         }
         let apply = |constraints: &OptionConstraints, values: &mut BTreeMap<_, _>| {
             for c in constraints.as_slice() {
-                let value = match c {
-                    OptionConstraint::True { .. } => OptionValue::Bool(true),
-                    OptionConstraint::False { .. } => OptionValue::Bool(false),
-                    OptionConstraint::Tag { tag, .. } => OptionValue::Tag(tag.clone()),
-                };
-                values.insert(c.name().to_owned(), value);
+                if let Some(value) = values.get_mut(c.name()) {
+                    *value = canonical(c);
+                }
             }
         };
         let demanded = self.required.get(name).into_iter().flatten();
@@ -1466,8 +1464,13 @@ impl<'p, 'u, 'a> Pass<'p, 'u, 'a> {
             applied.push(opts);
         }
         apply(want.options, &mut values);
-        applied.push(want.options);
-        let holds = applied.iter().all(|opts| constraints_hold(&values, opts))
+        let want_holds = if want.strict {
+            constraints_hold_strict(&values, want.options)
+        } else {
+            constraints_hold(&values, want.options)
+        };
+        let holds = want_holds
+            && applied.iter().all(|opts| constraints_hold(&values, opts))
             && self.fixed_ok(name, &values);
         holds.then_some((b.variant, values))
     }

@@ -4229,3 +4229,130 @@ fn index_offers_keep_distinct_origins_and_prefer_the_higher_priority_relisting()
         );
     }
 }
+
+#[test]
+fn a_snapshot_build_view_uses_only_declared_options_for_an_upstream_build() {
+    let dir = laft_test::tempdir();
+    let env = env_of(dir.path());
+    let mesa_bytes = archive_of(
+        dir.path(),
+        &[
+            ("recipes.stav", b"recipe_repo core {}\n"),
+            (
+                "recipes/mesa/options.stav",
+                b"struct Options {\n  ## X11 support.\n  x11: Bool = true\n}\n",
+            ),
+            (
+                "recipes/mesa/package.stav",
+                br#"import "laft/options" as opt
+package mesa {
+  version = "1.0"
+  summary = "The graphics library"
+  license = [MIT]
+  empty = true
+  build custom {}
+}
+"#,
+            ),
+        ],
+    );
+    let app_bytes = archive_of(
+        dir.path(),
+        &[
+            ("recipes.stav", b"recipe_repo apps {}\n"),
+            (
+                "recipes/app/package.stav",
+                br#"package app {
+  version = "1.0"
+  summary = "The graphics consumer"
+  license = [MIT]
+  build_deps = [bridge]
+  empty = true
+  build custom {}
+}
+"#,
+            ),
+        ],
+    );
+    let mut mesa = source_of(&mesa_bytes);
+    mesa.defaults.insert("x11".to_owned(), OptionValue::TRUE);
+    let mut app = source_of(&app_bytes);
+    app.repo = "apps".parse().unwrap();
+    app.name = "app".parse().unwrap();
+    app.origin = app.name.clone();
+
+    let id = |name: &str| StoreId::from_manifest_hash(&Blake3Hash::of(name.as_bytes()));
+    let mut bridge = meta_of("bridge", "1.0");
+    bridge.depends.push("mesa{legacy,!x11}".parse().unwrap());
+    let bridge_id = id("bridge");
+    let mut base = view::BUILD_BASE
+        .iter()
+        .map(|name| entry_of(meta_of(name, "1.0"), id(name)));
+    let mut core = index_of(
+        &publish_snapshot(&dir.path().join("core"), &mesa_bytes),
+        base.next().expect("the build view has base packages"),
+    );
+    core.accepted.index.recipes = Some(mesa.snapshot.clone());
+    core.accepted.index.packages.extend(base);
+    let mut apps = index_of(
+        &publish_snapshot(&dir.path().join("apps"), &app_bytes),
+        entry_of(bridge, bridge_id),
+    );
+    apps.name = app.repo.clone();
+    apps.accepted.index.repo = app.repo.clone();
+    apps.accepted.index.recipes = Some(app.snapshot.clone());
+
+    let request = Request {
+        name: app.name.clone(),
+        variant: Variant::Dynamic,
+        values: BTreeMap::new(),
+        view: "system".to_owned(),
+        reasons: Vec::new(),
+    };
+    let mesa_name = mesa.name.clone();
+    let snapshots = SnapshotMap::from([
+        ((mesa.name.clone(), Variant::Dynamic), mesa),
+        ((app.name.clone(), Variant::Dynamic), app),
+    ]);
+    let indexes = [core, apps];
+    let values = BTreeMap::from([(
+        "system".parse().unwrap(),
+        laft_config::OptionValues {
+            preferred: BTreeMap::from([(
+                mesa_name.clone(),
+                BTreeMap::from([("llvm".to_owned(), OptionValue::TRUE)]),
+            )]),
+            ..Default::default()
+        },
+    )]);
+    let mut run = Run {
+        env: &env,
+        sources: Sources::snapshots(&snapshots),
+        indexes: &indexes,
+        options: &build_options(),
+        values: &values,
+        publication: &Publication::default(),
+        built: Built::default(),
+        seeded: BTreeSet::new(),
+    };
+    let root = BuildRoot::new(dir.path().join("build"));
+    let source = run
+        .sources
+        .get(None, &request.name, request.variant)
+        .unwrap();
+    let key = run.group_key(source, &request);
+    let routed = run.route(source, request).unwrap();
+    let plan = run
+        .group_plan(&key, &[routed], &root, true)
+        .expect("a transitive constraint on an undeclared option does not invalidate the recipe");
+    assert!(plan.imports.contains_key(&bridge_id));
+    let [(_, upstream)] = plan.upstream.as_slice() else {
+        panic!("the consumer should need exactly one upstream build");
+    };
+    assert_eq!(upstream.name, mesa_name);
+    assert_eq!(upstream.variant, Variant::Dynamic);
+    assert_eq!(
+        upstream.values,
+        BTreeMap::from([("x11".to_owned(), OptionValue::FALSE)])
+    );
+}

@@ -138,6 +138,8 @@ shout=true
 
 This is `build { dep_options = context }`, the default: the build dependencies of a local build resolve with the option values of the view the package is built for, so a build sees the same features that the running system has. A local build for the initrd uses the system view's option context. A split used as a build dependency must record the values fixed for both its recipe origin and its output name. This also applies to transitive dependencies and capability providers. When repositories offer the same split from different recipe origins, the builder considers those candidates separately. Requests with different dependency option settings run in separate build groups, even when they use the same recipes. `dep_options = defaults` resolves build dependencies with the declared defaults instead, which can save builds when the difference does not matter for what is built.
 
+A build request passes only options the target recipe declares. A preference for an undeclared option has no effect. A fixed value or a direct request for a missing option rules out the build. A transitive runtime dependency may still match when the option is absent, just as it can match a published package that does not record the option.
+
 The results stay in the local repository, so the next `apply` builds nothing:
 
 ```console

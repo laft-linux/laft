@@ -1142,6 +1142,11 @@ fn check_sound(r: &Resolution<'_>, requests: &[Request], options: &BTreeMap<Name
         }
     }
     for build in &r.builds {
+        assert!(
+            build.values.keys().eq(build.buildable.defaults.keys()),
+            "the build of {} must set exactly its declared options",
+            build.buildable.name
+        );
         if let Some(req) = options.get(&build.buildable.name) {
             for (opt, fixed) in &req.fixed {
                 assert_eq!(
@@ -1151,12 +1156,11 @@ fn check_sound(r: &Resolution<'_>, requests: &[Request], options: &BTreeMap<Name
                     build.buildable.name
                 );
             }
-            // The values of a build start from the declared defaults and
-            // take the preferred values over them, so a preference that
-            // neither a fixed value nor the option constraints of a
-            // satisfied dependency overrides holds.
+            // A declared preference holds unless a fixed value or a
+            // satisfied dependency overrides it.
             for (opt, value) in &req.preferred {
-                if req.fixed.contains_key(opt)
+                if !build.buildable.defaults.contains_key(opt)
+                    || req.fixed.contains_key(opt)
                     || build.reasons.iter().any(|reason| {
                         matches!(
                             reason,
@@ -3384,4 +3388,62 @@ fn masking_the_implicit_local_source_keeps_the_identical_published_entry() {
         };
         assert!(std::ptr::eq(entry, &published.packages[0]));
     }
+}
+
+#[test]
+fn runtime_fallback_build_omits_undeclared_dependency_and_preferred_options() {
+    let core = index(
+        "core",
+        vec![
+            pkg("app 1").depends(&["bridge"]),
+            pkg("bridge 1").depends(&["mesa{legacy,!x11}"]),
+        ],
+    );
+    let mut i = input_with(
+        "build",
+        vec![req("app")],
+        &[],
+        &[preferred("mesa", &[("llvm", "true")])],
+    );
+    i.buildable = vec![buildable("mesa", "25.3.0", &[("x11", "true")])];
+    i.allow_builds = true;
+    i.build_fallback = true;
+
+    let r = universe(&[(&core, 0)]).resolve(&i).unwrap();
+    assert_eq!(labels(&r), ["app 1-r1", "bridge 1-r1"]);
+    let [build] = r.builds.as_slice() else {
+        panic!("expected one build, got {:?}", r.builds);
+    };
+    assert_eq!(build.buildable.name, name("mesa"));
+    assert_eq!(
+        build.values,
+        BTreeMap::from([("x11".to_owned(), OptionValue::Bool(false))])
+    );
+}
+
+#[test]
+fn runtime_fallback_refuses_a_build_with_an_undeclared_fixed_option() {
+    let core = index("core", vec![]);
+    let mut i = input_with(
+        "build",
+        vec![req("mesa")],
+        &[],
+        &[fixed("mesa", &[("llvm", "true", "test:fixed")])],
+    );
+    i.buildable = vec![buildable("mesa", "25.3.0", &[("x11", "true")])];
+    i.allow_builds = true;
+    i.build_fallback = true;
+
+    assert_eq!(code(universe(&[(&core, 0)]).resolve(&i)), "S001");
+}
+
+#[test]
+fn runtime_fallback_refuses_a_direct_request_for_an_undeclared_option() {
+    let core = index("core", vec![]);
+    let mut i = input_with("build", vec![req("mesa{legacy}")], &[], &[]);
+    i.buildable = vec![buildable("mesa", "25.3.0", &[("x11", "true")])];
+    i.allow_builds = true;
+    i.build_fallback = true;
+
+    assert_eq!(code(universe(&[(&core, 0)]).resolve(&i)), "S001");
 }
