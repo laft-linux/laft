@@ -14,7 +14,8 @@ use serde_json::{Value, json};
 
 use crate::env::RepoIndex;
 use crate::failure::Failure;
-use crate::resolve::{INITRD, Resolved, SYSTEM};
+use crate::overlays::{self, ViewRoutes};
+use crate::resolve::{INITRD, OverlayInputs, Resolved, SYSTEM};
 use crate::ui::{self, Sym, Ui};
 
 /// A package version as plans show it.
@@ -30,6 +31,8 @@ pub(crate) struct Pkg {
     pub(crate) variant: Variant,
     /// The store id.
     pub(crate) id: StoreId,
+    /// Contributors verified for a selected target artifact, in merge order.
+    pub(crate) overlays: Vec<Name>,
 }
 
 impl Pkg {
@@ -55,6 +58,7 @@ impl Pkg {
             rev: p.rev,
             variant: p.variant,
             id: p.id,
+            overlays: Vec::new(),
         }
     }
 }
@@ -146,6 +150,8 @@ pub(crate) struct BuildPlan {
     pub(crate) reason: String,
     /// The bytes the recipe snapshot takes to download.
     pub(crate) bytes: u64,
+    /// The contributors of the route that builds this request, in merge order.
+    pub(crate) overlays: Vec<Name>,
 }
 
 /// What a plan is computed from.
@@ -160,6 +166,10 @@ pub(crate) struct Inputs<'r, 'a> {
     pub(crate) indexes: &'a [RepoIndex],
     /// The recipe snapshot of every buildable package, by name.
     pub(crate) snapshots: &'r crate::resolve::SnapshotMap,
+    /// The executable routes of the consuming views.
+    pub(crate) routes: &'r ViewRoutes<'a>,
+    /// Published overlay evidence collected for resolution.
+    pub(crate) overlays: &'r OverlayInputs<'a>,
     /// The evaluated configuration value.
     pub(crate) config: &'r [u8],
     /// The validated services.
@@ -182,7 +192,10 @@ fn source_bytes(snapshots: &crate::resolve::SnapshotMap) -> u64 {
 }
 
 /// The packages of a resolution as plan packages.
-fn resolved_packages(resolution: &Resolution<'_>) -> BTreeMap<Name, Pkg> {
+fn resolved_packages(
+    resolution: &Resolution<'_>,
+    overlays: &OverlayInputs<'_>,
+) -> BTreeMap<Name, Pkg> {
     resolution
         .packages
         .iter()
@@ -194,6 +207,7 @@ fn resolved_packages(resolution: &Resolution<'_>) -> BTreeMap<Name, Pkg> {
                 rev: meta.rev,
                 variant: meta.variant,
                 id: s.candidate.id,
+                overlays: overlays.artifact_overlays(&s.candidate).to_vec(),
             };
             (name.clone(), pkg)
         })
@@ -249,7 +263,10 @@ pub(crate) fn plan<'a>(inputs: &Inputs<'_, 'a>) -> Result<Plan<'a>, Failure> {
                 .collect()
         })
         .unwrap_or_default();
-    let system_changes = changes(&old_system, &resolved_packages(&inputs.resolved.system));
+    let system_changes = changes(
+        &old_system,
+        &resolved_packages(&inputs.resolved.system, inputs.overlays),
+    );
     let alternatives_changed =
         active.is_none_or(|g| g.alternatives != inputs.resolved.system.alternatives);
     views.push(ViewPlan {
@@ -265,7 +282,10 @@ pub(crate) fn plan<'a>(inputs: &Inputs<'_, 'a>) -> Result<Plan<'a>, Failure> {
                 .collect()
         })
         .unwrap_or_default();
-    let initrd_changes = changes(&old_initrd, &resolved_packages(&inputs.resolved.initrd));
+    let initrd_changes = changes(
+        &old_initrd,
+        &resolved_packages(&inputs.resolved.initrd, inputs.overlays),
+    );
     for (name, resolution) in &inputs.resolved.views {
         let old_view = active
             .and_then(|g| g.views.get(name).map(|v| (*v, inputs.root.view(name, *v))))
@@ -279,7 +299,10 @@ pub(crate) fn plan<'a>(inputs: &Inputs<'_, 'a>) -> Result<Plan<'a>, Failure> {
                     .collect()
             })
             .unwrap_or_default();
-        let changes = changes(&old_packages, &resolved_packages(resolution));
+        let changes = changes(
+            &old_packages,
+            &resolved_packages(resolution, inputs.overlays),
+        );
         let keep = old_view.and_then(|(version, view)| {
             let access = inputs.view_access.get(name);
             let same_access = access
@@ -328,21 +351,27 @@ pub(crate) fn plan<'a>(inputs: &Inputs<'_, 'a>) -> Result<Plan<'a>, Failure> {
     let builds: Vec<BuildPlan> = [&inputs.resolved.system, &inputs.resolved.initrd]
         .into_iter()
         .chain(inputs.resolved.views.values())
-        .flat_map(|r| r.builds.iter())
-        .map(|b| {
-            let source = inputs
-                .snapshots
-                .get(&(b.buildable.name.clone(), b.buildable.variant));
-            BuildPlan {
-                item: item_of(b),
-                version: b.buildable.version.clone(),
-                reason: b
-                    .reasons
-                    .first()
-                    .map(crate::builds::reason_text)
-                    .unwrap_or_default(),
-                bytes: source.map(|s| s.snapshot.size).unwrap_or(0),
-            }
+        .flat_map(|r| {
+            let scope = inputs.routes.scope(&r.view);
+            let routes = inputs.routes.routes(scope.as_ref());
+            r.builds.iter().map(move |b| {
+                let name = &b.buildable.name;
+                let variant = b.buildable.variant;
+                let source = inputs.snapshots.get(&(name.clone(), variant));
+                BuildPlan {
+                    item: item_of(b),
+                    version: b.buildable.version.clone(),
+                    reason: b
+                        .reasons
+                        .first()
+                        .map(crate::builds::reason_text)
+                        .unwrap_or_default(),
+                    bytes: source.map(|s| s.snapshot.size).unwrap_or(0),
+                    overlays: routes
+                        .get(name, variant)
+                        .map_or_else(Vec::new, |route| route.source.contributors.overlays.clone()),
+                }
+            })
         })
         .collect();
     let source_bytes = source_bytes(inputs.snapshots);
@@ -494,10 +523,11 @@ impl Plan<'_> {
             let _ = writeln!(out, "  build from recipe snapshots");
             for build in &self.builds {
                 let line = format!(
-                    "    {} {} {}  {}",
+                    "    {} {} {}{}  {}",
                     ui.sym(Sym::Added),
                     build.item,
                     build.version,
+                    overlays::label(&build.overlays),
                     build.reason
                 );
                 let _ = writeln!(out, "{}", line.trim_end());
@@ -542,12 +572,18 @@ impl Plan<'_> {
             "builds": self
                 .builds
                 .iter()
-                .map(|b| json!({
-                    "item": b.item,
-                    "version": b.version.to_string(),
-                    "reason": b.reason,
-                    "bytes": b.bytes,
-                }))
+                .map(|b| {
+                    let mut value = json!({
+                        "item": b.item,
+                        "version": b.version.to_string(),
+                        "reason": b.reason,
+                        "bytes": b.bytes,
+                    });
+                    if !b.overlays.is_empty() {
+                        value["overlays"] = json!(b.overlays);
+                    }
+                    value
+                })
                 .collect::<Vec<_>>(),
             "source_bytes": self.source_bytes,
             "nothing_to_do": self.nothing_to_do,
@@ -558,20 +594,32 @@ impl Plan<'_> {
 /// Package changes as indented lines with symbols and aligned columns.
 pub(crate) fn render_changes(ui: &Ui, changes: &[Change]) -> String {
     let arrow = ui.arrow();
-    let rows: Vec<(String, String, String)> = changes
+    let rows: Vec<_> = changes
         .iter()
         .map(|change| match change {
-            Change::Added(n) => (ui.sym(Sym::Added), n.reference(), n.full_version()),
-            Change::Removed(o) => (ui.sym(Sym::Removed), o.reference(), o.full_version()),
+            Change::Added(n) => (
+                ui.sym(Sym::Added),
+                n.reference(),
+                n.full_version(),
+                n.overlays.as_slice(),
+            ),
+            Change::Removed(o) => (
+                ui.sym(Sym::Removed),
+                o.reference(),
+                o.full_version(),
+                &[] as &[Name],
+            ),
             Change::Upgraded(o, n) => (
                 ui.sym(Sym::Upgraded),
                 n.reference(),
                 format!("{} {arrow} {}", o.full_version(), n.full_version()),
+                n.overlays.as_slice(),
             ),
             Change::Downgraded(o, n) => (
                 ui.sym(Sym::Downgraded),
                 n.reference(),
                 format!("{} {arrow} {}", o.full_version(), n.full_version()),
+                n.overlays.as_slice(),
             ),
             Change::Changed(o, n) => (
                 ui.sym(Sym::Changed),
@@ -581,14 +629,19 @@ pub(crate) fn render_changes(ui: &Ui, changes: &[Change]) -> String {
                 } else {
                     format!("{} {arrow} {}", o.reference(), n.reference())
                 },
+                n.overlays.as_slice(),
             ),
         })
         .collect();
     let width = rows.iter().map(|r| ui::width(&r.1)).max().unwrap_or(0);
     let mut out = String::new();
-    for (sym, name, detail) in rows {
+    for (sym, name, detail, names) in rows {
         let pad = " ".repeat(width - ui::width(&name) + 2);
-        let _ = writeln!(out, "    {sym} {name}{pad}{detail}");
+        let _ = writeln!(
+            out,
+            "    {sym} {name}{pad}{detail}{}",
+            overlays::label(names)
+        );
     }
     out
 }
@@ -596,8 +649,12 @@ pub(crate) fn render_changes(ui: &Ui, changes: &[Change]) -> String {
 /// Package changes as JSON lists by kind.
 pub(crate) fn changes_json(changes: &[Change]) -> Value {
     let pkg = |p: &Pkg| {
-        json!({"name": p.name, "version": p.full_version(),
-            "variant": p.variant.to_string(), "id": p.id.to_string()})
+        let mut value = json!({"name": p.name, "version": p.full_version(),
+            "variant": p.variant.to_string(), "id": p.id.to_string()});
+        if !p.overlays.is_empty() {
+            value["overlays"] = json!(p.overlays);
+        }
+        value
     };
     let pair = |o: &Pkg, n: &Pkg| json!({"name": n.name, "from": pkg(o), "to": pkg(n)});
     let (mut added, mut removed, mut upgraded, mut downgraded, mut changed) =

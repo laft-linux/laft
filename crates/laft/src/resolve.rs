@@ -6,15 +6,15 @@ use laft_config::SystemConfig;
 use laft_core::{Name, OptionValue, PkgRef, StoreId, Variant, Version};
 use laft_pkg::Meta;
 use laft_resolve::{
-    Buildable, Installed, OptionRequest, Repository, Request, Resolution, ResolveInput, Universe,
-    Upgrade,
+    Buildable, Candidate, Installed, OptionRequest, Repository, Request, Resolution, ResolveInput,
+    Source, Universe, Upgrade,
 };
 use laft_store::{Generation, Root};
 use laft_svc::ServiceSet;
 
 use crate::env::RepoIndex;
 use crate::failure::Failure;
-use crate::overlays::{ArtifactEvidence, ReusableArtifacts, Routes, ViewRoutes};
+use crate::overlays::{ArtifactEvidence, ArtifactLabels, ReusableArtifacts, Routes, ViewRoutes};
 
 /// The view name of the system view.
 pub(crate) const SYSTEM: &str = "system";
@@ -321,6 +321,7 @@ pub(crate) struct OverlayInputs<'a> {
     system: BTreeMap<Name, laft_resolve::Overlaid>,
     named: BTreeMap<Name, BTreeMap<Name, laft_resolve::Overlaid>>,
     artifacts: BTreeSet<StoreId>,
+    labels: ArtifactLabels<'a>,
 }
 
 impl<'a> OverlayInputs<'a> {
@@ -329,8 +330,8 @@ impl<'a> OverlayInputs<'a> {
     /// disabled repositories so they do not count as overlay contributors.
     pub(crate) fn collect(
         routes: &ViewRoutes<'a>,
-        indexes: &[RepoIndex],
-        installed: &InstalledMetas,
+        indexes: &'a [RepoIndex],
+        installed: &'a InstalledMetas,
         local: &crate::local::Local,
         repo_names: &BTreeSet<Name>,
     ) -> Self {
@@ -356,9 +357,33 @@ impl<'a> OverlayInputs<'a> {
         self.artifacts
     }
 
-    fn project(routes: &ViewRoutes<'a>, evidence: ArtifactEvidence) -> Self {
+    /// The contributors verified for a selected implicit-local or installed-only package.
+    pub(crate) fn artifact_overlays(&self, candidate: &Candidate<'_>) -> &[Name] {
+        if matches!(candidate.source, Source::Index { local: false, .. }) {
+            return &[];
+        }
+        let Some((verified, names)) = self.labels.get(&candidate.id) else {
+            return &[];
+        };
+        // An ID can occur in several sources. Match the identity bound by the
+        // sidecar, not just the ID that was checked first during collection.
+        let meta = candidate.meta;
+        if meta.name == verified.name
+            && meta.origin == verified.origin
+            && meta.version == verified.version
+            && meta.rev == verified.rev
+            && meta.variant == verified.variant
+        {
+            names
+        } else {
+            &[]
+        }
+    }
+
+    fn project(routes: &ViewRoutes<'a>, evidence: ArtifactEvidence<'a>) -> Self {
         let ArtifactEvidence {
             classified,
+            labels,
             mut reusable,
         } = evidence;
         Self {
@@ -373,6 +398,7 @@ impl<'a> OverlayInputs<'a> {
                 })
                 .collect(),
             artifacts: classified,
+            labels,
         }
     }
 

@@ -1013,6 +1013,209 @@ fn apply_retains_clean_overlay_provenance_for_a_path_and_a_url_overlay() {
     );
 }
 
+const OVERLAY_LABEL: &str = "(overlay mine, friends)";
+const OVERLAY_NAMES: [&str; 2] = ["mine", "friends"];
+
+#[test]
+fn plan_labels_a_scheduled_overlay_build() {
+    let Some((fx, _)) = provenance_fixture() else {
+        return;
+    };
+    let plan = fx.laft(&["plan"]).expect(0);
+    let build_row = plan
+        .stdout
+        .split_once("  build from recipe snapshots\n")
+        .and_then(|(_, section)| {
+            section.lines().find(|line| {
+                let mut fields = line.split_whitespace().skip(1);
+                fields.next() == Some("hello") && fields.next() == Some("3.0")
+            })
+        })
+        .unwrap_or_else(|| panic!("no scheduled hello 3.0 build:\n{}", plan.stdout));
+    assert!(
+        build_row.contains(&format!("hello 3.0 {OVERLAY_LABEL}")),
+        "{}",
+        plan.stdout
+    );
+    assert_eq!(build_row.matches("(overlay ").count(), 1, "{build_row}");
+}
+
+#[test]
+fn plan_json_lists_a_scheduled_builds_overlay_contributors() {
+    let Some((fx, _)) = provenance_fixture() else {
+        return;
+    };
+    let plan = fx.laft(&["plan", "--json"]).expect(0);
+    let doc = plan.json();
+    let build = doc["builds"]
+        .as_array()
+        .expect("a build list")
+        .iter()
+        .find(|build| build["item"] == "hello" && build["version"] == "3.0")
+        .unwrap_or_else(|| panic!("no scheduled hello 3.0 build:\n{}", plan.stdout));
+    assert_eq!(
+        build["overlays"],
+        serde_json::json!(OVERLAY_NAMES),
+        "{}",
+        plan.stdout
+    );
+}
+
+fn publish_overlay_hello(fx: &support::Fixture) -> laft_store::PackageRecord {
+    fx.laft(&["apply", "-y", "--no-gc"]).expect(0);
+    let root = laft_store::Root::new(fx.root());
+    let hello = settlement_hello(&root, PROVENANCE_MARKER, b"recipe 3.0\n");
+    assert_eq!(hello.version.as_str(), "3.0");
+    hello
+}
+
+#[test]
+fn info_labels_the_published_local_overlay_artifact() {
+    let Some((fx, _)) = provenance_fixture() else {
+        return;
+    };
+    publish_overlay_hello(&fx);
+    let info = fx.laft(&["info", "hello@3.0"]).expect(0);
+    let repo = info
+        .stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("repo "))
+        .expect("a repository row");
+    assert_eq!(
+        repo.trim(),
+        format!("local {OVERLAY_LABEL}"),
+        "{}",
+        info.stdout
+    );
+}
+
+#[test]
+fn info_json_lists_the_published_local_artifacts_overlay_contributors() {
+    let Some((fx, _)) = provenance_fixture() else {
+        return;
+    };
+    let merged = publish_overlay_hello(&fx);
+    let info = fx.laft(&["info", "--json", "hello@3.0"]).expect(0);
+    let doc = info.json();
+    assert_eq!(doc["repo"], "local", "{}", info.stdout);
+    assert_eq!(doc["id"], merged.id.to_string(), "{}", info.stdout);
+    assert_eq!(
+        doc["overlays"],
+        serde_json::json!(OVERLAY_NAMES),
+        "{}",
+        info.stdout
+    );
+}
+
+fn hello_system_transition<'a>(plan: &'a serde_json::Value, kind: &str) -> &'a serde_json::Value {
+    assert_eq!(plan["builds"], serde_json::json!([]), "{plan}");
+    plan["views"]["system"][kind]
+        .as_array()
+        .expect("a list of system changes")
+        .iter()
+        .find(|change| change["name"] == "hello")
+        .unwrap_or_else(|| panic!("no hello entry under views.system.{kind}:\n{plan}"))
+}
+
+fn without_overlay_annotation(package: &serde_json::Value) -> bool {
+    package
+        .get("overlays")
+        .is_none_or(|list| list.as_array().is_some_and(Vec::is_empty))
+}
+
+fn retained_overlay_plan_fixture() -> Option<(
+    support::Fixture,
+    laft_store::PackageRecord,
+    laft_store::PackageRecord,
+)> {
+    let (fx, ordinary_id) = provenance_fixture()?;
+    let merged = publish_overlay_hello(&fx);
+    assert_ne!(merged.id, ordinary_id);
+
+    let config = fx.root().join("etc/laft/system.stav");
+    let enabled = fs::read_to_string(&config).expect("the fixture config is readable");
+    let disabled = enabled
+        .replace("overlay mine {", "overlay mine { enable = false,")
+        .replace("overlay friends {", "overlay friends { enable = false,")
+        .replace("overlay bystander {", "overlay bystander { enable = false,");
+    fs::write(&config, disabled).expect("the fixture config is writable");
+
+    let disabled = fx.laft(&["plan", "--ascii"]).expect(0);
+    assert!(
+        !disabled.stdout.contains("(overlay "),
+        "{}",
+        disabled.stdout
+    );
+    let disabled = fx.laft(&["plan", "--json"]).expect(0).json();
+    let change = hello_system_transition(&disabled, "downgraded");
+    assert_eq!(change["from"]["id"], merged.id.to_string(), "{disabled}");
+    assert_eq!(change["to"]["id"], ordinary_id.to_string(), "{disabled}");
+    assert!(without_overlay_annotation(&change["to"]), "{disabled}");
+
+    settlement_apply_without_build(&fx);
+    let root = laft_store::Root::new(fx.root());
+    let ordinary = settlement_hello(&root, PROVENANCE_MARKER, b"signed ordinary package\n");
+    assert_eq!(ordinary.id, ordinary_id);
+    fs::write(config, enabled).expect("the fixture config is writable");
+    Some((fx, ordinary, merged))
+}
+
+#[test]
+fn plan_labels_only_the_selected_retained_overlay_artifact() {
+    let Some((fx, ordinary, merged)) = retained_overlay_plan_fixture() else {
+        return;
+    };
+    let plan = fx.laft(&["plan", "--ascii"]).expect(0);
+    let row = plan
+        .stdout
+        .split_once("  system\n")
+        .and_then(|(_, section)| {
+            section
+                .lines()
+                .take_while(|line| line.starts_with("    "))
+                .find(|line| line.split_whitespace().nth(1) == Some("hello"))
+        })
+        .unwrap_or_else(|| panic!("no hello change under system:\n{}", plan.stdout));
+    assert!(
+        !plan.stdout.contains("build from recipe snapshots"),
+        "{}",
+        plan.stdout
+    );
+    let transition = row.split_whitespace().skip(1).collect::<Vec<_>>().join(" ");
+    assert_eq!(
+        transition,
+        format!(
+            "hello {}-r{} -> {}-r{} {OVERLAY_LABEL}",
+            ordinary.version, ordinary.rev, merged.version, merged.rev
+        ),
+        "{}",
+        plan.stdout
+    );
+    assert_eq!(
+        plan.stdout.matches("(overlay ").count(),
+        1,
+        "{}",
+        plan.stdout
+    );
+}
+
+#[test]
+fn plan_json_lists_overlay_contributors_on_the_retained_target() {
+    let Some((fx, ordinary, merged)) = retained_overlay_plan_fixture() else {
+        return;
+    };
+    let plan = fx.laft(&["plan", "--json"]).expect(0).json();
+    let change = hello_system_transition(&plan, "upgraded");
+    assert_eq!(change["from"]["id"], ordinary.id.to_string(), "{plan}");
+    assert_eq!(change["to"]["id"], merged.id.to_string(), "{plan}");
+    assert!(without_overlay_annotation(&change["from"]), "{plan}");
+    assert_eq!(
+        change["to"]["overlays"],
+        serde_json::json!(OVERLAY_NAMES),
+        "{plan}"
+    );
+}
+
 fn friends_snapshot(fx: &support::Fixture) -> laft_index::RecipeSnapshot {
     let published = laft_index::Index::decode(
         &fs::read(

@@ -745,6 +745,7 @@ fn every_closure_shares_overlay_ownership_and_verified_ids() {
             system: overlaid,
             named: BTreeMap::new(),
             artifacts: overlay_artifacts.clone(),
+            labels: Default::default(),
         };
         let context = ViewContext {
             options: if expected.is_none() {
@@ -1103,6 +1104,19 @@ package shell {
             expected,
             "{case}"
         );
+        if let Some(selected) = resolved.packages.get(name) {
+            let names = overlays.artifact_overlays(&selected.candidate);
+            if case.starts_with("matching inputs") {
+                assert_eq!(selected.candidate.source, Source::Installed, "{case}");
+                assert_eq!(
+                    names.iter().map(Name::as_str).collect::<Vec<_>>(),
+                    ["custom"],
+                    "{case}"
+                );
+            } else {
+                assert!(names.is_empty(), "{case}");
+            }
+        }
         if let Some(expected) = expected {
             assert!(resolved.builds.is_empty());
             assert_eq!(resolved.packages[name].kept_installed, expected == id);
@@ -1703,7 +1717,6 @@ fn write_published_evidence(root: &std::path::Path, id: StoreId, info: &laft_bui
 #[test]
 fn no_overlay_routes_hide_only_the_verified_local_source() {
     use crate::local::Local;
-    use laft_resolve::Source;
 
     let dir = laft_test::tempdir();
     let local = Local::of(dir.path());
@@ -1715,6 +1728,7 @@ fn no_overlay_routes_hide_only_the_verified_local_source() {
         ("shared-id", "custom"),
         ("from-disabled-repo", "disabled"),
         ("unbound-sidecar", "custom"),
+        ("missing-sidecar", "custom"),
     ] {
         let artifact = entry(meta_of(name, "2.0", &[]), name);
         let ordinary = if name == "shared-id" {
@@ -1731,8 +1745,13 @@ fn no_overlay_routes_hide_only_the_verified_local_source() {
             info.outputs[0].id = ordinary.id;
             info.outputs.push(wrong_name);
         }
-        write_published_evidence(dir.path(), artifact.id, &info);
-        let stays_local = matches!(name, "from-disabled-repo" | "unbound-sidecar");
+        if name != "missing-sidecar" {
+            write_published_evidence(dir.path(), artifact.id, &info);
+        }
+        let stays_local = matches!(
+            name,
+            "from-disabled-repo" | "unbound-sidecar" | "missing-sidecar"
+        );
         let id = if stays_local {
             artifact.id
         } else {
@@ -1772,6 +1791,7 @@ fn no_overlay_routes_hide_only_the_verified_local_source() {
         let name: Name = name.parse().unwrap();
         let candidate = found.packages[&name].candidate;
         assert_eq!(candidate.id, id, "{name}");
+        assert!(overlays.artifact_overlays(&candidate).is_empty(), "{name}");
         let expected_repo = if is_local { "local" } else { "core" };
         assert!(
             matches!(candidate.source, Source::Index { repo, local, .. }

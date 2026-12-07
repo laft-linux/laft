@@ -26,7 +26,7 @@ use laft_store::Lock;
 use crate::builds;
 use crate::env::{Env, RepoIndex, SyncMode};
 use crate::failure::{Failure, exit};
-use crate::local::Local;
+use crate::local::{Local, overlay_names};
 
 /// An overlaid name: who contributes to its recipe, and what merging
 /// gave.
@@ -91,20 +91,25 @@ pub(crate) fn matches_artifact(
 /// Exact reusable IDs by output in one consuming route context.
 pub(crate) type ReusableArtifacts = BTreeMap<Name, BTreeSet<StoreId>>;
 
+/// Label evidence for the metadata verified against each published sidecar.
+pub(crate) type ArtifactLabels<'a> = BTreeMap<StoreId, (&'a Meta, Vec<Name>)>;
+
 /// Published provenance and the exact outputs each consuming context can reuse.
 #[derive(Default)]
-pub(crate) struct ArtifactEvidence {
+pub(crate) struct ArtifactEvidence<'a> {
     /// All IDs with verified overlay provenance, even without a current route.
     pub(crate) classified: BTreeSet<StoreId>,
+    /// Contributors from verified sidecars, independent of current routes.
+    pub(crate) labels: ArtifactLabels<'a>,
     /// Reusable IDs per output, keyed by consuming context (None for system).
     pub(crate) reusable: BTreeMap<Option<Name>, ReusableArtifacts>,
 }
 
-impl ArtifactEvidence {
+impl<'a> ArtifactEvidence<'a> {
     /// Reads only published sidecars for accepted implicit-local entries and
     /// additional candidates whose metadata the caller verified for their IDs.
     /// `repo_names` includes disabled repositories, not just accepted indexes.
-    pub(crate) fn collect<'a>(
+    pub(crate) fn collect(
         routes: &ViewRoutes<'_>,
         local: &Local,
         repo_names: &BTreeSet<Name>,
@@ -132,6 +137,10 @@ impl ArtifactEvidence {
                 continue;
             };
             evidence.classified.insert(id);
+            evidence.labels.insert(
+                id,
+                (meta, overlay_names(&info, repo_names).cloned().collect()),
+            );
             for (scope, routes) in contexts.clone() {
                 if routes.matches_artifact(meta, &info) {
                     evidence
@@ -145,6 +154,20 @@ impl ArtifactEvidence {
             }
         }
         evidence
+    }
+}
+
+/// The optional text suffix for an overlay label.
+pub(crate) fn label(names: &[Name]) -> String {
+    if names.is_empty() {
+        String::new()
+    } else {
+        let names = names
+            .iter()
+            .map(Name::as_str)
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!(" (overlay {names})")
     }
 }
 

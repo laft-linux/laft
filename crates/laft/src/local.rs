@@ -121,10 +121,19 @@ pub(crate) struct Publication {
     pub(crate) masked_overlays: BTreeSet<StoreId>,
 }
 
-fn has_overlay_provenance(info: &Buildinfo, repo_names: &BTreeSet<Name>) -> bool {
+/// The recorded overlay contributors in merge order, excluding configured repositories.
+pub(crate) fn overlay_names<'a>(
+    info: &'a Buildinfo,
+    repo_names: &'a BTreeSet<Name>,
+) -> impl Iterator<Item = &'a Name> {
     info.recipe_repos
         .iter()
-        .any(|repo| !repo_names.contains(&repo.name))
+        .map(|repo| &repo.name)
+        .filter(|name| !repo_names.contains(*name))
+}
+
+fn has_overlay_provenance(info: &Buildinfo, repo_names: &BTreeSet<Name>) -> bool {
+    overlay_names(info, repo_names).next().is_some()
 }
 
 /// The local repository of a system root.

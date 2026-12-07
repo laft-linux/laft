@@ -41,6 +41,22 @@ Show what `laft apply` would change, without changing anything.
 | `--build-missing` | Build the packages no repository publishes, for this run. The plan lists them under `build from recipe snapshots`. |
 | `--allow-unsafe-permissions` | Warn instead of rejecting unsafe configuration permissions for this run. |
 
+A scheduled overlay build shows the contributors to its recipe in merge order:
+
+```text
+  build from recipe snapshots
+    + hello 3.0 (overlay mine, friends)
+```
+
+When the plan selects an already published overlay artifact, the label appears on the target of the package change. It comes from the verified build record for that artifact.
+
+```text
+  system
+    ^ hello  1.0-r1 -> 3.0-r1 (overlay mine, friends)
+```
+
+In `laft plan --json`, a labeled build in `builds` or a labeled target in `views` has an `"overlays": ["mine", "friends"]` field. The previous version and removals do not get labels.
+
 ### `laft apply`
 
 Build a generation from the configuration and activate it. It prints the plan and asks before it continues.
@@ -184,6 +200,14 @@ The same as `laft rescue`, with the mounted system given as `DIR`.
 | `laft files <PKG> [-l]` | List the files of a package. `-l` shows type, mode, owner and size. |
 | `laft owns <TARGET> [--view <VIEW>]` | Find what provides an absolute path, or a command in `/usr/bin`, in the system view or another view. |
 | `laft why <NAME> [--view <VIEW>] [--all]` | Explain why a package is in a view, or in every view. |
+
+When the available artifact shown by `laft info` comes from the implicit local repository and has a verified overlay build record, the `repo` line shows its contributors in merge order:
+
+```text
+repo         local (overlay mine, friends)
+```
+
+In `laft info --json`, the `repo` field stays `"local"` and the document also has an `"overlays": ["mine", "friends"]` field. The label can describe past builds even after an overlay is disabled. It does not affect which packages can be selected for a generation, and it does not describe a different installed artifact.
 
 ## Repositories and views
 

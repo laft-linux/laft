@@ -148,10 +148,6 @@ fn compute<'i>(
         planning.upgrade,
         &host,
     )?;
-    let publication = Publication {
-        repo_names,
-        masked_overlays: overlays.into_masked_overlays(),
-    };
     let mut names = vec!["system".to_owned()];
     names.extend(resolved.views.keys().map(ToString::to_string));
     env.ui.phase("resolving", names.join(", "));
@@ -173,6 +169,8 @@ fn compute<'i>(
         resolved: &resolved,
         indexes,
         snapshots: &snapshots,
+        routes: &routes,
+        overlays: &overlays,
         config: &loaded.value,
         services: &services,
         view_access: view_access(&loaded),
@@ -189,6 +187,10 @@ fn compute<'i>(
             plan.nothing_to_do = false;
         }
     }
+    let publication = Publication {
+        repo_names,
+        masked_overlays: overlays.into_masked_overlays(),
+    };
     Ok(Planned {
         loaded,
         services,

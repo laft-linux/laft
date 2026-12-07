@@ -454,6 +454,8 @@ fn a_fetch_plan_routes_packages_to_each_index_named_local() {
         resolved: &resolved,
         indexes: &indexes,
         snapshots: &SnapshotMap::new(),
+        routes: &Default::default(),
+        overlays: &Default::default(),
         config: b"",
         services: &services,
         view_access: BTreeMap::new(),

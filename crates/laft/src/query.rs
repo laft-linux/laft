@@ -13,6 +13,8 @@ use serde_json::{Value, json};
 
 use crate::env::{Env, RepoIndex, options_of};
 use crate::failure::{Failure, exit};
+use crate::local::{Local, overlay_names};
+use crate::overlays;
 use crate::resolve::SYSTEM;
 use crate::ui::{self, table};
 
@@ -244,7 +246,7 @@ fn published_json(sets: &[OptionSet]) -> Value {
 /// `laft info`.
 pub(crate) fn info(env: &Env, text: &str) -> Result<u8, Failure> {
     let pkg = parse_ref(text)?;
-    let indexes = cached_indexes(env)?;
+    let (loaded, indexes) = env.load_cached(&|_| Ok(()))?;
     let found = matching(&indexes, &pkg);
     let generation = active(env)?;
     let views = installed_in(env, generation.as_ref(), pkg.name());
@@ -252,6 +254,15 @@ pub(crate) fn info(env: &Env, text: &str) -> Result<u8, Failure> {
         return Err(Failure::general(format!("no package matches {pkg}")));
     };
     let meta = &entry.meta;
+    let names = if index.implicit_local {
+        let repo_names = loaded.config.repos.keys().cloned().collect();
+        Local::of(env.root.path())
+            .overlay_buildinfo(meta, entry.id, &repo_names)
+            .map(|info| overlay_names(&info, &repo_names).cloned().collect())
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     let variants: BTreeSet<String> = indexes
         .iter()
         .flat_map(|r| r.accepted.index.packages.iter())
@@ -268,8 +279,11 @@ pub(crate) fn info(env: &Env, text: &str) -> Result<u8, Failure> {
         let mut value = serde_json::to_value(entry).map_err(Failure::general)?;
         if let Value::Object(map) = &mut value {
             map.insert("repo".into(), json!(index.name));
-            let names: Vec<&String> = views.iter().map(|(v, _)| v).collect();
-            map.insert("installed_in".into(), json!(names));
+            if !names.is_empty() {
+                map.insert("overlays".into(), json!(names));
+            }
+            let views: Vec<&String> = views.iter().map(|(v, _)| v).collect();
+            map.insert("installed_in".into(), json!(views));
             map.insert("option_decls".into(), json!(decls));
             map.insert("published".into(), published_json(&sets));
         }
@@ -286,7 +300,7 @@ pub(crate) fn info(env: &Env, text: &str) -> Result<u8, Failure> {
     line("name", meta.name.to_string());
     line("version", format!("{}-r{}", meta.version, meta.rev));
     line("variants", join(variants.into_iter().collect()));
-    line("repo", index.name.to_string());
+    line("repo", format!("{}{}", index.name, overlays::label(&names)));
     line("summary", meta.summary.clone());
     line("homepage", meta.homepage.clone().unwrap_or_default());
     line("license", join(meta.license.clone()));
