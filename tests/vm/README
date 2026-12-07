@@ -11,8 +11,10 @@ Running
 builds the static Laft binaries with four jobs and runs laft-vmtest, the
 harness in src/. It needs qemu-system-x86_64 with the edk2 firmware in
 /usr/share/qemu, x86_64-linux-musl-gcc, sfdisk, mkfs.vfat, mkfs.ext4 and
-1.5 GiB of free memory, and uses KVM when /dev/kvm is usable. Nothing runs
-as root. Downloads, builds, images and console logs live in
+1.5 GiB of free memory, and uses KVM when /dev/kvm is usable. The
+minimal system also uses /usr/bin/patch and /usr/bin/chmod from the
+host in its build fixtures. Nothing runs as root on the host.
+Downloads, builds, images and console logs live in
 ~/.cache/laft-vm, and --keep keeps the disk image and the UEFI variables
 of the machine, disk.img and vars.fd in ~/.cache/laft-vm/work, after a
 successful run.
@@ -68,6 +70,20 @@ machine's local build through `laft repo serve` without building, and
 refuses the served repository with a wrong key. The next boots run the
 optioned generation, apply the default option set, boot it, roll back,
 and boot the optioned one again.
+
+Overlay scenario
+
+    tests/vm/run --overlays [--keep]
+
+runs the overlay checks on the minimal system and its signed local
+repository. It applies a path overlay with a version override and a
+patch, checks that the next apply builds nothing, and verifies that
+unsafe overlay permissions are refused. Removing the overlay restores
+the published package. A standalone overlay then installs a runnable
+command, and a replacement supplies the whole greeting recipe without
+its base patch. The fixture stays offline inside the VM.
+
+Self-built system
 
     tests/vm/run --self-built ~/.cache/laft-bootstrap/build/out
 

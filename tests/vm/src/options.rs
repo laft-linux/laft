@@ -123,7 +123,7 @@ fn serve_and_second_machine(machine: &mut Machine) -> Result<()> {
     check(
         "the second machine took the profile's option set",
         &text,
-        "The greeting is loud.",
+        "The greeting is loud.\r\ntwice\r\n",
     )?;
 
     let wrong = shell(
@@ -159,7 +159,7 @@ fn guest_config() -> String {
            '  packages = [busybox:static, runit:static, limine, laft, greeting]' \
            '  repo core {' '    url = \"file:///repo\"' \"    key = \\\"$corekey\\\"\" \
            '    profile = \"loud\"' '  }' '  repo local {' \
-           '    url = \"http://127.0.0.1:7979\"' '    allow_http = true' \
+           '    url = \"http://127.0.0.1:7979\"' '    allow_http = true' '    priority = 1' \
            \"    key = \\\"$localkey\\\"\" '  }' \
            '  boot { microcode = force(off) }' \
            '  fs \"/\" { device = \"UUID=11111111-1111-1111-1111-111111111111\", \

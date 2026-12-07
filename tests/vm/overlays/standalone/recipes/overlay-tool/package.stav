@@ -1,0 +1,21 @@
+package overlay-tool {
+  version  = "1.0"
+  summary  = "A package that only an overlay supplies"
+  homepage = "https://example.org/overlay-tool"
+  license  = [MIT-0]
+
+  empty = true
+  build custom {}
+  env        = { LD_LIBRARY_PATH = "/usr/lib" }
+  split = []
+
+  recipe_files = [./files/tool.sh]
+
+  phases {
+    install = """
+      mkdir -p "$DESTDIR/usr/bin"
+      cp "$RECIPE/files/tool.sh" "$DESTDIR/usr/bin/overlay-tool"
+      chmod 555 "$DESTDIR/usr/bin/overlay-tool"
+    """
+  }
+}

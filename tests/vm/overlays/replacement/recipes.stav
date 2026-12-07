@@ -1,0 +1,4 @@
+recipe_repo replacement {
+  extends = ["core"]
+  replace = ["greeting"]
+}

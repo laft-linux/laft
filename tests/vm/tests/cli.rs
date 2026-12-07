@@ -52,3 +52,21 @@ fn fixture_relay_rejects_missing_ports_with_a_diagnostic() {
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("requires exactly one port"));
 }
+
+#[test]
+fn overlay_scenario_rejects_other_scenario_flags_before_starting_a_machine() {
+    for flags in [
+        &["--options"][..],
+        &["--self-built", "unused"][..],
+        &["--overlays"][..],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_laft-vmtest"))
+            .arg("--overlays")
+            .args(flags)
+            .output()
+            .expect("the VM harness runs");
+        assert_eq!(output.status.code(), Some(1));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("--overlays runs alone"), "{stderr}");
+    }
+}

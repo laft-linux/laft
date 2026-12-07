@@ -1,0 +1,10 @@
+package greeting {
+  version = force("2.0")
+  patches = [./patches/0001-overlay-marker.patch]
+
+  phases {
+    post_install = """
+      cp "$SRC/overlay-marker.txt" "$DESTDIR/usr/share/greeting/overlay-marker.txt"
+    """
+  }
+}

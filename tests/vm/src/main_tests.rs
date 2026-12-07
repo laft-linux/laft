@@ -1,15 +1,22 @@
 use super::*;
 
-fn parse(args: &[&str]) -> Result<(bool, System, bool)> {
+fn parse(args: &[&str]) -> Result<(bool, System, Scenario)> {
     options(args.iter().map(|a| (*a).to_owned()).collect())
 }
 
 #[test]
 fn default_and_base_modes_do_not_require_usable_packages() {
-    assert_eq!(parse(&[]).unwrap(), (false, System::Minimal, false));
+    assert_eq!(
+        parse(&[]).unwrap(),
+        (false, System::Minimal, Scenario::Baseline)
+    );
     assert_eq!(
         parse(&["--keep", "--self-built", "packages"]).unwrap(),
-        (true, System::SelfBuilt("packages".into()), false)
+        (
+            true,
+            System::SelfBuilt("packages".into()),
+            Scenario::Baseline
+        )
     );
 }
 
@@ -17,10 +24,20 @@ fn default_and_base_modes_do_not_require_usable_packages() {
 fn the_options_mode_runs_alone() {
     assert_eq!(
         parse(&["--options"]).unwrap(),
-        (false, System::Minimal, true)
+        (false, System::Minimal, Scenario::Options)
     );
     assert!(parse(&["--options", "--usable"]).is_err());
     assert!(parse(&["--options", "--self-built", "packages"]).is_err());
+}
+
+#[test]
+fn the_overlays_mode_runs_on_the_minimal_system() {
+    assert_eq!(
+        parse(&["--keep", "--overlays"]).unwrap(),
+        (true, System::Minimal, Scenario::Overlays)
+    );
+    assert!(parse(&["--options", "--overlays"]).is_err());
+    assert!(parse(&["--overlays", "--usable"]).is_err());
 }
 
 #[test]
@@ -31,7 +48,7 @@ fn usable_requires_an_explicit_package_directory_in_either_order() {
     ] {
         assert_eq!(
             parse(&args).unwrap(),
-            (false, System::Usable("packages".into()), false)
+            (false, System::Usable("packages".into()), Scenario::Baseline)
         );
     }
     for args in [

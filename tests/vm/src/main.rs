@@ -44,6 +44,7 @@ mod cpio;
 mod disk;
 mod installer;
 mod options;
+mod overlays;
 mod packages;
 mod qemu;
 mod system;
@@ -181,17 +182,17 @@ fn main() -> ExitCode {
             }
         };
     }
-    let (keep, system, options) = match options(arguments) {
+    let (keep, system, scenario) = match options(arguments) {
         Ok(options) => options,
         Err(message) => {
             eprintln!(
                 "laft-vmtest: {message}\nusage: laft-vmtest [--keep] [--self-built DIR [--usable]] \
-                 [--options]"
+                 [--options | --overlays]"
             );
             return ExitCode::FAILURE;
         }
     };
-    match test(keep, &system, options) {
+    match test(keep, &system, scenario) {
         Ok(()) => {
             eprintln!("laft-vmtest: passed");
             ExitCode::SUCCESS
@@ -203,17 +204,26 @@ fn main() -> ExitCode {
     }
 }
 
-fn options(arguments: Vec<String>) -> Result<(bool, System, bool)> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Scenario {
+    Baseline,
+    Options,
+    Overlays,
+}
+
+fn options(arguments: Vec<String>) -> Result<(bool, System, Scenario)> {
     let mut keep = false;
     let mut usable = false;
-    let mut option_scenario = false;
+    let mut scenario = Scenario::Baseline;
     let mut directory = None;
     let mut args = arguments.into_iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--keep" => keep = true,
             "--usable" => usable = true,
-            "--options" => option_scenario = true,
+            "--options" if scenario != Scenario::Overlays => scenario = Scenario::Options,
+            "--overlays" if scenario == Scenario::Baseline => scenario = Scenario::Overlays,
+            "--options" | "--overlays" => return Err(fail("--overlays runs alone")),
             "--self-built" if directory.is_none() => {
                 let dir = args
                     .next()
@@ -224,8 +234,12 @@ fn options(arguments: Vec<String>) -> Result<(bool, System, bool)> {
             _ => return Err(fail("unknown or repeated argument")),
         }
     }
-    if option_scenario && (directory.is_some() || usable) {
-        return Err(fail("--options runs alone"));
+    if directory.is_some() || usable {
+        match scenario {
+            Scenario::Options => return Err(fail("--options runs alone")),
+            Scenario::Overlays => return Err(fail("--overlays runs alone")),
+            Scenario::Baseline => {}
+        }
     }
     let system = match (directory, usable) {
         (Some(dir), true) => System::Usable(dir),
@@ -233,10 +247,10 @@ fn options(arguments: Vec<String>) -> Result<(bool, System, bool)> {
         (None, false) => System::Minimal,
         (None, true) => return Err(fail("--usable requires --self-built DIR")),
     };
-    Ok((keep, system, option_scenario))
+    Ok((keep, system, scenario))
 }
 
-fn test(keep: bool, system: &System, options: bool) -> Result<()> {
+fn test(keep: bool, system: &System, scenario: Scenario) -> Result<()> {
     let paths = Paths::new()?;
     let accel = Accel::detect();
     if accel == Accel::Tcg {
@@ -257,17 +271,17 @@ fn test(keep: bool, system: &System, options: bool) -> Result<()> {
         &disk,
         system,
         fixture.as_ref(),
-        options,
+        scenario != Scenario::Baseline,
     )?;
     let vars = paths.work.join("vars.fd");
     let _ = fs::remove_file(&vars);
     qemu::prepare_vars(&vars)?;
     first_boot(&paths, accel, &disk, &vars, system, fixture.as_ref())?;
     second_boot(&paths, accel, &disk, &vars, fixture.as_ref())?;
-    if options {
-        crate::options::boots(&paths, accel, &disk, &vars)?;
-    } else {
-        third_boot(&paths, accel, &disk, &vars)?;
+    match scenario {
+        Scenario::Baseline => third_boot(&paths, accel, &disk, &vars)?,
+        Scenario::Options => options::boots(&paths, accel, &disk, &vars)?,
+        Scenario::Overlays => overlays::boots(&paths, accel, &disk, &vars)?,
     }
     if !keep {
         for file in [disk, vars] {

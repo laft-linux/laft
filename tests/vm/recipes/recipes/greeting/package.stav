@@ -6,6 +6,7 @@ package greeting {
   homepage = "https://example.org/greeting"
   license  = [MIT-0]
 
+  patches = [./base-marker.patch]
   empty = true
   build custom {}
   env        = { LD_LIBRARY_PATH = "/usr/lib" }
@@ -14,6 +15,7 @@ package greeting {
   phases {
     install = """
       mkdir -p "$DESTDIR/usr/share/greeting"
+      cp "$SRC/base-marker.txt" "$DESTDIR/usr/share/greeting/base-marker.txt"
       {
         printf '%s\n' "The greeting is #{opt.mood}."
         #{if opt.twice { "printf '%s\\n' twice" } else { ":" }}

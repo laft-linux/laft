@@ -15,15 +15,18 @@ package busybox {
   strip      = false
   split      = []
 
-  # The machine's build views carry stub dash and coreutils packages that
-  # ship the same files with a higher priority, so the repository index
-  # accepts both members of each group.
+  # The build views use the standalone shell and tools instead of the
+  # applets that the installed system uses.
   alternative sh {
     paths = ["usr/bin/sh"]
   }
 
   alternative coreutils {
-    paths = ["usr/bin/cp", "usr/bin/mkdir", "usr/bin/printf"]
+    paths = ["usr/bin/chmod", "usr/bin/cp", "usr/bin/mkdir", "usr/bin/printf"]
+  }
+
+  alternative patch {
+    paths = ["usr/bin/patch"]
   }
 
   phases {

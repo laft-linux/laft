@@ -254,7 +254,7 @@ pub(crate) fn package_file(dir: &Path, name: &str) -> Result<PathBuf> {
 
 /// The stub packages of the build view that local builds in the machine
 /// resolve against: every base package of `laft-build` as an empty
-/// package, except dash and coreutils, which carry the host's shell and
+/// package, except dash, coreutils and patch, which carry the host's shell and
 /// the standalone tools the recipes' phases run. A build in the machine
 /// seeds them from this repository instead of building them.
 ///
@@ -277,9 +277,10 @@ pub(crate) fn build_view_stubs(out: &Path) -> Result<()> {
                 "coreutils" => {
                     matches!(
                         path.as_str(),
-                        "usr/bin/cp" | "usr/bin/mkdir" | "usr/bin/printf"
+                        "usr/bin/chmod" | "usr/bin/cp" | "usr/bin/mkdir" | "usr/bin/printf"
                     )
                 }
+                "patch" => path.as_str() == "usr/bin/patch",
                 "glibc" => path.starts_with("usr/lib/"),
                 _ => false,
             })
@@ -293,8 +294,8 @@ pub(crate) fn build_view_stubs(out: &Path) -> Result<()> {
 /// The payload of the machine's build views, as one map: the host's
 /// `/bin/sh` and the tools the recipes' phases run, each with the shared
 /// libraries they need. `build_view_stubs` splits the map between the
-/// dash, coreutils and glibc stubs, so that no path belongs to two of
-/// them. Every file keeps the executable bit of its host file, and the
+/// dash, coreutils, patch and glibc stubs, so that no path belongs to two
+/// of them. Every file keeps the executable bit of its host file, and the
 /// recipes that run in a view set `LD_LIBRARY_PATH` to `/usr/lib`, so the
 /// loader finds the libraries without `ld.so.cache`.
 fn view_files() -> Result<BTreeMap<String, (Vec<u8>, u32)>> {
@@ -304,7 +305,7 @@ fn view_files() -> Result<BTreeMap<String, (Vec<u8>, u32)>> {
     let sh = fs::read(&host).map_err(|e| fail(format!("{}: {e}", host.display())))?;
     files.insert("usr/bin/sh".to_owned(), (sh, host_mode(&host)?));
     library_closure(&host, &mut files)?;
-    for tool in ["cp", "mkdir", "printf"] {
+    for tool in ["chmod", "cp", "mkdir", "patch", "printf"] {
         let host = Path::new("/usr/bin").join(tool);
         let bytes = fs::read(&host).map_err(|e| fail(format!("{}: {e}", host.display())))?;
         let mode = host_mode(&host)?;
@@ -326,7 +327,17 @@ fn stub_alternatives(name: &str) -> Result<Vec<Alternative>> {
         }]),
         "coreutils" => Ok(vec![Alternative {
             group: parse("coreutils")?,
-            paths: paths(&["usr/bin/cp", "usr/bin/mkdir", "usr/bin/printf"]),
+            paths: paths(&[
+                "usr/bin/chmod",
+                "usr/bin/cp",
+                "usr/bin/mkdir",
+                "usr/bin/printf",
+            ]),
+            priority: 10,
+        }]),
+        "patch" => Ok(vec![Alternative {
+            group: parse("patch")?,
+            paths: paths(&["usr/bin/patch"]),
             priority: 10,
         }]),
         _ => Ok(Vec::new()),
