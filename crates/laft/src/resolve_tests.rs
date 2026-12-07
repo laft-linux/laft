@@ -447,6 +447,7 @@ fn the_initrd_resolves_with_the_systems_option_values_and_buildables() {
     );
     let buildable = |variant| laft_resolve::Buildable {
         name: "busybox".parse().expect("a name"),
+        origin: "busybox".parse().expect("a name"),
         version: "1.38.0".parse().expect("a version"),
         rev: 1,
         variant,
@@ -650,6 +651,7 @@ fn every_closure_shares_overlay_ownership_and_verified_ids() {
     let name = published.meta.name.clone();
     let merged = Buildable {
         name: name.clone(),
+        origin: local_build.meta.origin.clone(),
         version: local_build.meta.version.clone(),
         rev: local_build.meta.rev,
         variant: Variant::Dynamic,
@@ -930,6 +932,7 @@ fn published_overlay_buildinfo_controls_split_reuse() {
         .expect("the split has a merged route");
     let buildable = Buildable {
         name: name.clone(),
+        origin: route.recipe.name.clone(),
         version: route.recipe.version.clone(),
         rev: route.recipe.rev,
         variant: route.recipe.variant,

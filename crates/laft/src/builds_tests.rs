@@ -11,6 +11,7 @@ use std::fs::File;
 fn buildable(name: &str, version: &str, variant: Variant) -> Buildable {
     Buildable {
         name: name.parse().expect("a name"),
+        origin: name.parse().expect("a name"),
         version: version.parse().expect("a version"),
         rev: 1,
         variant,
@@ -4355,4 +4356,166 @@ package mesa {
         upstream.values,
         BTreeMap::from([("x11".to_owned(), OptionValue::FALSE)])
     );
+}
+
+#[test]
+fn a_snapshot_build_view_keeps_a_split_outputs_origin_fix() {
+    let dir = laft_test::tempdir();
+    let env = env_of(dir.path());
+    let mesa_bytes = archive_of(
+        dir.path(),
+        &[
+            ("recipes.stav", b"recipe_repo core {}\n"),
+            (
+                "recipes/mesa/options.stav",
+                b"struct Options {\n  ## X11 support.\n  x11: Bool = false\n}\n",
+            ),
+            (
+                "recipes/mesa/package.stav",
+                br#"import "laft/options" as opt
+package mesa {
+  version = "1.0"
+  summary = if opt.x11 { "Graphics with X11" } else { "Graphics without X11" }
+  license = [MIT]
+  empty = true
+  build custom {}
+  subpackage extra { files = ["usr/share/mesa/extra.txt"] }
+  phases {
+    install = """
+      mkdir -p "$DESTDIR/usr/share/mesa"
+      printf extra > "$DESTDIR/usr/share/mesa/extra.txt"
+      """
+  }
+}
+"#,
+            ),
+        ],
+    );
+    let app_bytes = archive_of(
+        dir.path(),
+        &[
+            ("recipes.stav", b"recipe_repo apps {}\n"),
+            (
+                "recipes/app/package.stav",
+                br#"package app {
+  version = "1.0"
+  summary = "The graphics consumer"
+  license = [MIT]
+  build_deps = [bridge]
+  empty = true
+  build custom {}
+}
+"#,
+            ),
+        ],
+    );
+    let x11 = |value| BTreeMap::from([("x11".to_owned(), value)]);
+    let mut mesa_extra = source_of(&mesa_bytes);
+    mesa_extra.name = "mesa-extra".parse().unwrap();
+    mesa_extra.defaults = x11(OptionValue::FALSE);
+    let mesa_name = mesa_extra.origin.clone();
+    let extra_name = mesa_extra.name.clone();
+    let mut app = source_of(&app_bytes);
+    app.repo = "apps".parse().unwrap();
+    app.name = "app".parse().unwrap();
+    app.origin = app.name.clone();
+
+    let id = |name: &str| StoreId::from_manifest_hash(&Blake3Hash::of(name.as_bytes()));
+    let mut base = view::BUILD_BASE
+        .iter()
+        .map(|name| entry_of(meta_of(name, "1.0"), id(name)));
+    let mut core = index_of(
+        &publish_snapshot(&dir.path().join("core"), &mesa_bytes),
+        base.next().expect("the build view has base packages"),
+    );
+    core.accepted.index.recipes = Some(mesa_extra.snapshot.clone());
+    core.accepted.index.packages.extend(base);
+    let apps_dir = dir.path().join("apps");
+    let mut bridge = meta_of("bridge", "1.0");
+    bridge.depends.push("mesa-extra".parse().unwrap());
+    let bridge = publish_with_meta(&apps_dir.join("repo"), bridge, &[]);
+    let bridge_id = bridge.id;
+    let mut apps = index_of(&publish_snapshot(&apps_dir, &app_bytes), bridge);
+    apps.name = app.repo.clone();
+    apps.accepted.index.repo = app.repo.clone();
+    apps.accepted.index.recipes = Some(app.snapshot.clone());
+
+    let request = Request {
+        name: app.name.clone(),
+        variant: Variant::Dynamic,
+        values: BTreeMap::new(),
+        view: "system".to_owned(),
+        reasons: Vec::new(),
+    };
+    let snapshots = SnapshotMap::from([
+        ((extra_name.clone(), Variant::Dynamic), mesa_extra),
+        ((app.name.clone(), Variant::Dynamic), app),
+    ]);
+    let indexes = [core, apps];
+    let root = BuildRoot::new(dir.path().join("build"));
+    for (origin_fixed, expected) in [(false, OptionValue::TRUE), (true, OptionValue::FALSE)] {
+        let mut context = laft_config::OptionValues {
+            preferred: BTreeMap::from([(extra_name.clone(), x11(OptionValue::TRUE))]),
+            ..Default::default()
+        };
+        if origin_fixed {
+            context.fixed.insert(
+                mesa_name.clone(),
+                BTreeMap::from([(
+                    "x11".to_owned(),
+                    laft_config::FixedSetting {
+                        value: OptionValue::FALSE,
+                        origin: "the system test view".to_owned(),
+                    },
+                )]),
+            );
+        } else {
+            context
+                .preferred
+                .insert(mesa_name.clone(), x11(OptionValue::FALSE));
+        }
+        let values = BTreeMap::from([("system".parse().unwrap(), context)]);
+        let mut run = Run {
+            env: &env,
+            sources: Sources::snapshots(&snapshots),
+            indexes: &indexes,
+            options: &build_options(),
+            values: &values,
+            publication: &Publication::default(),
+            built: Built::default(),
+            seeded: BTreeSet::new(),
+        };
+        let source = run
+            .sources
+            .get(None, &request.name, request.variant)
+            .unwrap();
+        let key = run.group_key(source, &request);
+        let routed = run.route(source, request.clone()).unwrap();
+        let plan = run
+            .group_plan(&key, &[routed], &root, true)
+            .unwrap_or_else(|error| {
+                panic!(
+                    "the split must have an upstream plan (origin fixed: {origin_fixed}): {}",
+                    error.message
+                )
+            });
+        assert!(plan.imports.contains_key(&bridge_id));
+        assert!(plan.in_group.is_empty());
+        let [(upstream_key, upstream)] = plan.upstream.as_slice() else {
+            panic!("the consumer should need exactly one upstream build");
+        };
+        assert_eq!(upstream.name, extra_name);
+        assert_eq!(upstream.variant, Variant::Dynamic);
+        assert_eq!(upstream.values, x11(expected));
+        let source = run
+            .sources
+            .get(
+                upstream_key.route_view.as_ref(),
+                &upstream.name,
+                upstream.variant,
+            )
+            .expect("the requested split has a snapshot route");
+        assert_eq!(source.origin(), &mesa_name);
+        assert_eq!(*upstream_key, run.group_key(source, upstream));
+    }
 }

@@ -257,6 +257,7 @@ pub(crate) fn input_with<'a>(
 pub(crate) fn buildable(of: &str, version: &str, defaults: &[(&str, &str)]) -> Buildable {
     Buildable {
         name: name(of),
+        origin: name(of),
         version: version.parse().expect("test version is valid"),
         rev: 1,
         variant: Default::default(),

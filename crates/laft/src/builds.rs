@@ -1014,7 +1014,7 @@ impl<'a> Run<'a> {
             return Ok(None);
         };
         Ok((overlays::output_names(recipe)?.contains(name)
-            && options.accepts_output(source.origin(), name, &recipe.option_values))
+            && options.accepts_output(&recipe.name, name, &recipe.option_values))
         .then(|| buildable(name, recipe)))
     }
 
@@ -1792,6 +1792,7 @@ fn offer_values(
 fn buildable(name: &Name, recipe: &laft_build::Recipe) -> Buildable {
     Buildable {
         name: name.clone(),
+        origin: recipe.name.clone(),
         version: recipe.version.clone(),
         rev: recipe.rev,
         variant: recipe.variant,

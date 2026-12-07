@@ -157,6 +157,7 @@ fn select_reports_missing_build_outputs_separately_from_packaged_candidates() {
     };
     let missing = laft_resolve::Buildable {
         name: "lib-dev".parse().unwrap(),
+        origin: "lib".parse().unwrap(),
         version: "2.0".parse().unwrap(),
         rev: 1,
         variant: Variant::Dynamic,
@@ -165,6 +166,7 @@ fn select_reports_missing_build_outputs_separately_from_packaged_candidates() {
     };
     let newer_gcc = laft_resolve::Buildable {
         name: "gcc".parse().unwrap(),
+        origin: "gcc".parse().unwrap(),
         ..missing.clone()
     };
 
@@ -870,5 +872,187 @@ fn admission_records_preserve_producers_without_relaxing_format_checks() {
             StoreAdmission::from_json(invalid.as_bytes()).is_err(),
             "{invalid}"
         );
+    }
+}
+
+fn split_preference_parity_add(store: &Store, dir: &Path, origin: &str, x11: bool) -> StoreId {
+    TestPkg {
+        origin: Some(origin),
+        options: BTreeMap::from([("x11".to_owned(), OptionValue::Bool(x11))]),
+        ..TestPkg::new("mesa-extra")
+    }
+    .add(
+        store,
+        &dir.join(if x11 { "with-x11" } else { "without-x11" }),
+    )
+}
+
+fn split_preference_parity_decl(default: bool) -> Vec<OptionDecl> {
+    vec![OptionDecl {
+        name: "x11".to_owned(),
+        kind: OptionType::Bool("bool".to_owned()),
+        default: OptionValue::Bool(default),
+        doc: "Whether the package was built with X11.".to_owned(),
+    }]
+}
+
+fn split_preference_parity_request(x11: bool) -> OptionRequest {
+    OptionRequest {
+        preferred: BTreeMap::from([("x11".to_owned(), OptionValue::Bool(x11))]),
+        ..Default::default()
+    }
+}
+
+fn split_preference_parity_selection(
+    store: &Store,
+    tree: &Path,
+    options: &ViewOptions,
+) -> (StoreId, OptionValue) {
+    let mut recipe = recipe("app");
+    recipe.link_deps = refs(&["mesa-extra"]);
+    let entries = store_entries(store).unwrap();
+    let view = assemble_from(
+        &entries,
+        store,
+        &none(),
+        &recipe,
+        false,
+        tree,
+        None,
+        options,
+    )
+    .unwrap();
+    let selected = view
+        .packages
+        .iter()
+        .find(|package| package.name.as_str() == "mesa-extra")
+        .expect("the view contains mesa-extra");
+    let inputs = key_inputs_from(&recipe, &entries, options);
+    let [link] = inputs.links.as_slice() else {
+        panic!("expected one link input, got {:?}", inputs.links);
+    };
+    assert_eq!(link.name.as_str(), "mesa-extra");
+    (selected.id, link.options["x11"].clone())
+}
+
+#[test]
+fn split_preference_parity_ranks_each_candidate_by_its_own_origin() {
+    let dir = laft_test::tempdir();
+    let store = store_with_base(dir.path());
+    let mesa = split_preference_parity_add(&store, dir.path(), "mesa", true);
+    let mesa_alt = split_preference_parity_add(&store, dir.path(), "mesa-alt", false);
+    assert_ne!(mesa, mesa_alt);
+
+    let mut options = defaults_of(BTreeMap::from([
+        (name("mesa"), split_preference_parity_decl(false)),
+        (name("mesa-alt"), split_preference_parity_decl(true)),
+    ]));
+    options
+        .values
+        .insert(name("mesa"), split_preference_parity_request(true));
+
+    assert_eq!(
+        split_preference_parity_selection(&store, &dir.path().join("view"), &options),
+        (mesa, OptionValue::TRUE),
+    );
+}
+
+#[test]
+fn split_preference_parity_output_preference_overrides_soft_origin_value_but_not_fix() {
+    let dir = laft_test::tempdir();
+    let store = store_with_base(dir.path());
+    let with_x11 = split_preference_parity_add(&store, dir.path(), "mesa", true);
+    let without_x11 = split_preference_parity_add(&store, dir.path(), "mesa", false);
+    assert_ne!(with_x11, without_x11);
+
+    let mut options = defaults_of(BTreeMap::from([(
+        name("mesa"),
+        split_preference_parity_decl(false),
+    )]));
+    options.values = BTreeMap::from([
+        (name("mesa"), split_preference_parity_request(false)),
+        (name("mesa-extra"), split_preference_parity_request(true)),
+    ]);
+    assert_eq!(
+        split_preference_parity_selection(&store, &dir.path().join("preferred"), &options),
+        (with_x11, OptionValue::TRUE),
+    );
+
+    options.values.insert(
+        name("mesa"),
+        OptionRequest {
+            fixed: BTreeMap::from([(
+                "x11".to_owned(),
+                FixedValue {
+                    value: OptionValue::FALSE,
+                    origin: "the build view".to_owned(),
+                },
+            )]),
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        split_preference_parity_selection(&store, &dir.path().join("fixed"), &options),
+        (without_x11, OptionValue::FALSE),
+    );
+}
+
+#[test]
+fn split_preference_parity_ignores_undeclared_output_preferences() {
+    let dir = laft_test::tempdir();
+    let store = store_with_base(dir.path());
+    split_preference_parity_add(&store, dir.path(), "mesa", true);
+    let without_x11 = split_preference_parity_add(&store, dir.path(), "mesa-alt", false);
+    let mut options = no_options();
+    options
+        .values
+        .insert(name("mesa-extra"), split_preference_parity_request(true));
+
+    assert_eq!(
+        split_preference_parity_selection(&store, &dir.path().join("view"), &options),
+        (without_x11, OptionValue::FALSE),
+    );
+}
+
+#[test]
+fn split_preference_parity_breaks_ties_by_store_id_in_either_order() {
+    let dir = laft_test::tempdir();
+    let store = Store::at(dir.path().join("store"));
+    let add = |origin| {
+        TestPkg {
+            origin: Some(origin),
+            variant: Variant::Static,
+            options: BTreeMap::from([("x11".to_owned(), OptionValue::TRUE)]),
+            ..TestPkg::new("mesa-extra")
+        }
+        .add(&store, &dir.path().join(origin))
+    };
+    let a = add("mesa");
+    let b = add("mesa-alt");
+    assert_ne!(a, b);
+    let expected = a.min(b);
+    let options = defaults_of(BTreeMap::from([
+        (name("mesa"), split_preference_parity_decl(true)),
+        (name("mesa-alt"), split_preference_parity_decl(true)),
+    ]));
+    let mut recipe = recipe("app");
+    recipe.variant = Variant::Static;
+    recipe.link_deps = refs(&["mesa-extra:static"]);
+    let mut entries = store_entries(&store).unwrap();
+    for _ in 0..2 {
+        let selected = select(
+            &entries,
+            &recipe.link_deps,
+            "app",
+            None,
+            &options,
+            Vec::new(),
+        )
+        .unwrap();
+        assert_eq!(selected.packages, BTreeSet::from([expected]));
+        let inputs = key_inputs_from(&recipe, &entries, &options);
+        assert_eq!(inputs.statics.len(), 1);
+        assert_eq!(inputs.statics[0].id, expected);
+        entries.reverse();
     }
 }

@@ -108,6 +108,6 @@ pub use error::{Bound, BoundSource, Error, ErrorKind, ValueOrigin};
 pub use explain::{Chain, Learned, Package, Reason, Step, Warning, Why};
 pub use resolve::{
     BuildRequest, Buildable, FixedValue, Installed, OptionRequest, Overlaid, Request, Resolution,
-    ResolveInput, Selected, Upgrade, compare_options,
+    ResolveInput, Selected, Upgrade, compare_candidates, compare_options,
 };
 pub use universe::{Candidate, Repository, Source, Universe};

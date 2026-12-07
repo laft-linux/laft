@@ -81,6 +81,8 @@ pub struct FixedValue {
 pub struct Buildable {
     /// The package name.
     pub name: Name,
+    /// The recipe that produces the package.
+    pub origin: Name,
     /// The version the snapshot builds.
     pub version: Version,
     /// The revision.
@@ -451,42 +453,70 @@ fn value_rank(value: Option<&OptionValue>, tags: &[String]) -> usize {
     }
 }
 
-/// Compares two packages' option values by the resolver's own order: the
-/// fewest free options that differ from their preferred values, or from
-/// the declaration's default, first, then the values option by option in
-/// declaration order, with `false` before `true` and tags in declaration
-/// order. The same rule orders the link dependencies of a build key, so
-/// that a build key and the view it was computed from cannot disagree.
+fn option_deviations(
+    values: &BTreeMap<String, OptionValue>,
+    decls: &[OptionDecl],
+    origin: Option<&OptionRequest>,
+    output: Option<&OptionRequest>,
+) -> usize {
+    let origin_preferred = origin.map(|request| &request.preferred);
+    let output_preferred = output.map(|request| &request.preferred);
+    let is_free = |opt: &str| {
+        [origin, output]
+            .into_iter()
+            .flatten()
+            .all(|request| !request.fixed.contains_key(opt))
+    };
+    let expected = |opt: &str| {
+        let decl = decls.iter().find(|d| d.name == opt);
+        decl.and(output_preferred)
+            .and_then(|p| p.get(opt))
+            .or_else(|| origin_preferred.and_then(|p| p.get(opt)))
+            .or_else(|| decl.map(|d| &d.default))
+    };
+    let missing = |opt: &str| is_free(opt) && !values.contains_key(opt);
+    values
+        .iter()
+        .filter(|(opt, value)| is_free(opt) && expected(opt) != Some(*value))
+        .count()
+        + origin_preferred
+            .into_iter()
+            .flat_map(|p| p.keys())
+            .filter(|opt| missing(opt))
+            .count()
+        + output_preferred.map_or(0, |p| {
+            decls
+                .iter()
+                .filter(|d| {
+                    p.contains_key(&d.name)
+                        && !origin_preferred.is_some_and(|p| p.contains_key(&d.name))
+                        && missing(&d.name)
+                })
+                .count()
+        })
+}
+
+fn tags_for<'d>(decls: &'d [OptionDecl], opt: &str) -> &'d [String] {
+    decls
+        .iter()
+        .find(|d| d.name == opt)
+        .map(|d| match &d.kind {
+            OptionType::Tags(tags) => tags.as_slice(),
+            OptionType::Bool(_) => &[],
+        })
+        .unwrap_or(&[])
+}
+
+/// Compares two packages' option values against one shared request and
+/// list of declarations: fewest deviations first, then by option value in
+/// declaration order, with `false` before `true` and tags in declaration order.
 pub fn compare_options(
     a: &BTreeMap<String, OptionValue>,
     b: &BTreeMap<String, OptionValue>,
     decls: &[OptionDecl],
     request: Option<&OptionRequest>,
 ) -> Ordering {
-    let fixed = request.map(|r| &r.fixed);
-    let preferred = request.map(|r| &r.preferred);
-    let is_free = |opt: &str| !fixed.is_some_and(|f| f.contains_key(opt));
-    let expected = |opt: &str| {
-        preferred
-            .and_then(|p| p.get(opt))
-            .or_else(|| decls.iter().find(|d| d.name == opt).map(|d| &d.default))
-    };
-    let deviations = |options: &BTreeMap<String, OptionValue>| {
-        let mut count = 0;
-        for (opt, value) in options {
-            if is_free(opt) && expected(opt) != Some(value) {
-                count += 1;
-            }
-        }
-        if let Some(preferred) = preferred {
-            for opt in preferred.keys() {
-                if is_free(opt) && !options.contains_key(opt) {
-                    count += 1;
-                }
-            }
-        }
-        count
-    };
+    let deviations = |values| option_deviations(values, decls, request, None);
     let by_deviations = deviations(a).cmp(&deviations(b));
     if by_deviations.is_ne() {
         return by_deviations;
@@ -502,14 +532,7 @@ pub fn compare_options(
     extra.dedup();
     names.extend(extra);
     for opt in names {
-        let tags = decls
-            .iter()
-            .find(|d| d.name == opt)
-            .map(|d| match &d.kind {
-                OptionType::Tags(tags) => tags.as_slice(),
-                OptionType::Bool(_) => &[],
-            })
-            .unwrap_or(&[]);
+        let tags = tags_for(decls, opt);
         let rank = |options: &BTreeMap<String, OptionValue>| value_rank(options.get(opt), tags);
         let by_value = rank(a).cmp(&rank(b));
         if by_value.is_ne() {
@@ -519,15 +542,71 @@ pub fn compare_options(
     Ordering::Equal
 }
 
-/// Compares two candidates of one name by their option values, with
-/// [`compare_options`].
-fn option_order(
+/// Compares eligible candidates for an output, best first: version, revision,
+/// variant, fewest option deviations, then option values by name and store id.
+/// Each candidate uses its recipe origin's declarations. For a free declared
+/// option, a split's output preference takes precedence over the origin's.
+pub fn compare_candidates<'d>(
+    (a, a_id): (&Meta, StoreId),
+    (b, b_id): (&Meta, StoreId),
+    requests: &BTreeMap<Name, OptionRequest>,
+    declarations: impl Fn(&Name) -> &'d [OptionDecl],
+) -> Ordering {
+    order(a, b)
+        .then_with(|| {
+            let a_decls = declarations(&a.origin);
+            let b_decls = declarations(&b.origin);
+            let deviations = |meta: &Meta, decls: &[OptionDecl]| {
+                let output = (meta.origin != meta.name)
+                    .then(|| requests.get(&meta.name))
+                    .flatten();
+                option_deviations(&meta.options, decls, requests.get(&meta.origin), output)
+            };
+            deviations(a, a_decls)
+                .cmp(&deviations(b, b_decls))
+                .then_with(|| {
+                    // A key absent from both records has rank zero for both.
+                    let names: BTreeSet<_> = a.options.keys().chain(b.options.keys()).collect();
+                    names
+                        .into_iter()
+                        .map(|opt| {
+                            let rank = |meta: &Meta, decls| {
+                                value_rank(meta.options.get(opt), tags_for(decls, opt))
+                            };
+                            rank(a, a_decls).cmp(&rank(b, b_decls))
+                        })
+                        .find(|order| order.is_ne())
+                        .unwrap_or(Ordering::Equal)
+                })
+        })
+        .then_with(|| a_id.cmp(&b_id))
+}
+
+/// Owned outputs have already had the view's alias settings projected onto
+/// them. The base index does not declare options for their merged recipes.
+fn view_order(
     a: &Candidate<'_>,
     b: &Candidate<'_>,
-    decls: &[OptionDecl],
-    request: Option<&OptionRequest>,
+    universe: &Universe<'_>,
+    requests: &BTreeMap<Name, OptionRequest>,
+    owned: bool,
 ) -> Ordering {
-    compare_options(&a.meta.options, &b.meta.options, decls, request)
+    if owned {
+        order(a.meta, b.meta)
+            .then_with(|| {
+                compare_options(
+                    &a.meta.options,
+                    &b.meta.options,
+                    &[],
+                    requests.get(&a.meta.name),
+                )
+            })
+            .then_with(|| a.id.cmp(&b.id))
+    } else {
+        compare_candidates((a.meta, a.id), (b.meta, b.id), requests, |origin| {
+            universe.decls(origin.as_str()).unwrap_or(&[])
+        })
+    }
 }
 
 /// The value a constraint demands, as `option=value`.
@@ -721,23 +800,13 @@ impl<'u, 'a> Ctx<'u, 'a> {
             if !masked && (owner.repos.len() != 1 || owner.candidates.len() < 2) {
                 continue;
             }
-            let decls = if owned {
-                &[][..]
-            } else {
-                universe.decls(of).unwrap_or(&[])
-            };
-            let request = input.options.get(owner.name);
             let mut list: Vec<_> = owner
                 .candidates
                 .iter()
                 .copied()
                 .filter(|c| visible(of, c))
                 .collect();
-            list.sort_by(|a, b| {
-                order(a, b)
-                    .then_with(|| option_order(a, b, decls, request))
-                    .then_with(|| a.id.cmp(&b.id))
-            });
+            list.sort_by(|a, b| view_order(a, b, universe, &input.options, owned));
             list.dedup_by_key(|c| c.id);
             option_sorted.insert(of, list);
         }
@@ -815,21 +884,9 @@ impl<'u, 'a> Ctx<'u, 'a> {
                 Box::new(listed.iter().copied()) as Box<dyn Iterator<Item = Candidate<'a>> + 's>
             );
         };
-        let decls = if self.overlaid.contains_key(name) {
-            &[][..]
-        } else {
-            self.universe.decls(name).unwrap_or(&[])
-        };
-        let request = self
-            .input
-            .options
-            .iter()
-            .find(|(n, _)| n.as_str() == name)
-            .map(|(_, r)| r);
+        let owned = self.overlaid.contains_key(name);
         let before = |c: &Candidate<'a>| {
-            let by_version = order(c, &extra);
-            by_version.is_lt()
-                || (by_version.is_eq() && option_order(c, &extra, decls, request).is_lt())
+            view_order(c, &extra, self.universe, &self.input.options, owned).is_lt()
         };
         let split = listed.partition_point(before);
         Ok(Box::new(
@@ -1226,7 +1283,11 @@ impl<'p, 'u, 'a> Pass<'p, 'u, 'a> {
     /// configuration recorded with exactly that value.
     fn allowed(&self, name: &Name, candidate: &Candidate<'_>) -> bool {
         !self.avoided.contains(&candidate.id)
-            && self.fixed_ok(name, &candidate.meta.options)
+            && self.fixed_output_ok(
+                &candidate.meta.origin,
+                &candidate.meta.name,
+                &candidate.meta.options,
+            )
             && self
                 .required
                 .get(name)
@@ -1245,6 +1306,19 @@ impl<'p, 'u, 'a> Pass<'p, 'u, 'a> {
                 .iter()
                 .all(|(opt, fixed)| options.get(opt) == Some(&fixed.value)),
         }
+    }
+
+    /// Owned outputs already have their origin fixes projected onto them.
+    fn fixed_output_ok(
+        &self,
+        origin: &Name,
+        output: &Name,
+        options: &BTreeMap<String, OptionValue>,
+    ) -> bool {
+        self.fixed_ok(output, options)
+            && (origin == output
+                || self.ctx.overlaid.contains_key(output.as_str())
+                || self.fixed_ok(origin, options))
     }
 
     /// The selection for `name`: the best acceptable candidate, the
@@ -1420,13 +1494,21 @@ impl<'p, 'u, 'a> Pass<'p, 'u, 'a> {
             return None;
         }
         let mut values = b.defaults.clone();
-        if let Some(req) = self.ctx.input.options.get(name) {
-            for (opt, value) in &mut values {
-                if let Some(fixed) = req.fixed.get(opt) {
-                    *value = fixed.value.clone();
-                } else if let Some(preferred) = req.preferred.get(opt) {
-                    *value = preferred.clone();
-                }
+        let output = self.ctx.input.options.get(name);
+        let origin = if b.origin == *name || self.ctx.overlaid.contains_key(name.as_str()) {
+            None
+        } else {
+            self.ctx.input.options.get(&b.origin)
+        };
+        for (opt, value) in &mut values {
+            if let Some(chosen) = origin
+                .and_then(|r| r.fixed.get(opt))
+                .or_else(|| output.and_then(|r| r.fixed.get(opt)))
+                .map(|fixed| &fixed.value)
+                .or_else(|| output.and_then(|r| r.preferred.get(opt)))
+                .or_else(|| origin.and_then(|r| r.preferred.get(opt)))
+            {
+                *value = chosen.clone();
             }
         }
         let apply = |constraints: &OptionConstraints, values: &mut BTreeMap<_, _>| {
@@ -1471,7 +1553,7 @@ impl<'p, 'u, 'a> Pass<'p, 'u, 'a> {
         };
         let holds = want_holds
             && applied.iter().all(|opts| constraints_hold(&values, opts))
-            && self.fixed_ok(name, &values);
+            && self.fixed_output_ok(&b.origin, name, &values);
         holds.then_some((b.variant, values))
     }
 

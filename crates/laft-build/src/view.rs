@@ -8,7 +8,7 @@ use laft_core::{Dep, Name, OptionValue, PkgRef, Provide, Soname, StoreId, Timest
 use laft_index::{Defaults, Index, IndexEntry, OptionDecl};
 use laft_pkg::{Arch, Meta, StaticDep};
 use laft_resolve::{
-    Installed, OptionRequest, Repository, Request, ResolveInput, Universe, compare_options,
+    Installed, OptionRequest, Repository, Request, ResolveInput, Universe, compare_candidates,
 };
 use laft_store::{PackageInput, Store};
 use serde::{Deserialize, Serialize};
@@ -124,7 +124,7 @@ pub type OptionContext = BTreeMap<Name, OptionRequest>;
 pub struct ViewOptions {
     /// The fixed and preferred values, by package name.
     pub values: OptionContext,
-    /// The option declarations of the recipe repository, by package name.
+    /// The option declarations of the recipe repository, by recipe origin.
     pub declarations: BTreeMap<Name, Vec<OptionDecl>>,
 }
 
@@ -653,10 +653,10 @@ pub fn select(
         .iter()
         .filter(|entry| origin_matches(entry))
         .map(|e| {
-            if let Some(decls) = options.declarations.get(&e.meta.name)
-                && !declarations.contains_key(&e.meta.name)
+            if let Some(decls) = options.declarations.get(&e.meta.origin)
+                && !declarations.contains_key(&e.meta.origin)
             {
-                declarations.insert(e.meta.name.clone(), decls.clone());
+                declarations.insert(e.meta.origin.clone(), decls.clone());
             }
             IndexEntry {
                 meta: e.meta.clone(),
@@ -799,20 +799,16 @@ pub fn key_inputs_from(
     let mut links = Vec::new();
     let mut statics = Vec::new();
     for link in &recipe.link_deps {
-        let request = options.values.get(link.name());
-        let decls = options
-            .declarations
-            .get(link.name())
-            .map(Vec::as_slice)
-            .unwrap_or(&[]);
         let newest = entries
             .iter()
             .filter(|entry| options.matches(link, &entry.meta))
             .min_by(|a, b| {
-                (&b.meta.version, b.meta.rev)
-                    .cmp(&(&a.meta.version, a.meta.rev))
-                    .then_with(|| compare_options(&a.meta.options, &b.meta.options, decls, request))
-                    .then_with(|| a.id.cmp(&b.id))
+                compare_candidates(
+                    (&a.meta, a.id),
+                    (&b.meta, b.id),
+                    &options.values,
+                    |origin| options.declarations.get(origin).map_or(&[], Vec::as_slice),
+                )
             });
         let Some(entry) = newest else {
             continue;

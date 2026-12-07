@@ -1365,6 +1365,7 @@ fn arb_scenario(max_packages: usize) -> impl Strategy<Value = Scenario> {
                     })
                     .map(|m| Buildable {
                         name: m.name.clone(),
+                        origin: m.origin.clone(),
                         version: m.version.clone(),
                         rev: m.rev,
                         variant: m.variant,

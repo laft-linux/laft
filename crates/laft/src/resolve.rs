@@ -206,6 +206,7 @@ pub(crate) fn buildables(indexes: &[RepoIndex]) -> (Vec<Buildable>, SnapshotMap)
         );
         out.push(Buildable {
             name,
+            origin: entry.meta.origin.clone(),
             version: entry.meta.version.clone(),
             rev: entry.meta.rev,
             variant,
@@ -351,6 +352,7 @@ impl<'a> OverlayInputs<'a> {
                 *variant,
                 Buildable {
                     name: name.clone(),
+                    origin: route.recipe.name.clone(),
                     version: route.recipe.version.clone(),
                     rev: route.recipe.rev,
                     variant: *variant,

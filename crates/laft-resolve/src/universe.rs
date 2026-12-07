@@ -192,13 +192,10 @@ pub(crate) fn provides(meta: &Meta, dep: &Dep) -> bool {
     })
 }
 
-/// Best first: newest version and revision, then dynamic before static,
-/// then by store id so that the order is total.
 /// Compares two candidates by version, revision and variant, best first.
 /// Equal candidates stay tied: the sites that need a total order add the
 /// store id or the option order themselves.
-pub(crate) fn order(a: &Candidate<'_>, b: &Candidate<'_>) -> Ordering {
-    let (x, y) = (a.meta, b.meta);
+pub(crate) fn order(x: &Meta, y: &Meta) -> Ordering {
     y.version
         .cmp(&x.version)
         .then(y.rev.cmp(&x.rev))
@@ -311,9 +308,9 @@ impl<'a> Universe<'a> {
             owner.repos.sort();
             // Best first, and on the same identity the local build before
             // the published one.
-            owner
-                .candidates
-                .sort_by(|a, b| order(a, b).then_with(|| b.is_local().cmp(&a.is_local())));
+            owner.candidates.sort_by(|a, b| {
+                order(a.meta, b.meta).then_with(|| b.is_local().cmp(&a.is_local()))
+            });
             // Keep both sources of an id until view ownership is known.
             owner
                 .candidates
