@@ -916,7 +916,7 @@ impl<'a> Run<'a> {
         let mut identities = BTreeSet::new();
         out.retain(|(entry, _)| {
             let m = &entry.meta;
-            identities.insert((&m.name, &m.version, m.rev, m.variant, &m.options))
+            identities.insert((&m.name, &m.origin, &m.version, m.rev, m.variant, &m.options))
         });
         out
     }

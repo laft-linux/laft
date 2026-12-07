@@ -4171,3 +4171,61 @@ mod published_split_context {
         }
     }
 }
+
+#[test]
+fn index_offers_keep_distinct_origins_and_prefer_the_higher_priority_relisting() {
+    let dir = laft_test::tempdir();
+    let env = env_of(dir.path());
+    let repo = |name: &str, origin: &str, priority| {
+        let mut meta = meta_of("mesa-extra", "1.0");
+        meta.origin = origin.parse().expect("an origin name");
+        let id = laft_core::StoreId::from_manifest_hash(&Blake3Hash::of(name.as_bytes()));
+        let mut index = index_of(&format!("file:///tmp/{name}"), entry_of(meta, id));
+        index.name = name.parse().expect("a repository name");
+        index.accepted.index.repo = index.name.clone();
+        index.repo.priority = priority;
+        index
+    };
+    let mut indexes = [
+        repo("low", "mesa", 1),
+        repo("high", "mesa", 9),
+        repo("other", "mesa-alt", 9),
+    ];
+    let snapshots = SnapshotMap::new();
+    let options = build_options();
+    let need = Need::View(PkgRef::new(
+        "mesa-extra".parse().expect("an output name"),
+        None,
+        Variant::default(),
+    ));
+    for reversed in [false, true] {
+        if reversed {
+            indexes.reverse();
+        }
+        let run = Run {
+            env: &env,
+            sources: Sources::snapshots(&snapshots),
+            indexes: &indexes,
+            options: &options,
+            values: &BTreeMap::new(),
+            publication: &Publication::default(),
+            built: Built::default(),
+            seeded: BTreeSet::new(),
+        };
+        let mut offers: Vec<_> = run
+            .index_offers(
+                &need,
+                &view::ViewOptions::default(),
+                &run.sources.admission_for(None),
+            )
+            .into_iter()
+            .map(|(entry, index)| (entry.meta.origin.as_str(), index.name.as_str()))
+            .collect();
+        offers.sort_unstable();
+        assert_eq!(
+            offers,
+            [("mesa", "high"), ("mesa-alt", "other")],
+            "reversed: {reversed}"
+        );
+    }
+}
