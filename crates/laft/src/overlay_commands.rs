@@ -11,8 +11,8 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use super::{
-    Contributors, Overlay, Selection, base_snapshots, merge_selected, open_enabled, recipe_failure,
-    retain_declared, values,
+    Contributors, Overlay, OverlayKind, Selection, base_snapshots, merge_selected, open_enabled,
+    recipe_failure, recipe_label, retain_declared, values,
 };
 use crate::env::{Env, RepoIndex, SyncMode, config_options};
 use crate::failure::{Failure, exit};
@@ -55,8 +55,9 @@ pub(crate) fn list(env: &Env) -> Result<u8, Failure> {
     let inspection = Inspection::cached(env, &discovery)?;
     let mut packages = BTreeMap::<_, Vec<_>>::new();
     for (name, who) in &inspection.selection.origins {
-        for overlay in &who.overlays {
-            packages.entry(overlay).or_default().push(name);
+        let (kind, contributors) = who.display();
+        for overlay in contributors {
+            packages.entry(overlay).or_default().push((name, kind));
         }
     }
     let mut docs = Vec::new();
@@ -64,14 +65,39 @@ pub(crate) fn list(env: &Env) -> Result<u8, Failure> {
     for overlay in &inspection.overlays {
         let packages = packages.remove(&overlay.name).unwrap_or_default();
         if env.ui.json {
-            docs.push(
-                json!({"name": overlay.name, "extends": overlay.extends, "packages": packages}),
-            );
+            let names: Vec<_> = packages.iter().map(|(name, _)| name).collect();
+            let mut row =
+                json!({"name": overlay.name, "extends": overlay.extends, "packages": names});
+            for kind in [OverlayKind::Added, OverlayKind::Replaced] {
+                let names: Vec<_> = packages
+                    .iter()
+                    .filter(|(_, tag)| *tag == Some(kind))
+                    .map(|(name, _)| name)
+                    .collect();
+                if !names.is_empty() {
+                    row[kind.as_str()] = json!(names);
+                }
+            }
+            docs.push(row);
         } else {
+            let recipes = packages
+                .into_iter()
+                .map(|(name, kind)| {
+                    let label = kind.map_or_else(String::new, |kind| {
+                        recipe_label(Some(kind), std::slice::from_ref(&overlay.name))
+                    });
+                    format!("{name}{label}")
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
             rows.push(vec![
                 overlay.name.to_string(),
                 names_cell(overlay.extends.iter()),
-                names_cell(packages.into_iter()),
+                if recipes.is_empty() {
+                    "-".into()
+                } else {
+                    recipes
+                },
             ]);
         }
     }

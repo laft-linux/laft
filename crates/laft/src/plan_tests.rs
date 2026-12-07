@@ -8,6 +8,7 @@ fn pkg(name: &str, version: &str, rev: u32, variant: Variant, id: &[u8]) -> Pkg 
         variant,
         id: StoreId::from_manifest_hash(&Blake3Hash::of(id)),
         overlays: Vec::new(),
+        overlay_kind: None,
     }
 }
 

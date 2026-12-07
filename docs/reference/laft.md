@@ -55,7 +55,9 @@ When the plan selects an already published overlay artifact, the label appears o
     ^ hello  1.0-r1 -> 3.0-r1 (overlay mine, friends)
 ```
 
-In `laft plan --json`, a labeled build in `builds` or a labeled target in `views` has an `"overlays": ["mine", "friends"]` field. The previous version and removals do not get labels.
+New recipes show `(added by <overlay>)`. Replacements show `(replaced by <overlay>)` and name only the winner, even when an earlier overlay originally declared the replacement. A selected artifact gets this more specific label only when its verified contributors match the route that supplies it.
+
+In `laft plan --json`, a labeled build in `builds` or a labeled target in `views` has an `"overlays": ["mine", "friends"]` field. Additions and replacements also have `"overlay_kind": "added"` or `"overlay_kind": "replaced"`. The previous version and removals do not get labels.
 
 ### `laft apply`
 
@@ -241,7 +243,7 @@ The local repository lives at `/laft/local`, and its index is signed with the ke
 
 ## Overlay inspection
 
-`laft overlay list` shows the enabled system overlays in application order. Each row shows what the overlay extends and the recipe names it contributes to. An ordinary overlay recipe that belongs to a repository the overlay does not extend does not appear in that row.
+`laft overlay list` shows the enabled system overlays in application order. Each row shows what the overlay extends and the recipe names it contributes to. The recipe column marks new recipes as `added by <overlay>` and lists a replacement as `replaced by <overlay>` only on the winning overlay’s row. An ordinary overlay recipe that belongs to a repository the overlay does not extend does not appear in that row.
 
 A standalone overlay has an empty `extends` list and can add new packages. If a configured package repository already lists one of its recipe names, Laft reports `R024`, even if that repository does not publish a recipe snapshot. Rename the recipe, or extend the owning repository and list the recipe in `replace`.
 
@@ -267,7 +269,7 @@ hello:dynamic
 
 The diff shows changed fields for each build variant. Nested fields use dotted names. Keys that contain path punctuation use brackets with a quoted key, and lists are compared as a whole. A recipe with no base is compared with an empty one. If the selected recipes have no changes, the command prints `no recipe changes`. An unknown or disabled overlay, or a recipe the named overlay does not contribute to, exits with status 2.
 
-With `--json`, `overlay list` returns an `overlays` array with `name`, `extends` and `packages` fields. `overlay diff` returns the `overlay` name and a `recipes` array. Each recipe entry has `name`, `variant` and `changes`. The `changes` object maps each changed field to its `before` and `after` values. An absent field has no key on the corresponding side.
+With `--json`, `overlay list` returns an `overlays` array with `name`, `extends` and `packages` fields. The optional `added` and `replaced` arrays identify those recipes in `packages`. `overlay diff` returns the `overlay` name and a `recipes` array. Each recipe entry has `name`, `variant` and `changes`. The `changes` object maps each changed field to its `before` and `after` values. An absent field has no key on the corresponding side.
 
 Neither command syncs indexes, fetches snapshots or builds packages. Listing does not need the base snapshots. If a needed snapshot is missing, run `laft check --refresh` first.
 

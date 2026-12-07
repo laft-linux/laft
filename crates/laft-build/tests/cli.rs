@@ -747,6 +747,65 @@ fn named_recipe_roots_merge_under_the_names_supplied_on_the_command_line() {
 }
 
 #[test]
+fn eval_labels_added_recipes_and_the_actual_replacement_winner() {
+    let dir = laft_test::tempdir();
+    let demo = support::recipe("demo", "  empty = true\n  build custom {}\n");
+    let tool = support::recipe("tool", "  empty = true\n  build custom {}\n");
+    let core = support::write_repo(
+        &dir.path().join("core"),
+        "core",
+        "",
+        &[("recipes/demo/package.stav", &demo)],
+    );
+    let mine = support::write_repo(
+        &dir.path().join("personal"),
+        "personal",
+        "  extends = [\"core\"]\n  replace = [demo]\n",
+        &[
+            ("recipes/demo/package.stav", &demo),
+            ("recipes/tool/package.stav", &tool),
+        ],
+    );
+    let local = support::write_repo(
+        &dir.path().join("local"),
+        "local",
+        "  extends = [\"core\"]\n",
+        &[("recipes/demo/package.stav", &demo)],
+    );
+    let base = ["--recipes", core.to_str().unwrap()];
+    let baseline = without_recipes(dir.path(), &[base[0], base[1], "eval", "demo"]);
+    assert!(baseline.status.success(), "{baseline:?}");
+    assert!(!stdout(&baseline).contains("added by"));
+    let args = [
+        base[0],
+        base[1],
+        "--recipes",
+        mine.to_str().unwrap(),
+        "--recipes",
+        local.to_str().unwrap(),
+    ];
+    let eval = |requested: &str, label: &str| {
+        let output = without_recipes(
+            dir.path(),
+            &[args.as_slice(), &["eval", requested]].concat(),
+        );
+        assert!(output.status.success(), "{output:?}");
+        let text = stdout(&output);
+        assert!(text.lines().next().unwrap().ends_with(label), "{text}");
+    };
+    eval("demo", "(replaced by local)");
+    eval("tool", "(added by personal)");
+    let json = without_recipes(
+        dir.path(),
+        &[args.as_slice(), &["--json", "eval", "demo"]].concat(),
+    );
+    assert!(json.status.success(), "{json:?}");
+    let recipes: serde_json::Value = serde_json::from_slice(&json.stdout).expect("a recipe array");
+    assert_eq!(recipes[0]["repos"], serde_json::json!(["local"]));
+    assert!(recipes[0].get("overlay_kind").is_none());
+}
+
+#[test]
 fn a_bad_admission_file_fails_closed() {
     let dir = laft_test::tempdir();
     let missing = dir.path().join("absent.json");

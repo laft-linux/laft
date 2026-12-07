@@ -678,9 +678,9 @@ fn overlay_list_reports_enabled_contributors_in_order_without_base_snapshots() {
         serde_json::json!({
             "laft_json": 1,
             "overlays": [
-                {"name": "zed", "extends": [], "packages": ["gadget"]},
-                {"name": "alpha", "extends": [], "packages": ["tool"]},
-                {"name": "mine", "extends": ["core"], "packages": ["hello", "zebra"]},
+                {"name": "zed", "extends": [], "packages": ["gadget"], "added": ["gadget"]},
+                {"name": "alpha", "extends": [], "packages": ["tool"], "added": ["tool"]},
+                {"name": "mine", "extends": ["core"], "packages": ["hello", "zebra"], "added": ["zebra"]},
             ],
         }),
     );
@@ -699,7 +699,10 @@ fn overlay_list_reports_enabled_contributors_in_order_without_base_snapshots() {
         .split(|c: char| c.is_whitespace() || c == ',')
         .filter(|token| !token.is_empty())
         .collect();
-    assert_eq!(cells, ["mine", "core", "hello", "zebra"]);
+    assert_eq!(
+        cells,
+        ["mine", "core", "hello", "zebra", "(added", "by", "mine)"]
+    );
 }
 
 #[test]
@@ -1250,17 +1253,53 @@ fn apply_installs_a_standalone_overlay_tool_and_replaces_ripgrep_without_core_in
 "#,
         )],
     );
+    let earlier = recipes(&overlays, "earlier", &["ripgrep"]);
     fs::write(
-        overlays.join("mine/recipes.stav"),
-        "recipe_repo mine {\n  extends = [\"core\"]\n  replace = [ripgrep]\n}\n",
+        earlier.join("recipes.stav"),
+        "recipe_repo earlier {\n  extends = [\"core\"]\n  replace = [ripgrep]\n}\n",
     )
     .expect("the replacement descriptor is writable");
     fx.configure(
         ", overlay-tool, ripgrep",
         &format!(
-            "{policy}\n  overlay standalone {{ path = ./overlays/recipes-standalone }}\n  overlay mine {{ path = ./overlays/mine }}"
+            "{policy}\n  overlay standalone {{ path = ./overlays/recipes-standalone }}\n  overlay earlier {{ path = ./overlays/recipes-earlier }}\n  overlay mine {{ path = ./overlays/mine, order = 1 }}"
         ),
     );
+    fx.laft(&["check", "--refresh"]).expect(0);
+    let listed = fx.laft(&["overlay", "list"]).expect(0);
+    let planned = fx.laft(&["plan"]).expect(0);
+    for (text, output) in [("plan", &planned.stdout), ("overlay list", &listed.stdout)] {
+        assert!(
+            output.contains("added by standalone") && output.contains("replaced by mine"),
+            "{text} lacks recipe labels: {output}"
+        );
+    }
+    let list = fx.laft(&["overlay", "list", "--json"]).expect(0).json();
+    let rows = list["overlays"].as_array().expect("overlay rows");
+    let row = |name: &str| {
+        rows.iter()
+            .find(|row| row["name"] == name)
+            .expect("overlay listed")
+    };
+    assert_eq!(row("mine")["replaced"], serde_json::json!(["ripgrep"]));
+    assert_eq!(
+        row("standalone")["added"],
+        serde_json::json!(["overlay-tool"])
+    );
+    assert_eq!(row("earlier")["packages"], serde_json::json!([]));
+    let plan = fx.laft(&["plan", "--json"]).expect(0).json();
+    let builds = plan["builds"].as_array().expect("planned builds");
+    for (name, kind, root) in [
+        ("ripgrep", "replaced", "mine"),
+        ("overlay-tool", "added", "standalone"),
+    ] {
+        let build = builds
+            .iter()
+            .find(|build| build["item"] == name)
+            .expect("build scheduled");
+        assert_eq!(build["overlay_kind"], kind);
+        assert_eq!(build["overlays"], serde_json::json!([root]));
+    }
     fx.laft(&["apply", "-y", "--no-gc"]).expect(0);
 
     let root = laft_store::Root::new(fx.root());

@@ -537,12 +537,34 @@ fn eval(cx: &Context, package: &str) -> Result<(), Failure> {
         return Ok(());
     }
     for recipe in recipes {
+        let label = if cx
+            .repos
+            .repos_with(&recipe.name)
+            .any(|repo| repo.replace.contains(&recipe.name))
+        {
+            recipe
+                .repos
+                .last()
+                .map(|repo| format!(" (replaced by {repo})"))
+        } else {
+            recipe
+                .repos
+                .first()
+                .filter(|repo| {
+                    cx.repos
+                        .repos()
+                        .first()
+                        .is_some_and(|base| base.name != **repo)
+                })
+                .map(|repo| format!(" (added by {repo})"))
+        };
         say(format_args!(
-            "{} {}-r{}\nplan hash: {}",
+            "{} {}-r{}{label}\nplan hash: {}",
             Item::of(&recipe),
             recipe.version,
             recipe.rev,
-            recipe.plan_hash()
+            recipe.plan_hash(),
+            label = label.as_deref().unwrap_or_default()
         ));
         say("\n## environment");
         for (key, value) in &recipe.env {

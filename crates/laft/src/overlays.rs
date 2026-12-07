@@ -190,6 +190,11 @@ impl<'a> ArtifactEvidence<'a> {
 
 /// The optional text suffix for an overlay label.
 pub(crate) fn label(names: &[Name]) -> String {
+    recipe_label(None, names)
+}
+
+/// Describes the kind and verified contributors of an overlay recipe.
+pub(crate) fn recipe_label(kind: Option<OverlayKind>, names: &[Name]) -> String {
     if names.is_empty() {
         String::new()
     } else {
@@ -198,7 +203,12 @@ pub(crate) fn label(names: &[Name]) -> String {
             .map(Name::as_str)
             .collect::<Vec<_>>()
             .join(", ");
-        format!(" (overlay {names})")
+        let prefix = match kind {
+            None => "overlay",
+            Some(OverlayKind::Added) => "added by",
+            Some(OverlayKind::Replaced) => "replaced by",
+        };
+        format!(" ({prefix} {names})")
     }
 }
 
@@ -454,6 +464,42 @@ pub(crate) struct Contributors {
     pub(crate) owner: Option<Name>,
     /// The overlays whose recipes merge, in the order they apply.
     pub(crate) overlays: Vec<Name>,
+    /// Whether a contributor explicitly replaces this recipe.
+    pub(crate) replaced: bool,
+}
+
+/// How overlays supply a recipe rather than merging into its base.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OverlayKind {
+    /// No base repository lists the name.
+    Added,
+    /// Only the last contributor supplies the recipe.
+    Replaced,
+}
+
+impl OverlayKind {
+    /// The machine-readable category.
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Added => "added",
+            Self::Replaced => "replaced",
+        }
+    }
+}
+
+impl Contributors {
+    /// The display category and only the repositories that supply the recipe.
+    pub(crate) fn display(&self) -> (Option<OverlayKind>, &[Name]) {
+        if self.replaced {
+            let winner = self.overlays.last().map_or(&[][..], std::slice::from_ref);
+            (Some(OverlayKind::Replaced), winner)
+        } else {
+            (
+                self.owner.is_none().then_some(OverlayKind::Added),
+                &self.overlays,
+            )
+        }
+    }
 }
 
 /// A recipe of an overlay that takes no part, because the overlay does
@@ -1160,14 +1206,13 @@ pub(crate) fn contributors(
                 });
                 continue;
             }
-            names
-                .entry(name.clone())
-                .or_insert_with(|| Contributors {
-                    owner: owner.cloned(),
-                    overlays: Vec::new(),
-                })
-                .overlays
-                .push(overlay.name.clone());
+            let who = names.entry(name.clone()).or_insert_with(|| Contributors {
+                owner: owner.cloned(),
+                overlays: Vec::new(),
+                replaced: false,
+            });
+            who.overlays.push(overlay.name.clone());
+            who.replaced |= overlay.replace.contains(name);
         }
     }
     (names, ignored)

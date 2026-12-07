@@ -71,7 +71,7 @@ Before ordering local build groups, the runner resolves the runtime dependencies
 
 ### `laft-build eval <PACKAGE>`
 
-Print the evaluated recipe of a package, with its rendered phase scripts and environment. Without a variant, every variant it builds is printed.
+Print the evaluated recipe of a package, with its rendered phase scripts and environment. Without a variant, every variant it builds is printed. The text header shows `replaced by <repo>` when a replacement wins. If the first supplied repository has no recipe for the name, the header shows `added by <repo>` for the first repository that supplies it. JSON still prints the evaluated recipes without display labels.
 
 ### `laft-build lint [PACKAGES]...`
 

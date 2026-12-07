@@ -1610,6 +1610,7 @@ package hello {
         };
         let who = overlays::Contributors {
             owner: Some(owner.clone()),
+            replaced: false,
             overlays: vec![overlay_name.clone()],
         };
         overlays::merge_all(
@@ -2591,6 +2592,7 @@ fn runner_admission_routes_a_masked_resident_to_its_merged_producer() {
             name.clone(),
             overlays::Contributors {
                 owner: None,
+                replaced: false,
                 overlays: vec![overlay_name.clone()],
             },
         )]),
@@ -2764,6 +2766,7 @@ fn merged_split_dependency(same_group: bool, reject_split: bool) {
                 name.clone(),
                 overlays::Contributors {
                     owner: None,
+                    replaced: false,
                     overlays: vec![overlay_name.clone()],
                 },
             )
@@ -3029,6 +3032,7 @@ mod runtime_closure {
                 origin,
                 overlays::Contributors {
                     owner: None,
+                    replaced: false,
                     overlays: vec![overlay_name],
                 },
             )]),
@@ -3457,6 +3461,7 @@ fn conditional_hello(dir: &Path, origin: &Name, owner: &Name) -> overlays::Merge
             origin.clone(),
             overlays::Contributors {
                 owner: Some(owner.clone()),
+                replaced: false,
                 overlays: vec![overlay_name],
             },
         )]),

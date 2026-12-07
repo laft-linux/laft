@@ -53,6 +53,7 @@ fn an_overlay_contributes_to_the_names_of_the_repositories_it_extends() {
         names[&name("hello")],
         Contributors {
             owner: Some(name("core")),
+            replaced: false,
             overlays: vec![name("mine")],
         }
     );
@@ -60,6 +61,7 @@ fn an_overlay_contributes_to_the_names_of_the_repositories_it_extends() {
         names[&name("tool")],
         Contributors {
             owner: None,
+            replaced: false,
             overlays: vec![name("mine")],
         }
     );
