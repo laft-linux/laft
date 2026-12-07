@@ -843,7 +843,7 @@ fn published_overlay_buildinfo_controls_split_reuse() {
     use std::fs;
 
     use crate::local::Local;
-    use crate::overlays::{self, Artifact, Routes};
+    use crate::overlays::{self, ViewMerges};
     use laft_build::{Buildinfo, BuildinfoHost, Output, RepoState};
     use laft_core::Blake3Hash;
 
@@ -851,6 +851,8 @@ fn published_overlay_buildinfo_controls_split_reuse() {
     let core: Name = "core".parse().unwrap();
     let custom: Name = "custom".parse().unwrap();
     let origin: Name = "shell".parse().unwrap();
+    let tools: Name = "tools".parse().unwrap();
+    let system: Name = SYSTEM.parse().unwrap();
     let base = dir.path().join("core");
     let path = dir.path().join("custom");
     for (root, descriptor, recipe) in [
@@ -872,7 +874,14 @@ fn published_overlay_buildinfo_controls_split_reuse() {
         (
             &path,
             "recipe_repo custom { extends = [\"core\"] }\n",
-            "package shell { subpackage extra { files = [\"usr/share/**\"] } }\n",
+            r#"import "laft/options" as opt
+
+package shell {
+  if opt.extras {
+    subpackage extra { files = ["usr/share/**"] }
+  }
+}
+"#,
         ),
     ] {
         let recipes = root.join("recipes/shell");
@@ -880,6 +889,11 @@ fn published_overlay_buildinfo_controls_split_reuse() {
         fs::write(root.join("recipes.stav"), descriptor).unwrap();
         fs::write(recipes.join("package.stav"), recipe).unwrap();
     }
+    fs::write(
+        base.join("recipes/shell/options.stav"),
+        "struct Options {\n  ## Include the extra output.\n  extras: Bool = false\n}\n",
+    )
+    .unwrap();
     let enabled = overlays::ordered(
         overlays::path_overlays(&BTreeMap::from([(
             custom.clone(),
@@ -902,7 +916,17 @@ fn published_overlay_buildinfo_controls_split_reuse() {
     )
     .unwrap();
 
+    let values = BTreeMap::from([("extras".to_owned(), OptionValue::TRUE)]);
+    let options = BTreeMap::from([(
+        tools.clone(),
+        laft_config::OptionValues {
+            preferred: BTreeMap::from([(origin.clone(), values.clone())]),
+            ..Default::default()
+        },
+    )]);
+    let merges = ViewMerges::of(merged, &Default::default(), &options).unwrap();
     let mut meta = meta_of("shell-extra", "1.0", &[]);
+    meta.options = values;
     meta.origin = origin;
     let name = &meta.name;
     let current = entry(meta.clone(), "current split");
@@ -926,8 +950,9 @@ fn published_overlay_buildinfo_controls_split_reuse() {
         repo_index("core", 1, vec![published.clone()], BTreeMap::new(), true),
         local_index,
     ];
-    let routes = Routes::of(&merged, &indexes[..1]).unwrap();
+    let routes = ViewRoutes::of(&merges, &indexes).unwrap();
     let route = routes
+        .routes(Some(&tools))
         .get(name, meta.variant)
         .expect("the split has a merged route");
     let buildable = Buildable {
@@ -984,50 +1009,93 @@ fn published_overlay_buildinfo_controls_split_reuse() {
     write(stale.id, &old);
 
     let repo_names = BTreeSet::from([core.clone()]);
-    let disabled = Routes::default();
-    for (case, routes, indexes, id, expected) in [
+    let disabled = ViewRoutes::default();
+    let system_routes = ViewRoutes::system_only(&merges.named()[&tools], &indexes).unwrap();
+    let system_options = BTreeMap::from([(system.clone(), options[&tools].clone())]);
+    // A configured repository named custom need not have an accepted index.
+    let with_disabled_repo = BTreeSet::from([core, custom]);
+    for (case, routes, indexes, view, repo_names, id, expected) in [
         (
-            "matching inputs",
+            "matching inputs in tools",
             &routes,
             &indexes[..1],
+            &tools,
+            &repo_names,
             current.id,
             Some(current.id),
         ),
-        ("stale inputs", &routes, &indexes[..], stale.id, None),
+        (
+            "matching inputs in system",
+            &system_routes,
+            &indexes[..1],
+            &system,
+            &repo_names,
+            current.id,
+            Some(current.id),
+        ),
+        (
+            "stale inputs",
+            &routes,
+            &indexes[..],
+            &tools,
+            &repo_names,
+            stale.id,
+            None,
+        ),
         (
             "overlay disabled",
             &disabled,
             &indexes[..1],
+            &system,
+            &repo_names,
             current.id,
             Some(published.id),
         ),
+        (
+            "sidecar for a different ID",
+            &disabled,
+            &indexes[..1],
+            &system,
+            &repo_names,
+            wrong,
+            Some(wrong),
+        ),
+        (
+            "ordinary provenance from a disabled repository",
+            &disabled,
+            &indexes[..1],
+            &system,
+            &with_disabled_repo,
+            current.id,
+            Some(current.id),
+        ),
     ] {
-        let artifact = routes.artifact(&local, id, &meta, &repo_names);
         let installed = InstalledMetas {
-            views: BTreeMap::from([(
-                SYSTEM.to_owned(),
-                BTreeMap::from([(name.clone(), (id, meta.clone()))]),
-            )]),
+            views: [SYSTEM, INITRD, tools.as_str()]
+                .into_iter()
+                .map(|view| {
+                    (
+                        view.to_owned(),
+                        BTreeMap::from([(name.clone(), (id, meta.clone()))]),
+                    )
+                })
+                .collect(),
         };
-        let mut input = ResolveInput::new(SYSTEM);
-        input.installed = installed.view(SYSTEM);
-        input.requests = vec![request("shell-extra", "system.stav")];
-        if artifact.is_some() {
-            input.overlay_artifacts.insert(id);
-        }
-        if routes.owns(name) {
-            input.overlaid.insert(
-                name.clone(),
-                laft_resolve::Overlaid {
-                    overlays: route.source.contributors.overlays.clone(),
-                    buildable: BTreeMap::from([(meta.variant, buildable.clone())]),
-                    builds: matches!(&artifact, Some(Artifact::Current))
-                        .then_some(id)
-                        .into_iter()
-                        .collect(),
-                },
-            );
-        }
+        let overlays = OverlayInputs::collect(routes, indexes, &installed, &local, repo_names);
+        let context = ViewContext {
+            options: if case == "matching inputs in system" {
+                &system_options
+            } else {
+                &options
+            },
+            buildable: &[],
+            allow_builds: false,
+            overlays: &overlays,
+        };
+        let mut input = context
+            .input(view.as_str(), view, &installed, &Upgrade::None)
+            .unwrap();
+        input.requests = vec![request("shell-extra", "test")];
         let resolved = universe(indexes).resolve(&input).unwrap();
         assert_eq!(
             resolved.packages.get(name).map(|p| p.candidate.id),
@@ -1043,20 +1111,21 @@ fn published_overlay_buildinfo_controls_split_reuse() {
             };
             assert_eq!(build.buildable, buildable);
         }
-        if expected == Some(current.id) {
-            assert!(matches!(artifact, Some(Artifact::Current)));
-        } else {
-            assert!(matches!(artifact, Some(Artifact::Stale)));
+        if case == "matching inputs in tools" {
+            assert_eq!(
+                resolved.packages[name].candidate.source,
+                laft_resolve::Source::Installed
+            );
+            for closure in [SYSTEM, INITRD] {
+                let mut input = context
+                    .input(closure, &system, &installed, &Upgrade::None)
+                    .unwrap();
+                input.requests = vec![request("shell-extra", "test")];
+                let error = universe(indexes).resolve(&input).unwrap_err();
+                assert_eq!(error.code(), Some("S001"), "{closure}: {error}");
+            }
         }
     }
-    assert!(routes.artifact(&local, wrong, &meta, &repo_names).is_none());
-    // A configured repo named custom need not have an accepted index to count as a repo.
-    let configured_with_disabled_repo = BTreeSet::from([core, custom]);
-    assert!(
-        disabled
-            .artifact(&local, current.id, &meta, &configured_with_disabled_repo)
-            .is_none()
-    );
 }
 
 #[test]
@@ -1574,4 +1643,272 @@ fn resolve_route_fixture<'i>(
         &Upgrade::None,
         host,
     )
+}
+
+fn evidence_buildinfo(meta: &Meta, id: StoreId, contributor: &str) -> laft_build::Buildinfo {
+    use laft_build::{Buildinfo, BuildinfoHost, BuiltPackage, Output, RepoState};
+    use laft_core::Blake3Hash;
+
+    Buildinfo {
+        format: laft_build::BUILDINFO_FORMAT,
+        package: BuiltPackage {
+            name: meta.origin.clone(),
+            version: meta.version.clone(),
+            rev: meta.rev,
+            variant: meta.variant,
+        },
+        build_key: Blake3Hash::of(b"build key"),
+        plan_hash: Blake3Hash::of(b"plan"),
+        recipe_inputs: Some(Blake3Hash::of(b"inputs")),
+        recipe_repos: ["core", contributor]
+            .map(|name| RepoState {
+                name: name.parse().unwrap(),
+                commit: None,
+                dirty: true,
+            })
+            .into(),
+        sources: vec![],
+        vendors: vec![],
+        patches: vec![],
+        toolchain_epoch: 0,
+        abi_epoch: meta.abi_epoch,
+        build_view: vec![],
+        env: BTreeMap::new(),
+        outputs: vec![Output {
+            name: meta.name.clone(),
+            variant: meta.variant,
+            id,
+            file: meta.identity().file_name(),
+        }],
+        abi: BTreeMap::new(),
+        host: BuildinfoHost {
+            laft_build: "test".into(),
+            kernel: "test".into(),
+            jobs: 1,
+            started: "2026-01-01T00:00:00Z".parse().unwrap(),
+            finished: "2026-01-01T00:00:01Z".parse().unwrap(),
+        },
+        bootstrap: false,
+    }
+}
+
+fn write_published_evidence(root: &std::path::Path, id: StoreId, info: &laft_build::Buildinfo) {
+    let sidecars = root.join("laft/local/buildinfo");
+    std::fs::create_dir_all(&sidecars).unwrap();
+    std::fs::write(sidecars.join(format!("{id}.json")), info.to_json()).unwrap();
+}
+
+#[test]
+fn no_overlay_routes_hide_only_the_verified_local_source() {
+    use crate::local::Local;
+    use laft_resolve::Source;
+
+    let dir = laft_test::tempdir();
+    let local = Local::of(dir.path());
+    let mut core_packages = Vec::new();
+    let mut local_packages = Vec::new();
+    let mut expected = Vec::new();
+    for (name, contributor) in [
+        ("local-overlay", "custom"),
+        ("shared-id", "custom"),
+        ("from-disabled-repo", "disabled"),
+        ("unbound-sidecar", "custom"),
+    ] {
+        let artifact = entry(meta_of(name, "2.0", &[]), name);
+        let ordinary = if name == "shared-id" {
+            artifact.clone()
+        } else {
+            entry(meta_of(name, "1.0", &[]), &format!("{name}-ordinary"))
+        };
+        let mut info = evidence_buildinfo(&artifact.meta, artifact.id, contributor);
+        if name == "unbound-sidecar" {
+            let mut wrong_name = info.outputs[0].clone();
+            let other = meta_of("other-output", "2.0", &[]);
+            wrong_name.file = other.identity().file_name();
+            wrong_name.name = other.name;
+            info.outputs[0].id = ordinary.id;
+            info.outputs.push(wrong_name);
+        }
+        write_published_evidence(dir.path(), artifact.id, &info);
+        let stays_local = matches!(name, "from-disabled-repo" | "unbound-sidecar");
+        let id = if stays_local {
+            artifact.id
+        } else {
+            ordinary.id
+        };
+        expected.push((name, id, stays_local));
+        core_packages.push(ordinary);
+        local_packages.push(artifact);
+    }
+    let mut local_index = repo_index("local", i64::MAX, local_packages, BTreeMap::new(), false);
+    local_index.implicit_local = true;
+    let indexes = [
+        repo_index("core", 0, core_packages, BTreeMap::new(), false),
+        local_index,
+    ];
+    let installed = InstalledMetas::default();
+    let routes = ViewRoutes::default();
+    let repo_names = ["core", "disabled"]
+        .map(|name| name.parse().unwrap())
+        .into();
+    let overlays = OverlayInputs::collect(&routes, &indexes, &installed, &local, &repo_names);
+    let context = ViewContext {
+        options: &BTreeMap::new(),
+        buildable: &[],
+        allow_builds: false,
+        overlays: &overlays,
+    };
+    let mut input = context
+        .input(SYSTEM, &SYSTEM.parse().unwrap(), &installed, &Upgrade::None)
+        .unwrap();
+    input.requests = expected
+        .iter()
+        .map(|(name, _, _)| request(name, "test"))
+        .collect();
+    let found = universe(&indexes).resolve(&input).unwrap();
+    for (name, id, is_local) in expected {
+        let name: Name = name.parse().unwrap();
+        let candidate = found.packages[&name].candidate;
+        assert_eq!(candidate.id, id, "{name}");
+        let expected_repo = if is_local { "local" } else { "core" };
+        assert!(
+            matches!(candidate.source, Source::Index { repo, local, .. }
+                if local == is_local && repo.as_str() == expected_repo),
+            "{name}: selected {:?}",
+            candidate.source
+        );
+    }
+    assert!(found.builds.is_empty());
+}
+
+#[test]
+fn no_overlay_routes_hide_installed_only_artifacts_in_every_closure() {
+    use std::fs;
+
+    use crate::local::Local;
+    use laft_core::Blake3Hash;
+    use laft_pkg::{Compression, Manifest, write_package};
+    use laft_store::{GenerationInput, Init, PackageInput, Plan, Transaction, ViewInput};
+
+    let dir = laft_test::tempdir();
+    let payload = laft_test::tempdir();
+    let root = Root::new(dir.path());
+    let local = Local::of(dir.path());
+    let tools: Name = "tools".parse().unwrap();
+    let system: Name = SYSTEM.parse().unwrap();
+    let lock = root.lock("test").unwrap();
+    let mut tx = Transaction::begin(
+        &lock,
+        &Plan {
+            command: "test".into(),
+            previous: None,
+            views: [tools.clone()].into(),
+        },
+    )
+    .unwrap();
+    let [
+        (system_pkg, system_id),
+        (initrd_pkg, initrd_id),
+        (tools_pkg, tools_id),
+    ] = ["2.0", "3.0", "4.0"].map(|version| {
+        let meta = meta_of("retired", version, &[]);
+        let manifest = Manifest::new(
+            meta.identity(),
+            Blake3Hash::of(&meta.to_json().unwrap()),
+            vec![],
+        )
+        .unwrap();
+        let id = manifest.store_id();
+        let path = dir.path().join(meta.identity().file_name());
+        let mut bytes = Vec::new();
+        write_package(
+            &mut bytes,
+            payload.path(),
+            &meta,
+            &manifest,
+            Compression::DEVELOPMENT,
+        )
+        .unwrap();
+        fs::write(&path, bytes).unwrap();
+        let dir_entry = tx.add(&path, &id).unwrap();
+        write_published_evidence(dir.path(), id, &evidence_buildinfo(&meta, id, "custom"));
+        (
+            PackageInput {
+                dir: dir_entry,
+                reasons: vec![],
+            },
+            id,
+        )
+    });
+    let tools_version = tx
+        .assemble_view(&ViewInput {
+            name: tools.clone(),
+            packages: vec![tools_pkg],
+            alternatives: BTreeMap::new(),
+            users: BTreeMap::new(),
+            groups: BTreeMap::new(),
+        })
+        .unwrap();
+    tx.assemble_generation(&GenerationInput {
+        packages: vec![system_pkg],
+        initrd_packages: vec![initrd_pkg],
+        carry_over: vec![],
+        alternatives: BTreeMap::new(),
+        views: BTreeMap::from([(tools.clone(), tools_version)]),
+        message: None,
+        laft_version: "0.1.0".into(),
+        arch: "x86_64-v3".into(),
+        init: Init {
+            backend: "runit".into(),
+            exec: vec!["/usr/bin/runit".into()],
+        },
+        config: b"{}\n".to_vec(),
+        config_files: vec![],
+        indexes: vec![],
+        etc: Default::default(),
+    })
+    .unwrap();
+    let generation = root.generation(tx.close().unwrap()).unwrap();
+    let installed = InstalledMetas::of(&root, Some(&generation));
+
+    let ordinary = entry(meta_of("retired", "1.0", &[]), "retired-ordinary");
+    let name = ordinary.meta.name.clone();
+    let expected = ordinary.id;
+    let indexes = [repo_index(
+        "core",
+        0,
+        vec![ordinary],
+        BTreeMap::new(),
+        false,
+    )];
+    let routes = ViewRoutes::default();
+    let repo_names = BTreeSet::from(["core".parse().unwrap()]);
+    let overlays = OverlayInputs::collect(&routes, &indexes, &installed, &local, &repo_names);
+    let context = ViewContext {
+        options: &BTreeMap::new(),
+        buildable: &[],
+        allow_builds: false,
+        overlays: &overlays,
+    };
+    let universe = universe(&indexes);
+    for (closure, option_view, previous) in [
+        (SYSTEM, &system, system_id),
+        (INITRD, &system, initrd_id),
+        (tools.as_str(), &tools, tools_id),
+    ] {
+        let mut input = context
+            .input(closure, option_view, &installed, &Upgrade::None)
+            .unwrap();
+        assert_eq!(
+            input.installed.get(&name).map(|p| p.id),
+            Some(previous),
+            "{closure}"
+        );
+        input.requests = vec![request(name.as_str(), "test")];
+        let found = universe.resolve(&input).unwrap();
+        let selected = &found.packages[&name];
+        assert_eq!(selected.candidate.id, expected, "{closure}");
+        assert!(!selected.kept_installed, "{closure}");
+        assert!(found.builds.is_empty(), "{closure}");
+    }
 }

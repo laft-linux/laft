@@ -17,16 +17,14 @@ use std::path::{Path, PathBuf};
 
 use laft_build::{Evaluation, Recipe, Report, Repos};
 use laft_config::{OptionValues, OverlaySource};
-#[cfg(test)]
-use laft_core::StoreId;
-use laft_core::{Name, OptionValue, Variant};
+use laft_core::{Name, OptionValue, StoreId, Variant};
+use laft_pkg::Meta;
 
 use laft_store::Lock;
 
 use crate::builds;
 use crate::env::{Env, RepoIndex, SyncMode};
 use crate::failure::{Failure, exit};
-#[cfg(test)]
 use crate::local::Local;
 
 /// An overlaid name: who contributes to its recipe, and what merging
@@ -89,14 +87,64 @@ pub(crate) fn matches_artifact(
     })
 }
 
-/// Verified overlay provenance and whether the current merged recipe can reuse it.
-#[cfg(test)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Artifact {
-    /// The exact output matches the current merged recipe and variant.
-    Current,
-    /// The output came from an overlay but does not match a current route.
-    Stale,
+/// Exact reusable IDs by output in one consuming route context.
+pub(crate) type ReusableArtifacts = BTreeMap<Name, BTreeSet<StoreId>>;
+
+/// Published provenance and the exact outputs each consuming context can reuse.
+#[derive(Default)]
+pub(crate) struct ArtifactEvidence {
+    /// All IDs with verified overlay provenance, even without a current route.
+    pub(crate) classified: BTreeSet<StoreId>,
+    /// Reusable IDs per output, keyed by consuming context (None for system).
+    pub(crate) reusable: BTreeMap<Option<Name>, ReusableArtifacts>,
+}
+
+impl ArtifactEvidence {
+    /// Reads only published sidecars for accepted implicit-local entries and
+    /// additional candidates whose metadata the caller verified for their IDs.
+    /// `repo_names` includes disabled repositories, not just accepted indexes.
+    pub(crate) fn collect<'a>(
+        routes: &ViewRoutes<'_>,
+        local: &Local,
+        repo_names: &BTreeSet<Name>,
+        indexes: &'a [RepoIndex],
+        candidates: impl IntoIterator<Item = (StoreId, &'a Meta)>,
+    ) -> Self {
+        let indexed = indexes
+            .iter()
+            .filter(|index| index.implicit_local)
+            .flat_map(|index| &index.accepted.index.packages)
+            .map(|entry| (entry.id, &entry.meta));
+        let contexts = std::iter::once((None, routes.system())).chain(
+            routes
+                .named()
+                .iter()
+                .map(|(view, routes)| (Some(view), routes)),
+        );
+        let mut checked = BTreeSet::new();
+        let mut evidence = Self::default();
+        for (id, meta) in candidates.into_iter().chain(indexed) {
+            if !checked.insert(id) {
+                continue;
+            }
+            let Some(info) = local.overlay_buildinfo(meta, id, repo_names) else {
+                continue;
+            };
+            evidence.classified.insert(id);
+            for (scope, routes) in contexts.clone() {
+                if routes.matches_artifact(meta, &info) {
+                    evidence
+                        .reusable
+                        .entry(scope.cloned())
+                        .or_default()
+                        .entry(meta.name.clone())
+                        .or_default()
+                        .insert(id);
+                }
+            }
+        }
+        evidence
+    }
 }
 
 /// Executable routes by view, with a single checked owner for each output.
@@ -262,34 +310,8 @@ impl<'a> Routes<'a> {
         self.origins.contains_key(name)
     }
 
-    /// Classifies a store ID using its published buildinfo, even with no
-    /// enabled overlays. Missing or unverified overlay provenance returns
-    /// `None`. The caller must supply metadata already verified for that ID
-    /// and all configured repository names, including disabled ones.
-    /// This does not authorize replacing the artifact in the local index.
-    #[cfg(test)]
-    pub(crate) fn artifact(
-        &self,
-        local: &Local,
-        id: StoreId,
-        meta: &laft_pkg::Meta,
-        repo_names: &BTreeSet<Name>,
-    ) -> Option<Artifact> {
-        let info = local.overlay_buildinfo(meta, id, repo_names)?;
-        let current = self.matches_artifact(meta, &info);
-        Some(if current {
-            Artifact::Current
-        } else {
-            Artifact::Stale
-        })
-    }
-
     /// Tests reuse in this table after the exact published sidecar is verified.
-    pub(crate) fn matches_artifact(
-        &self,
-        meta: &laft_pkg::Meta,
-        info: &laft_build::Buildinfo,
-    ) -> bool {
+    fn matches_artifact(&self, meta: &Meta, info: &laft_build::Buildinfo) -> bool {
         self.get(&meta.name, meta.variant).is_some_and(|route| {
             route.recipe.name == meta.origin && matches_artifact(route.source, meta, info)
         })

@@ -14,7 +14,7 @@ use laft_svc::ServiceSet;
 
 use crate::env::RepoIndex;
 use crate::failure::Failure;
-use crate::overlays::{Routes, ViewRoutes};
+use crate::overlays::{ArtifactEvidence, ReusableArtifacts, Routes, ViewRoutes};
 
 /// The view name of the system view.
 pub(crate) const SYSTEM: &str = "system";
@@ -324,28 +324,62 @@ pub(crate) struct OverlayInputs<'a> {
 }
 
 impl<'a> OverlayInputs<'a> {
+    #[cfg(test)]
+    fn collect(
+        routes: &ViewRoutes<'a>,
+        indexes: &[RepoIndex],
+        installed: &InstalledMetas,
+        local: &crate::local::Local,
+        repo_names: &BTreeSet<Name>,
+    ) -> Self {
+        let candidates = installed
+            .views
+            .values()
+            .flat_map(|packages| packages.values())
+            .map(|(id, meta)| (*id, meta));
+        Self::project(
+            routes,
+            ArtifactEvidence::collect(routes, local, repo_names, indexes, candidates),
+        )
+    }
+
     /// Projects each view's evaluated routes into build offers, preserving the
     /// global ownership of outputs even where that view has no route.
     pub(crate) fn of(routes: &ViewRoutes<'a>) -> Self {
+        Self::project(routes, ArtifactEvidence::default())
+    }
+
+    fn project(routes: &ViewRoutes<'a>, evidence: ArtifactEvidence) -> Self {
+        let ArtifactEvidence {
+            classified,
+            mut reusable,
+        } = evidence;
         Self {
             origins: routes.origins().clone(),
-            system: Self::offers(routes.system()),
+            system: Self::offers(routes.system(), reusable.remove(&None).unwrap_or_default()),
             named: routes
                 .named()
                 .iter()
-                .map(|(name, view)| (name.clone(), Self::offers(view)))
+                .map(|(name, view)| {
+                    let builds = reusable.remove(&Some(name.clone())).unwrap_or_default();
+                    (name.clone(), Self::offers(view, builds))
+                })
                 .collect(),
-            artifacts: BTreeSet::new(),
+            artifacts: classified,
         }
     }
 
-    fn offers(routes: &Routes<'_>) -> BTreeMap<Name, laft_resolve::Overlaid> {
+    fn offers(
+        routes: &Routes<'_>,
+        mut reusable: ReusableArtifacts,
+    ) -> BTreeMap<Name, laft_resolve::Overlaid> {
         let mut offers = BTreeMap::<_, laft_resolve::Overlaid>::new();
         for ((name, variant), route) in routes.outputs() {
             let overlaid = offers
                 .entry(name.clone())
                 .or_insert_with(|| laft_resolve::Overlaid {
                     overlays: route.source.contributors.overlays.clone(),
+                    builds: reusable.remove(name).unwrap_or_default(),
                     ..Default::default()
                 });
             overlaid.buildable.insert(

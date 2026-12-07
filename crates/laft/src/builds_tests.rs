@@ -4519,3 +4519,117 @@ package mesa {
         assert_eq!(*upstream_key, run.group_key(source, upstream));
     }
 }
+
+#[test]
+fn disabled_overlays_hide_stale_runner_artifacts_without_masking_ordinary_offers() {
+    let dir = laft_test::tempdir();
+    let env = env_of(dir.path());
+    let local = Local::of(env.root.path());
+    let local_repo = env.path("/laft/local");
+    let ordinary_repo = dir.path().join("core");
+    let stale = publish_empty(&local_repo, "greet-extra", "A retired overlay output");
+    let shared = publish_empty(&local_repo, "greet-tools", "An output also listed by core");
+    let fallback = publish_empty(&ordinary_repo, "greet-extra", "The ordinary output");
+    assert_ne!(stale.id, fallback.id);
+    fs::copy(
+        local_repo.join(&shared.file),
+        ordinary_repo.join(&shared.file),
+    )
+    .unwrap();
+
+    // The implicit index normally outranks ordinary indexes. Model its
+    // accepted entries directly so the fixture needs no signing key.
+    let mut implicit = index_of(&format!("file://{}", local_repo.display()), stale.clone());
+    implicit.name = "local".parse().unwrap();
+    implicit.accepted.index.repo = implicit.name.clone();
+    implicit.implicit_local = true;
+    implicit.repo.priority = i64::MAX;
+    implicit.accepted.index.packages.push(shared.clone());
+    let mut ordinary = index_of(
+        &format!("file://{}", ordinary_repo.display()),
+        fallback.clone(),
+    );
+    ordinary.accepted.index.packages.push(shared.clone());
+    let publication = Publication {
+        repo_names: BTreeSet::from([ordinary.name.clone()]),
+        ..Default::default()
+    };
+    let indexes = [implicit, ordinary];
+
+    let warm = BuildRoot::new(dir.path().join("warm"));
+    let cold = BuildRoot::new(dir.path().join("cold"));
+    for entry in [&stale, &shared] {
+        warm.store()
+            .insert(&local_repo.join(&entry.file), &entry.id, &warm.tmp())
+            .unwrap();
+        let mut info = buildinfo_of(&entry.meta, entry.id, &entry.meta.identity().file_name());
+        info.recipe_repos.push(laft_build::RepoState {
+            name: "retired-overlay".parse().unwrap(),
+            commit: None,
+            dirty: true,
+        });
+        write_new(
+            &local_repo.join(format!("buildinfo/{}.json", entry.id)),
+            &info.to_json(),
+        )
+        .unwrap();
+    }
+
+    let snapshots = SnapshotMap::new();
+    for (root, import) in [(&warm, false), (&cold, true)] {
+        let mut sources = Sources::snapshots(&snapshots);
+        sources
+            .qualify(&local, root, &indexes, &publication.repo_names)
+            .unwrap();
+        let admission = sources.admission_for(None);
+        assert!(admission.owned.is_empty());
+        assert!(
+            !admission.admits(&stale.meta.name, stale.id),
+            "retired overlay evidence must hide the local-only ID even with no routes"
+        );
+        assert!(
+            admission.admits(&shared.meta.name, shared.id),
+            "the identical ordinary ID must remain usable as a resident"
+        );
+
+        let run = Run {
+            env: &env,
+            sources,
+            indexes: &indexes,
+            options: &build_options(),
+            values: &BTreeMap::new(),
+            publication: &publication,
+            built: Built::default(),
+            seeded: BTreeSet::new(),
+        };
+        for expected in [&fallback, &shared] {
+            let need = Need::View(PkgRef::new(
+                expected.meta.name.clone(),
+                None,
+                expected.meta.variant,
+            ));
+            let offers = run.index_offers(&need, &view::ViewOptions::default(), &admission);
+            let [(entry, index)] = offers.as_slice() else {
+                panic!("expected one ordinary offer for {}", expected.meta.name);
+            };
+            assert_eq!(entry.id, expected.id);
+            assert!(
+                !index.implicit_local,
+                "stale implicit listing shadowed core"
+            );
+            if import {
+                let path = env
+                    .fetcher()
+                    .download_package(&index.mirrors, entry, &mut |_| {})
+                    .unwrap();
+                laft_build::seed(root, &path).unwrap();
+            }
+        }
+    }
+    let imported: BTreeSet<_> = view::store_entries(&cold.store())
+        .unwrap()
+        .into_iter()
+        .map(|entry| entry.id)
+        .collect();
+    assert_eq!(imported, BTreeSet::from([fallback.id, shared.id]));
+}

@@ -158,6 +158,8 @@ pub(crate) struct Sources<'a> {
     overlays: overlays::ViewRoutes<'a>,
     /// Restrictions common to every group in this round.
     admission: view::StoreAdmission,
+    /// Raw published overlay evidence, before exceptions for ordinary offers.
+    classified: BTreeSet<StoreId>,
     /// Verified exact IDs, keyed by consuming route context (None for system).
     allowed: BTreeMap<Option<Name>, BTreeSet<StoreId>>,
 }
@@ -173,6 +175,7 @@ impl<'a> Sources<'a> {
             snapshots,
             overlays,
             admission,
+            classified: BTreeSet::new(),
             allowed: BTreeMap::new(),
         }
     }
@@ -190,39 +193,30 @@ impl<'a> Sources<'a> {
         indexes: &[RepoIndex],
         repo_names: &BTreeSet<Name>,
     ) -> Result<(), Failure> {
-        if self.admission.owned.is_empty() {
-            return Ok(());
-        }
         let residents = view::store_entries(&root.store()).map_err(build_failure)?;
-        let indexed = indexes
-            .iter()
-            .filter(|index| index.implicit_local)
-            .flat_map(|index| &index.accepted.index.packages)
-            .map(|entry| (entry.id, &entry.meta));
-        let mut checked = BTreeSet::new();
-        for (id, meta) in residents
-            .iter()
-            .map(|entry| (entry.id, &entry.meta))
-            .chain(indexed)
-        {
-            if !checked.insert(id) {
-                continue;
-            }
-            let Some(info) = local.overlay_buildinfo(meta, id, repo_names) else {
-                continue;
-            };
-            self.admission.hidden.insert(id);
-            if self.overlays.system().matches_artifact(meta, &info) {
-                self.allowed.entry(None).or_default().insert(id);
-            }
-            for (view, routes) in self.overlays.named() {
-                if routes.matches_artifact(meta, &info) {
-                    self.allowed
-                        .entry(Some(view.clone()))
-                        .or_default()
-                        .insert(id);
+        let evidence = overlays::ArtifactEvidence::collect(
+            &self.overlays,
+            local,
+            repo_names,
+            indexes,
+            residents.iter().map(|entry| (entry.id, &entry.meta)),
+        );
+        self.classified = evidence.classified;
+        self.admission.hidden.clone_from(&self.classified);
+        // A resident has no index source. An ordinary listing makes the exact
+        // ID usable for an unowned name, not its stale implicit-local listing.
+        for index in indexes.iter().filter(|index| !index.implicit_local) {
+            for entry in &index.accepted.index.packages {
+                if !self.admission.owned.contains(&entry.meta.name) {
+                    self.admission.hidden.remove(&entry.id);
                 }
             }
+        }
+        for (scope, outputs) in evidence.reusable {
+            self.allowed
+                .entry(scope)
+                .or_default()
+                .extend(outputs.into_values().flatten());
         }
         Ok(())
     }
@@ -905,8 +899,13 @@ impl<'a> Run<'a> {
                     .packages
                     .iter()
                     .filter(move |entry| {
-                        admission.admits(&entry.meta.name, entry.id)
-                            && (!admission.owned.contains(&entry.meta.name) || index.implicit_local)
+                        let eligible_source = if admission.owned.contains(&entry.meta.name) {
+                            index.implicit_local
+                        } else {
+                            !index.implicit_local || !self.sources.classified.contains(&entry.id)
+                        };
+                        eligible_source
+                            && admission.admits(&entry.meta.name, entry.id)
                             && need.matches(&entry.meta, options)
                     })
                     .map(move |entry| (entry, index))
