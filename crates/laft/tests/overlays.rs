@@ -160,6 +160,39 @@ fn check_rejects_a_standalone_path_overlay_that_shadows_a_signed_package() {
 }
 
 #[test]
+fn check_rejects_a_standalone_url_overlay_that_shadows_a_signed_package() {
+    let fx = fixture!(pkg("hello", "1.0"));
+    fx.configure("", "");
+    fx.laft(&["repo", "sync"]).expect(0);
+    let url = fx.publish_as(
+        "friends",
+        vec![pkg("gadget", "1.0")],
+        Some(&recipes(fx.dir(), "friends", &["hello"])),
+    );
+    fx.configure(
+        "",
+        &format!(
+            "  overlay friends {{ url = \"{url}\", key = \"{}\" }}",
+            fx.public_key()
+        ),
+    );
+    let run = fx.laft(&["check", "--refresh"]).expect(11);
+    for text in [
+        "R024",
+        "standalone overlay friends defines hello",
+        "which repo core already lists",
+        "hint: rename hello or extend core and list hello in replace",
+    ] {
+        assert!(
+            run.stderr.contains(text),
+            "missing {text:?}: {}",
+            run.stderr
+        );
+    }
+    assert!(!run.stderr.contains("C1709"), "{}", run.stderr);
+}
+
+#[test]
 fn first_refresh_types_options_from_the_replacement_recipe() {
     let fx = fixture!();
     let core = recipes(fx.dir(), "core", &["ripgrep"]);
@@ -308,6 +341,75 @@ fn a_recipe_for_a_name_of_a_repository_the_overlay_does_not_extend_is_a_warning(
     assert!(run.stderr.contains("warning[C1709]"), "{}", run.stderr);
     assert!(run.stderr.contains("repo extra"), "{}", run.stderr);
     assert!(!run.stderr.contains("overlaying"), "{}", run.stderr);
+}
+
+#[test]
+fn an_explicit_replacement_without_an_owner_or_outside_its_extends_is_rejected() {
+    let fx = fixture!();
+    fx.publish_with_recipes(
+        vec![pkg("hello", "1.0")],
+        Some(&recipes(fx.dir(), "core", &["hello"])),
+    );
+    let extra = fx.publish_as(
+        "extra",
+        vec![pkg("hello", "1.0")],
+        Some(&recipes(fx.dir(), "extra", &["hello"])),
+    );
+    // The priority makes `extra` the only owner of `hello`, which the
+    // replacement must extend instead of the lower base.
+    let repos = format!(
+        "  repo extra {{ url = \"{extra}\", key = \"{}\", priority = 10 }}",
+        fx.public_key()
+    );
+    fx.configure("", &repos);
+    fx.laft(&["repo", "sync"]).expect(0);
+    overlay(
+        &fx.root(),
+        "\"core\"",
+        &[
+            ("hello", "package hello {\n  version = force(\"2.0\")\n}\n"),
+            (
+                "solo",
+                &format!("package solo {{\n  version = \"1.0\"\n{RECIPE}}}\n"),
+            ),
+        ],
+    );
+    let descriptor = fx.root().join("etc/laft/overlays/mine/recipes.stav");
+    fx.configure(
+        "",
+        &format!("{repos}\n  overlay mine {{ path = ./overlays/mine }}"),
+    );
+
+    fs::write(
+        &descriptor,
+        "recipe_repo mine {\n  extends = [\"core\"]\n  replace = [hello]\n}\n",
+    )
+    .expect("the overlay is writable");
+    let outside = fx.laft(&["check", "--refresh"]).expect(11);
+    assert!(
+        outside
+            .stderr
+            .contains("overlay mine replaces hello, but does not extend its owner, repo extra"),
+        "{}",
+        outside.stderr
+    );
+    assert!(outside.stderr.contains("R023"), "{}", outside.stderr);
+    assert!(!outside.stderr.contains("C1709"), "{}", outside.stderr);
+
+    fs::write(
+        &descriptor,
+        "recipe_repo mine {\n  extends = [\"core\"]\n  replace = [solo]\n}\n",
+    )
+    .expect("the overlay is writable");
+    let unowned = fx.laft(&["check", "--refresh"]).expect(11);
+    assert!(
+        unowned
+            .stderr
+            .contains("overlay mine replaces solo, but no repo owns it"),
+        "{}",
+        unowned.stderr
+    );
+    assert!(unowned.stderr.contains("R023"), "{}", unowned.stderr);
 }
 
 /// Publishes the repository `friends`, with the package `gadget` and a
