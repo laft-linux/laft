@@ -241,7 +241,11 @@ The local repository lives at `/laft/local`, and its index is signed with the ke
 
 ## Overlay inspection
 
-`laft overlay list` shows the enabled system overlays in application order. Each row shows what the overlay extends and the recipe names it contributes to. A recipe that belongs to a repository the overlay does not extend does not appear in that row.
+`laft overlay list` shows the enabled system overlays in application order. Each row shows what the overlay extends and the recipe names it contributes to. An ordinary overlay recipe that belongs to a repository the overlay does not extend does not appear in that row.
+
+A standalone overlay has an empty `extends` list and can add new packages. If a configured package repository already lists one of its recipe names, Laft reports `R024`, even if that repository does not publish a recipe snapshot. Rename the recipe, or extend the owning repository and list the recipe in `replace`.
+
+A replacement must extend the repository that owns the recipe. The last contributing recipe supplies the whole replacement, including its option declarations. The base does not contribute fields, patches or options. Set the winning recipe's options in the system configuration and named views just as for any other recipe.
 
 ```text
 $ laft overlay list

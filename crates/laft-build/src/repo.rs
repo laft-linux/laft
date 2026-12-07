@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use laft_core::{Name, OptionValue, OverlayIdentity, Variant};
 use laft_index::OptionDecl;
@@ -128,6 +129,7 @@ pub struct Repos {
     named: BTreeSet<Name>,
     overlay_identities: BTreeMap<Name, Option<OverlayIdentity>>,
     packages: BTreeMap<Name, Vec<usize>>,
+    dependency_options: Arc<BTreeMap<Name, Vec<OptionDecl>>>,
 }
 
 /// The recipes of one package, one per variant it builds, and the warnings
@@ -254,12 +256,32 @@ impl Repos {
         self.overlay_identities.get(name)
     }
 
+    /// Supplies verified option declarations for replaced dependency targets.
+    /// The caller must obtain each entry from the winning recipe in the
+    /// target's own repository stack. An empty entry declares no options.
+    /// These entries override declarations used for dependency checks and
+    /// build views, not the local checks when evaluating a recipe or reading
+    /// its options with [`Repos::options`].
+    pub fn with_dependency_options(
+        mut self,
+        declarations: Arc<BTreeMap<Name, Vec<OptionDecl>>>,
+    ) -> Self {
+        self.dependency_options = declarations;
+        self
+    }
+
+    /// The supplied declarations for a replaced dependency target, if any.
+    pub(crate) fn dependency_options(&self, name: &Name) -> Option<&[OptionDecl]> {
+        self.dependency_options.get(name).map(Vec::as_slice)
+    }
+
     pub(crate) fn reopen(&self) -> Result<Self, Error> {
         Self::open_ordered(
             self.repos
                 .iter()
                 .map(|repo| (repo.path.as_path(), self.named.get(&repo.name))),
         )
+        .map(|repos| repos.with_dependency_options(Arc::clone(&self.dependency_options)))
     }
 
     /// The repositories `opened`, with the problems already found, after
@@ -330,6 +352,7 @@ impl Repos {
                 named,
                 overlay_identities: BTreeMap::new(),
                 packages,
+                dependency_options: Arc::default(),
             })
         } else {
             Err(Error::Problems(problems))
@@ -360,16 +383,22 @@ impl Repos {
         }))
     }
 
-    /// The option declarations of every package that declares options, by
-    /// package name, as an index records them.
+    /// The option declarations by package name, as an index records them.
+    /// Includes entries supplied by [`Repos::with_dependency_options`] even
+    /// when empty or when the target has no recipe in these repositories.
+    /// Other packages are included only when they have an options file.
     ///
     /// # Errors
     ///
-    /// Returns the problems described by [`Repos::options`].
+    /// Returns the problems described by [`Repos::options`] for packages
+    /// without supplied declarations.
     pub fn option_declarations(&self) -> Result<BTreeMap<Name, Vec<OptionDecl>>, Error> {
-        let mut out = BTreeMap::new();
+        let mut out = (*self.dependency_options).clone();
         let mut problems = Vec::new();
         for name in self.packages.keys() {
+            if self.dependency_options.contains_key(name) {
+                continue;
+            }
             match self.package_options(name) {
                 Ok(Some(options)) => {
                     out.insert(name.clone(), options.declarations);

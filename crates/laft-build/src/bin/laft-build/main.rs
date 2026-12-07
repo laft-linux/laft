@@ -43,6 +43,7 @@ use std::io::{self, Write};
 use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use clap::Parser;
@@ -54,6 +55,7 @@ use laft_build::{
 };
 use laft_core::{Name, OptionValue, PkgRef, Variant};
 use laft_fetch::{Config, Fetcher};
+use laft_index::OptionDecl;
 use laft_resolve::FixedValue;
 use serde_json::{Value, json};
 
@@ -209,13 +211,18 @@ fn run(cli: Cli) -> Result<(), Failure> {
         }
         _ => BTreeMap::new(),
     };
-    let repos = Repos::open_ordered(
+    let mut repos = Repos::open_ordered(
         roots
             .iter()
             .map(|(path, name)| (path.as_path(), name.as_ref())),
     )
     .and_then(|repos| repos.with_overlay_identities(identities))
     .map_err(|e| Failure::Usage(e.to_string()))?;
+    if let Command::Build { planning, .. } | Command::Plan { planning, .. } = &cli.command
+        && let Some(path) = &planning.dependency_options
+    {
+        repos = repos.with_dependency_options(Arc::new(dependency_options(path)?));
+    }
     let set = sets("--set", &cli.set)?;
     check_packages(&repos, &set)?;
     let option = sets("--option", &cli.option)?;
@@ -582,6 +589,18 @@ fn store_admission(planning: &Planning) -> Result<StoreAdmission, Failure> {
         return Err(failure(&"the store admission record exceeds 4 MiB"));
     }
     StoreAdmission::from_json(&bytes).map_err(|e| failure(&e))
+}
+
+fn dependency_options(path: &Path) -> Result<BTreeMap<Name, Vec<OptionDecl>>, Failure> {
+    const LIMIT: u64 = 4 << 20;
+    let failure = |error: &dyn fmt::Display| {
+        Failure::Usage(format!("--dependency-options {}: {error}", path.display()))
+    };
+    let bytes = laft_store::read_regular(path, LIMIT).map_err(|e| failure(&e))?;
+    if bytes.len() as u64 > LIMIT {
+        return Err(failure(&"the dependency options record exceeds 4 MiB"));
+    }
+    serde_json::from_slice(&bytes).map_err(|e| failure(&e))
 }
 
 fn plan(cx: &Context, packages: &[String], planning: &Planning) -> Result<(), Failure> {

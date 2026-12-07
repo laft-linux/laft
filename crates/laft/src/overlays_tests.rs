@@ -10,6 +10,7 @@ fn overlay(overlay: &str, extends: &[&str], names: &[&str]) -> Overlay {
         name: name(overlay),
         path: PathBuf::from(format!("/etc/laft/overlays/{overlay}")),
         extends: extends.iter().map(|n| name(n)).collect(),
+        replace: BTreeSet::new(),
         names: names.iter().map(|n| name(n)).collect(),
     }
 }

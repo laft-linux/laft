@@ -133,6 +133,151 @@ fn check_merges_an_overlay_into_the_recipe_snapshot_it_extends() {
 }
 
 #[test]
+fn check_rejects_a_standalone_path_overlay_that_shadows_a_signed_package() {
+    let fx = fixture!(pkg("hello", "1.0"));
+    fx.configure("", "");
+    fx.laft(&["repo", "sync"]).expect(0);
+    overlay(
+        &fx.root(),
+        "",
+        &[(
+            "hello",
+            &format!("package hello {{\n  version = \"2.0\"\n{RECIPE}}}\n"),
+        )],
+    );
+    fx.configure("", "  overlay mine { path = ./overlays/mine }");
+    let run = fx.laft(&["check"]).expect(11);
+    for text in [
+        "R024", "hello", "mine", "core", "rename", "extend", "replace",
+    ] {
+        assert!(
+            run.stderr.contains(text),
+            "missing {text:?}: {}",
+            run.stderr
+        );
+    }
+    assert!(!run.stderr.contains("C1709"), "{}", run.stderr);
+}
+
+#[test]
+fn first_refresh_types_options_from_the_replacement_recipe() {
+    let fx = fixture!();
+    let core = recipes(fx.dir(), "core", &["ripgrep"]);
+    fs::write(
+        core.join("recipes/ripgrep/options.stav"),
+        "type Release = stable | next\n\nstruct Options {\n  ## Select a release.\n  preview: Release = stable\n}\n",
+    )
+    .expect("the base recipe directory is writable");
+    fs::write(
+        core.join("recipes/ripgrep/package.stav"),
+        r#"import "laft/options" as opt
+
+package ripgrep {
+  version = "1.0"
+  summary = if opt.preview == next { "Ripgrep preview" } else { "Stable ripgrep" }
+  license = [MIT]
+  empty = true
+  build custom {}
+}
+"#,
+    )
+    .expect("the base recipe directory is writable");
+    fx.publish_with_recipes(
+        vec![pkg("ripgrep", "1.0").option("preview", laft_core::OptionValue::tag("stable"))],
+        Some(&core),
+    );
+    overlay(
+        &fx.root(),
+        "\"core\"",
+        &[(
+            "ripgrep",
+            r#"import "laft/options" as opt
+
+package ripgrep {
+  version = if opt.preview { "2.1" } else { "2.0" }
+  summary = "A replacement ripgrep"
+  license = [MIT]
+  empty = true
+  build custom {}
+}
+"#,
+        )],
+    );
+    let mine = fx.root().join("etc/laft/overlays/mine");
+    fs::write(
+        mine.join("recipes.stav"),
+        "recipe_repo mine {\n  extends = [\"core\"]\n  replace = [ripgrep]\n}\n",
+    )
+    .expect("the overlay is writable");
+    fs::write(
+        mine.join("recipes/ripgrep/options.stav"),
+        "struct Options {\n  ## Select the preview release.\n  preview: Bool = false\n}\n",
+    )
+    .expect("the replacement recipe directory is writable");
+    fx.configure(
+        "",
+        "  overlay mine { path = ./overlays/mine }\n  package.ripgrep.preview = true",
+    );
+    let run = fx.laft(&["check", "--refresh"]).expect(0);
+    assert!(
+        run.stderr.contains("ripgrep 2.1  mine over core"),
+        "{}",
+        run.stderr
+    );
+}
+
+#[test]
+fn an_overlay_dependency_uses_the_replacement_options_of_another_owner() {
+    let fx = fixture!();
+    let core = recipes(fx.dir(), "core", &["app"]);
+    fx.publish_with_recipes(vec![pkg("app", "1.0")], Some(&core));
+    let extra = fx.publish_as(
+        "extra",
+        vec![pkg("tool", "1.0")],
+        Some(&recipes(fx.dir(), "extra", &["tool"])),
+    );
+    overlay(
+        &fx.root(),
+        "\"core\", \"extra\"",
+        &[
+            ("app", "package app {\n  build_deps = [tool{fresh}]\n}\n"),
+            (
+                "tool",
+                &format!("package tool {{\n  version = \"2.0\"\n{RECIPE}}}\n"),
+            ),
+        ],
+    );
+    let mine = fx.root().join("etc/laft/overlays/mine");
+    fs::write(
+        mine.join("recipes.stav"),
+        "recipe_repo mine {\n  extends = [\"core\", \"extra\"]\n  replace = [tool]\n}\n",
+    )
+    .expect("the overlay is writable");
+    fs::write(
+        mine.join("recipes/tool/options.stav"),
+        "struct Options {\n  ## Select the new tool.\n  fresh: Bool = true\n}\n",
+    )
+    .expect("the replacement recipe directory is writable");
+    fx.configure(
+        "",
+        &format!(
+            "  repo extra {{ url = \"{extra}\", key = \"{}\" }}\n  overlay mine {{ path = ./overlays/mine }}",
+            fx.public_key()
+        ),
+    );
+    fx.laft(&["check", "--refresh"]).expect(0);
+
+    fs::write(
+        mine.join("recipes/app/package.stav"),
+        "package app {\n  build_deps = [tool{missing}]\n}\n",
+    )
+    .expect("the overlay recipe is writable");
+    let rejected = fx.laft(&["check"]).expect(11);
+    assert!(rejected.stderr.contains("R073"), "{}", rejected.stderr);
+    assert!(!rejected.stderr.contains("R023"), "{}", rejected.stderr);
+}
+
+#[test]
 fn a_recipe_for_a_name_of_a_repository_the_overlay_does_not_extend_is_a_warning() {
     let fx = fixture!(pkg("hello", "1.0"));
     fx.publish_with_recipes(
@@ -516,7 +661,7 @@ fn overlay_list_reports_enabled_contributors_in_order_without_base_snapshots() {
         ],
     );
     let dir = fx.root().join("etc/laft/overlays");
-    recipes(&dir, "zed", &["gadget", "hello"]);
+    recipes(&dir, "zed", &["gadget"]);
     recipes(&dir, "alpha", &["tool"]);
     recipes(&dir, "dormant", &["hidden"]);
     fx.configure(
@@ -827,6 +972,7 @@ fn settlement_fixture() -> Option<(support::Fixture, String)> {
     let libc = fs::read("/usr/lib/libc.so.6").expect("the fixture needs the host's libc");
     let mkdir = fs::read("/usr/bin/mkdir").expect("the fixture needs the host's mkdir");
     let cp = fs::read("/usr/bin/cp").expect("the fixture needs the host's cp");
+    let chmod = fs::read("/usr/bin/chmod").expect("the fixture needs the host's chmod");
     let fx = support::Fixture::new(vec![]).expect("the temporary fixture can assemble generations");
     if rustix::process::getuid().is_root() {
         use std::os::unix::fs::PermissionsExt as _;
@@ -843,7 +989,8 @@ fn settlement_fixture() -> Option<(support::Fixture, String)> {
                 .file("usr/lib/libc.so.6", &libc),
             "coreutils" => pkg(name, "1")
                 .file("usr/bin/mkdir", &mkdir)
-                .file("usr/bin/cp", &cp),
+                .file("usr/bin/cp", &cp)
+                .file("usr/bin/chmod", &chmod),
             _ => pkg(name, "1"),
         });
     }
@@ -1029,6 +1176,164 @@ fn settlement_apply_without_build(fx: &support::Fixture) {
     assert_eq!(events.last().expect("a result event")["event"], "result");
 }
 
+#[test]
+fn apply_installs_a_standalone_overlay_tool_and_replaces_ripgrep_without_core_inputs() {
+    const TOOL: &str = "usr/bin/overlay-tool";
+    const SCRIPT: &[u8] = b"#!/usr/bin/sh\nprintf 'standalone overlay\\n'\n";
+    const MARKER: &str = "usr/share/ripgrep/version.txt";
+
+    let Some((fx, policy)) = settlement_fixture() else {
+        return;
+    };
+    let core = recipes(fx.dir(), "core", &["ripgrep"]);
+    fs::write(
+        core.join("recipes/ripgrep/package.stav"),
+        format!(
+            "package ripgrep {{\n  version = \"1.0\"\n{RECIPE}  patches = [./core-only.patch]\n}}\n"
+        ),
+    )
+    .expect("the core recipe is writable");
+    fs::write(
+        core.join("recipes/ripgrep/core-only.patch"),
+        "--- /dev/null\n+++ b/core-only.txt\n@@ -0,0 +1 @@\n+core patch\n",
+    )
+    .expect("the core patch is writable");
+    fx.publish_with_recipes(
+        vec![pkg("ripgrep", "1.0").file(MARKER, b"signed ripgrep\n")],
+        Some(&core),
+    );
+
+    let overlays = fx.root().join("etc/laft/overlays");
+    let standalone = recipes(&overlays, "standalone", &["overlay-tool"]);
+    fs::write(
+        standalone.join("recipes/overlay-tool/package.stav"),
+        r#"package overlay-tool {
+  version = "0.1"
+  summary = "A standalone overlay tool"
+  license = [MIT]
+  empty = true
+  variants = [dynamic]
+  build custom {}
+  env = { LD_LIBRARY_PATH = "/usr/lib" }
+  phases {
+    install = """
+      mkdir -p "$DESTDIR/usr/bin"
+      printf '%s\n' '#!/usr/bin/sh' "printf 'standalone overlay\n'" > "$DESTDIR/usr/bin/overlay-tool"
+      chmod 755 "$DESTDIR/usr/bin/overlay-tool"
+      """
+  }
+}
+"#,
+    )
+    .expect("the standalone recipe is writable");
+
+    overlay(
+        &fx.root(),
+        "\"core\"",
+        &[(
+            "ripgrep",
+            r#"package ripgrep {
+  version = "2.0"
+  summary = "A replacement ripgrep"
+  license = [MIT]
+  empty = true
+  variants = [dynamic]
+  build custom {}
+  env = { LD_LIBRARY_PATH = "/usr/lib" }
+  phases {
+    install = """
+      mkdir -p "$DESTDIR/usr/share/ripgrep"
+      printf 'replacement %s\n' "$LAFT_VERSION" > "$DESTDIR/usr/share/ripgrep/version.txt"
+      """
+  }
+}
+"#,
+        )],
+    );
+    fs::write(
+        overlays.join("mine/recipes.stav"),
+        "recipe_repo mine {\n  extends = [\"core\"]\n  replace = [ripgrep]\n}\n",
+    )
+    .expect("the replacement descriptor is writable");
+    fx.configure(
+        ", overlay-tool, ripgrep",
+        &format!(
+            "{policy}\n  overlay standalone {{ path = ./overlays/recipes-standalone }}\n  overlay mine {{ path = ./overlays/mine }}"
+        ),
+    );
+    fx.laft(&["apply", "-y", "--no-gc"]).expect(0);
+
+    let root = laft_store::Root::new(fx.root());
+    let number = root
+        .default_generation()
+        .unwrap()
+        .expect("an active generation");
+    let generation = root.generation(number).expect("the generation is readable");
+    let active = root.path().join(format!("laft/gens/{number}"));
+    let store = root.store();
+    for (name, version, path, bytes, repo) in [
+        ("overlay-tool", "0.1", TOOL, SCRIPT, "standalone"),
+        ("ripgrep", "2.0", MARKER, b"replacement 2.0\n", "mine"),
+    ] {
+        let record = generation
+            .packages
+            .iter()
+            .find(|p| p.name.as_str() == name)
+            .unwrap_or_else(|| panic!("{name} belongs to the active generation"));
+        assert_eq!(record.version.as_str(), version);
+        assert_eq!(
+            fs::read(active.join(path)).expect("installed payload"),
+            bytes
+        );
+        assert_eq!(
+            fs::read(store.path(&record.dir).join(path)).expect("store payload"),
+            bytes
+        );
+        assert_eq!(
+            store
+                .manifest(&record.dir)
+                .expect("store manifest")
+                .store_id(),
+            record.id
+        );
+
+        let sidecar = root
+            .path()
+            .join(format!("laft/local/buildinfo/{}.json", record.id));
+        let info =
+            laft_build::Buildinfo::from_json(&fs::read(sidecar).expect("retained buildinfo"))
+                .expect("the retained buildinfo parses");
+        assert!(!info.bootstrap);
+        assert!(
+            info.patches.is_empty(),
+            "unexpected patches for {name}: {:?}",
+            info.patches
+        );
+        assert_eq!(
+            info.recipe_repos
+                .iter()
+                .map(|state| state.name.as_str())
+                .collect::<Vec<_>>(),
+            [repo]
+        );
+        assert!(info.outputs.iter().any(|output| {
+            output.name == record.name && output.variant == record.variant && output.id == record.id
+        }));
+    }
+
+    let output = std::process::Command::new(active.join(TOOL))
+        .current_dir(root.path())
+        .env_clear()
+        .output()
+        .expect("the installed fixture script runs");
+    assert!(
+        output.status.success(),
+        "the fixture script exited with {}",
+        output.status
+    );
+    assert_eq!(output.stdout, b"standalone overlay\n");
+}
+
 const PROVENANCE_MARKER: &str = "usr/share/hello/settlement.txt";
 
 fn provenance_fixture() -> Option<(support::Fixture, laft_core::StoreId)> {
@@ -1090,7 +1395,11 @@ fn provenance_fixture() -> Option<(support::Fixture, laft_core::StoreId)> {
     );
     let bystander = fx.root().join("etc/laft/overlays/bystander");
     fs::create_dir_all(bystander.join("recipes/hello")).expect("writable");
-    fs::write(bystander.join("recipes.stav"), "recipe_repo bystander {}\n").expect("writable");
+    fs::write(
+        bystander.join("recipes.stav"),
+        "recipe_repo bystander {\n  extends = [\"builder\"]\n}\n",
+    )
+    .expect("writable");
     fs::write(
         bystander.join("recipes/hello/package.stav"),
         "package hello {\n  version = force(\"9.9\")\n}\n",

@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::Arc;
 
 use laft_build::{Recipe, Repos};
 use laft_config::Discovery;
@@ -10,8 +11,8 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use super::{
-    Contributors, Overlay, base_snapshots, contributors, merge_all, open_enabled, owners_of,
-    recipe_failure, values,
+    Contributors, Overlay, Selection, base_snapshots, merge_selected, open_enabled, recipe_failure,
+    retain_declared, values,
 };
 use crate::env::{Env, RepoIndex, SyncMode, config_options};
 use crate::failure::{Failure, exit};
@@ -21,7 +22,7 @@ use crate::ui::table;
 struct Inspection {
     indexes: Vec<RepoIndex>,
     overlays: Vec<Overlay>,
-    origins: BTreeMap<Name, Contributors>,
+    selection: Selection,
 }
 
 impl Inspection {
@@ -34,11 +35,11 @@ impl Inspection {
         // and opening it can create keys. Inspection reads published indexes only.
         let indexes = env.indexes_of(discovery.repos(), SyncMode::Cached, None, &|_| true)?;
         let overlays = open_enabled(env, discovery, SyncMode::Cached, None)?;
-        let (origins, _) = contributors(&overlays, &owners_of(&overlays, &indexes)?);
+        let selection = Selection::of(&overlays, &indexes)?;
         Ok(Self {
             indexes,
             overlays,
-            origins,
+            selection,
         })
     }
 }
@@ -48,12 +49,12 @@ impl Inspection {
 /// # Errors
 ///
 /// Fails if discovery, cached indexes or overlay recipes cannot be read, or
-/// if a recipe name has no unique highest-priority owner.
+/// if the overlays collide with published names or have invalid owners.
 pub(crate) fn list(env: &Env) -> Result<u8, Failure> {
     let discovery = env.discover()?;
     let inspection = Inspection::cached(env, &discovery)?;
     let mut packages = BTreeMap::<_, Vec<_>>::new();
-    for (name, who) in &inspection.origins {
+    for (name, who) in &inspection.selection.origins {
         for overlay in &who.overlays {
             packages.entry(overlay).or_default().push(name);
         }
@@ -110,28 +111,32 @@ pub(crate) fn diff(env: &Env, name: &Name, pkg: Option<&Name>) -> Result<u8, Fai
     let Inspection {
         indexes,
         overlays,
-        mut origins,
+        mut selection,
     } = Inspection::cached(env, &discovery)?;
-    origins
-        .retain(|origin, who| pkg.is_none_or(|pkg| pkg == origin) && who.overlays.contains(name));
-    if let Some(pkg) = pkg
-        && origins.is_empty()
-    {
-        return Err(Failure::new(
-            exit::USAGE,
-            format!("overlay {name} does not contribute to the recipe for {pkg}"),
-        ));
-    }
+    let selected = |origin: &Name, who: &Contributors| {
+        pkg.is_none_or(|pkg| pkg == origin) && who.overlays.contains(name)
+    };
     let mut recipes = Vec::new();
-    if !origins.is_empty() {
-        let options = config_options(&discovery, &indexes, &overlays)?;
+    if selection
+        .origins
+        .iter()
+        .any(|(origin, who)| selected(origin, who))
+    {
+        let options = config_options(env, &discovery, &indexes, &overlays, &mut selection, None)?;
         let prepared = discovery.prepare(&options)?;
         let system = crate::resolve::SYSTEM.parse::<Name>().expect("a view name");
         let system_options = &prepared.view_options()[&system];
-        let bases = base_snapshots(env, &indexes, &origins, false)?;
-        let merged = merge_all(&overlays, origins, &bases, &|name| {
-            values(system_options, name)
-        })?;
+        selection
+            .origins
+            .retain(|origin, who| selected(origin, who));
+        let bases = base_snapshots(env, &indexes, selection.origins.values(), false)?;
+        let merged = merge_selected(
+            &overlays,
+            selection.origins,
+            &bases,
+            &|name| values(system_options, name),
+            Arc::new(selection.replacements),
+        )?;
         for (origin, overlaid) in merged {
             let base = match &overlaid.contributors.owner {
                 Some(owner) => base_recipes(
@@ -144,6 +149,11 @@ pub(crate) fn diff(env: &Env, name: &Name, pkg: Option<&Name>) -> Result<u8, Fai
             };
             compare_recipes(&mut recipes, &origin, &base, &overlaid.recipes)?;
         }
+    } else if let Some(pkg) = pkg {
+        return Err(Failure::new(
+            exit::USAGE,
+            format!("overlay {name} does not contribute to the recipe for {pkg}"),
+        ));
     }
     show_diff(env, name, &recipes);
     Ok(0)
@@ -157,11 +167,11 @@ fn base_recipes(
 ) -> Result<Vec<Recipe>, Failure> {
     let repos = Repos::open_as(&[(owner.clone(), path.to_path_buf())]).map_err(recipe_failure)?;
     let declared = repos.options(origin).map_err(recipe_failure)?;
-    set.retain(|key, _| {
-        declared
-            .as_ref()
-            .is_some_and(|opts| opts.declarations.iter().any(|decl| &decl.name == key))
-    });
+    if let Some(declared) = declared {
+        retain_declared(&mut set, &declared.declarations);
+    } else {
+        set.clear();
+    }
     Ok(repos
         .evaluate_with(origin, &set)
         .map_err(recipe_failure)?

@@ -1605,6 +1605,7 @@ package hello {
             name: overlay_name.clone(),
             path: overlay,
             extends: vec![owner.clone()],
+            replace: BTreeSet::new(),
             names: BTreeSet::from([origin.clone()]),
         };
         let who = overlays::Contributors {
@@ -2583,6 +2584,7 @@ fn runner_admission_routes_a_masked_resident_to_its_merged_producer() {
             name: overlay_name.clone(),
             path: overlay.clone(),
             extends: Vec::new(),
+            replace: BTreeSet::new(),
             names: BTreeSet::from([name.clone()]),
         }],
         BTreeMap::from([(
@@ -2772,6 +2774,7 @@ fn merged_split_dependency(same_group: bool, reject_split: bool) {
             name: overlay_name,
             path: overlay,
             extends: Vec::new(),
+            replace: BTreeSet::new(),
             names,
         }],
         contributors,
@@ -3019,6 +3022,7 @@ mod runtime_closure {
                 name: overlay_name.clone(),
                 path: overlay,
                 extends: Vec::new(),
+                replace: BTreeSet::new(),
                 names: BTreeSet::from([origin.clone()]),
             }],
             BTreeMap::from([(
@@ -3446,6 +3450,7 @@ fn conditional_hello(dir: &Path, origin: &Name, owner: &Name) -> overlays::Merge
             name: overlay_name.clone(),
             path: conditional_overlay(dir),
             extends: vec![owner.clone()],
+            replace: BTreeSet::new(),
             names: BTreeSet::from([origin.clone()]),
         }],
         BTreeMap::from([(
@@ -3837,6 +3842,7 @@ package greet {
         name: custom,
         path: overlay,
         extends: vec![core.clone()],
+        replace: BTreeSet::new(),
         names: BTreeSet::from([origin.clone()]),
     }];
     let (contributors, ignored) =
@@ -4663,6 +4669,7 @@ fn an_unchanged_merged_split_reuses_its_build_until_the_overlay_install_changes(
         name: overlay_name.clone(),
         path: overlay_path.clone(),
         extends: vec![owner.clone()],
+        replace: BTreeSet::new(),
         names: BTreeSet::from([hello.clone()]),
     };
     let request = Request::of(&request_of("hello-tools", true), "system");

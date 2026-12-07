@@ -15,10 +15,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use laft_build::{Evaluation, Recipe, Report, Repos};
 use laft_config::{OptionValues, OverlaySource};
 use laft_core::{Blake3Hash, Name, OptionValue, OverlayIdentity, StoreId, Variant};
+use laft_index::{OptionDecl, OptionType};
 use laft_pkg::Meta;
 
 use laft_store::Lock;
@@ -46,7 +48,32 @@ pub(crate) struct Overlaid {
     pub(crate) recipes: Vec<Recipe>,
     /// The warnings of the language about the merged recipe.
     pub(crate) warnings: Report,
+    dependency_options: DependencyOptions,
 }
+
+impl Overlaid {
+    /// Reevaluates the origin with the same route and dependency declarations.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the recorded recipe roots cannot be opened or evaluated.
+    pub(crate) fn evaluate(
+        &self,
+        name: &Name,
+        values: &BTreeMap<String, OptionValue>,
+    ) -> Result<Evaluation, Failure> {
+        Repos::open_as(&self.roots)
+            .and_then(|repos| {
+                repos
+                    .with_dependency_options(Arc::clone(&self.dependency_options))
+                    .evaluate_with(name, values)
+            })
+            .map_err(recipe_failure)
+    }
+}
+
+/// The winning option declarations of replaced dependency origins.
+pub(crate) type DependencyOptions = Arc<BTreeMap<Name, Vec<OptionDecl>>>;
 
 /// Evaluated merged recipes, by their origin package name.
 pub(crate) type Merged = BTreeMap<Name, Overlaid>;
@@ -79,7 +106,7 @@ pub(crate) fn matches_artifact(
     let Some(inputs) = info.recipe_inputs else {
         return false;
     };
-    let Ok(evaluation) = merged(&source.roots, &meta.origin, &meta.options) else {
+    let Ok(evaluation) = source.evaluate(&meta.origin, &meta.options) else {
         return false;
     };
     evaluation.recipes.iter().any(|recipe| {
@@ -181,6 +208,7 @@ pub(crate) struct ViewRoutes<'a> {
     origins: BTreeMap<Name, &'a Name>,
     system: Routes<'a>,
     named: BTreeMap<Name, Routes<'a>>,
+    dependency_options: DependencyOptions,
 }
 
 impl<'a> ViewRoutes<'a> {
@@ -218,7 +246,17 @@ impl<'a> ViewRoutes<'a> {
             origins,
             system: system_routes,
             named,
+            dependency_options: system
+                .values()
+                .next()
+                .map(|source| Arc::clone(&source.dependency_options))
+                .unwrap_or_default(),
         })
+    }
+
+    /// The declarations shared by all route contexts for replaced dependencies.
+    pub(crate) fn dependency_options(&self) -> &DependencyOptions {
+        &self.dependency_options
     }
 
     /// The globally reserved outputs and their exact owning origins.
@@ -402,6 +440,8 @@ pub(crate) struct Overlay {
     pub(crate) path: PathBuf,
     /// The `repo` blocks it extends.
     pub(crate) extends: Vec<Name>,
+    /// The origins it explicitly replaces.
+    pub(crate) replace: BTreeSet<Name>,
     /// The names it has a recipe for.
     pub(crate) names: BTreeSet<Name>,
 }
@@ -592,21 +632,56 @@ pub(crate) fn open_enabled_with_stage(
     Ok(ordered(opened))
 }
 
-/// Evaluates every overlaid name from the opened overlays and the base
-/// snapshots. Reports ignored recipes and the contributors to each name.
+/// The contributing and ignored recipes after checking published ownership.
+#[derive(Default)]
+pub(crate) struct Selection {
+    /// The exact owner and contributor aliases for each overlaid origin.
+    pub(crate) origins: BTreeMap<Name, Contributors>,
+    /// The verified winning declarations after options preparation, including empty lists.
+    pub(crate) replacements: BTreeMap<Name, Vec<OptionDecl>>,
+    ignored: Vec<Ignored>,
+}
+
+impl Selection {
+    /// Selects the overlay contributors in application order.
+    ///
+    /// # Errors
+    ///
+    /// Fails for standalone collisions, ambiguous owners or invalid replacement owners.
+    pub(crate) fn of(overlays: &[Overlay], indexes: &[RepoIndex]) -> Result<Self, Failure> {
+        if overlays.is_empty() {
+            return Ok(Self::default());
+        }
+        let owners = owners_of(overlays, indexes)?;
+        let (origins, ignored) = contributors(overlays, &owners);
+        Ok(Self {
+            origins,
+            ignored,
+            replacements: BTreeMap::new(),
+        })
+    }
+}
+
+/// Evaluates the selected recipes from the opened overlays and base snapshots.
+/// Reports ignored recipes and the contributors to each name.
 /// Without `lock`, only snapshots already in the cache are used.
+///
+/// # Errors
+///
+/// Fails when a needed recipe snapshot is unavailable or a recipe cannot be evaluated.
 pub(crate) fn evaluate(
     env: &Env,
     options: &OptionValues,
     indexes: &[RepoIndex],
-    overlays: Vec<Overlay>,
+    overlays: &[Overlay],
+    selection: Selection,
     lock: Option<&Lock>,
 ) -> Result<Merged, Failure> {
-    if overlays.is_empty() {
-        return Ok(BTreeMap::new());
-    }
-    let owners = owners_of(&overlays, indexes)?;
-    let (names, ignored) = contributors(&overlays, &owners);
+    let Selection {
+        origins,
+        replacements,
+        ignored,
+    } = selection;
     for skip in &ignored {
         env.ui.warn_code(
             "C1709",
@@ -617,8 +692,14 @@ pub(crate) fn evaluate(
             ),
         );
     }
-    let bases = base_snapshots(env, indexes, &names, lock.is_some())?;
-    let merged = merge_all(&overlays, names, &bases, &|name| values(options, name))?;
+    let bases = base_snapshots(env, indexes, origins.values(), lock.is_some())?;
+    let merged = merge_selected(
+        overlays,
+        origins,
+        &bases,
+        &|name| values(options, name),
+        Arc::new(replacements),
+    )?;
     for (name, overlaid) in &merged {
         crate::report::emit(&env.ui, &overlaid.warnings);
         let version = overlaid
@@ -640,54 +721,66 @@ pub(crate) fn evaluate(
     Ok(merged)
 }
 
-/// Merges every name of `names` from the recipe snapshot in `bases` of
-/// its owner, opened under the owner's name, and then the recipes of its
-/// overlays of `overlays` in the order they apply, evaluated with the
-/// option values `values` gives for the name.
+/// Merges fixture recipes without a dependency declaration catalog.
 ///
 /// # Errors
 ///
-/// Fails with the location of the recipe when a merged recipe does not
-/// evaluate.
+/// Fails when a recipe root cannot be opened or evaluated.
+#[cfg(test)]
 pub(crate) fn merge_all(
     overlays: &[Overlay],
     names: BTreeMap<Name, Contributors>,
     bases: &BTreeMap<Name, PathBuf>,
     values: &dyn Fn(&Name) -> BTreeMap<String, OptionValue>,
 ) -> Result<Merged, Failure> {
-    let paths: BTreeMap<&Name, &Path> = overlays
-        .iter()
-        .map(|o| (&o.name, o.path.as_path()))
-        .collect();
+    merge_selected(overlays, names, bases, values, Arc::default())
+}
+
+/// Merges every name of `names` from the recipe snapshot in `bases` of
+/// its owner, opened under the owner's name, and then the recipes of its
+/// overlays of `overlays` in the order they apply, evaluated with the
+/// option values `values` gives for the name. All origins share the same
+/// declarations for replaced dependencies.
+///
+/// # Errors
+///
+/// Fails with the location of the recipe when a merged recipe does not
+/// evaluate.
+pub(crate) fn merge_selected(
+    overlays: &[Overlay],
+    names: BTreeMap<Name, Contributors>,
+    bases: &BTreeMap<Name, PathBuf>,
+    values: &dyn Fn(&Name) -> BTreeMap<String, OptionValue>,
+    dependency_options: DependencyOptions,
+) -> Result<Merged, Failure> {
+    let paths = overlay_paths(overlays);
     let mut out = BTreeMap::new();
     for (name, who) in names {
-        let mut repos = Vec::new();
-        if let Some(owner) = &who.owner {
-            let base = bases
-                .get(owner)
-                .ok_or_else(|| Failure::general(format!("repo {owner} has no recipe snapshot")))?;
-            repos.push((owner.clone(), base.clone()));
-        }
-        repos.extend(
-            who.overlays
-                .iter()
-                .map(|o| (o.clone(), paths[o].to_path_buf())),
-        );
-        let loaded = Repos::open_as(&repos).map_err(recipe_failure)?;
+        let repos = recipe_roots(&who, &paths, bases)?;
+        let loaded = Repos::open_as(&repos)
+            .map_err(recipe_failure)?
+            .with_dependency_options(Arc::clone(&dependency_options));
         let evaluation = loaded
             .evaluate_with(&name, &values(&name))
             .map_err(recipe_failure)?;
-        let defaults = loaded
-            .options(&name)
-            .map_err(recipe_failure)?
-            .map(|options| {
-                options
-                    .declarations
-                    .into_iter()
-                    .map(|decl| (decl.name, decl.default))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let defaults = if let Some(declarations) = dependency_options.get(&name) {
+            declarations
+                .iter()
+                .map(|decl| (decl.name.clone(), decl.default.clone()))
+                .collect()
+        } else {
+            loaded
+                .options(&name)
+                .map_err(recipe_failure)?
+                .map(|options| {
+                    options
+                        .declarations
+                        .into_iter()
+                        .map(|decl| (decl.name, decl.default))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
         out.insert(
             name,
             Overlaid {
@@ -696,14 +789,109 @@ pub(crate) fn merge_all(
                 defaults,
                 recipes: evaluation.recipes,
                 warnings: evaluation.warnings,
+                dependency_options: Arc::clone(&dependency_options),
             },
         );
     }
     Ok(out)
 }
 
+fn overlay_paths(overlays: &[Overlay]) -> BTreeMap<&Name, &Path> {
+    overlays
+        .iter()
+        .map(|o| (&o.name, o.path.as_path()))
+        .collect()
+}
+
+fn recipe_roots(
+    who: &Contributors,
+    paths: &BTreeMap<&Name, &Path>,
+    bases: &BTreeMap<Name, PathBuf>,
+) -> Result<Vec<(Name, PathBuf)>, Failure> {
+    let mut roots = Vec::new();
+    if let Some(owner) = &who.owner {
+        let base = bases
+            .get(owner)
+            .ok_or_else(|| Failure::general(format!("repo {owner} has no recipe snapshot")))?;
+        roots.push((owner.clone(), base.clone()));
+    }
+    roots.extend(
+        who.overlays
+            .iter()
+            .map(|name| (name.clone(), paths[name].to_path_buf())),
+    );
+    Ok(roots)
+}
+
+/// Sets declarations for replaced origins from their winning recipes. Only
+/// those origins need their base snapshots before configuration is prepared.
+/// Without `lock`, only snapshots already in the cache are used.
+///
+/// # Errors
+///
+/// Fails when a needed snapshot is unavailable, a replacement has no matching
+/// base recipe, or its winning declarations cannot be read.
+pub(crate) fn replacement_options(
+    env: &Env,
+    indexes: &[RepoIndex],
+    overlays: &[Overlay],
+    selection: &mut Selection,
+    lock: Option<&Lock>,
+    options: &mut laft_config::IndexOptions,
+) -> Result<(), Failure> {
+    let replaced: BTreeSet<_> = overlays
+        .iter()
+        .flat_map(|overlay| &overlay.replace)
+        .collect();
+    if replaced.is_empty() {
+        return Ok(());
+    }
+    let origins = selection
+        .origins
+        .iter()
+        .filter(|(name, _)| replaced.contains(*name));
+    let bases = base_snapshots(
+        env,
+        indexes,
+        origins.clone().map(|(_, who)| who),
+        lock.is_some(),
+    )?;
+    let paths = overlay_paths(overlays);
+    for (name, who) in origins {
+        let roots = recipe_roots(who, &paths, &bases)?;
+        let declarations = Repos::open_as(&roots)
+            .and_then(|repos| repos.options(name))
+            .map_err(recipe_failure)?
+            .map(|declared| declared.declarations)
+            .unwrap_or_default();
+        if declarations.is_empty() {
+            options.options.remove(name);
+            options.profile.remove(name);
+        } else {
+            if let Some(profile) = options.profile.get_mut(name) {
+                retain_declared(profile, &declarations);
+            }
+            options.options.insert(name.clone(), declarations.clone());
+        }
+        selection.replacements.insert(name.clone(), declarations);
+    }
+    Ok(())
+}
+
+fn retain_declared(values: &mut BTreeMap<String, OptionValue>, declarations: &[OptionDecl]) {
+    values.retain(|key, value| {
+        declarations.iter().any(|decl| {
+            &decl.name == key
+                && match (&decl.kind, &*value) {
+                    (OptionType::Bool(_), OptionValue::Bool(_)) => true,
+                    (OptionType::Tags(tags), OptionValue::Tag(tag)) => tags.contains(tag),
+                    _ => false,
+                }
+        })
+    });
+}
+
 /// Adds declarations for recipes supplied only by enabled overlays.
-/// Published recipes keep the declarations from their repository indexes.
 pub(crate) fn added_options(
     discovery: &laft_config::Discovery,
     overlays: &[Overlay],
@@ -793,13 +981,13 @@ fn open(name: &Name, path: &Path) -> Result<Overlay, Failure> {
         )
     };
     let repos = Repos::open_as(&[(name.clone(), path.to_path_buf())]).map_err(failure)?;
-    let extends = repos.repos()[0].extends.clone();
-    let names = repos.packages().cloned().collect();
+    let repo = &repos.repos()[0];
     Ok(Overlay {
         name: name.clone(),
         path: path.to_path_buf(),
-        extends,
-        names,
+        extends: repo.extends.clone(),
+        replace: repo.replace.clone(),
+        names: repos.packages().cloned().collect(),
     })
 }
 
@@ -865,8 +1053,9 @@ pub(crate) fn check_extends(
 ///
 /// # Errors
 ///
-/// Fails with `S008` for a name that several repositories of the same,
-/// highest priority list.
+/// Fails with `R024` when a standalone overlay shares a recipe name with a
+/// configured package repository, `S008` for an ambiguous owner, or `R023`
+/// when an explicit replacement does not extend the repository that owns it.
 fn owners_of(overlays: &[Overlay], indexes: &[RepoIndex]) -> Result<BTreeMap<Name, Name>, Failure> {
     let published = indexes.iter().filter(|index| !index.implicit_local);
     let repos: Vec<_> = published
@@ -878,11 +1067,54 @@ fn owners_of(overlays: &[Overlay], indexes: &[RepoIndex]) -> Result<BTreeMap<Nam
         })
         .collect();
     let universe = laft_resolve::Universe::new(&repos);
+    // A standalone collision does not depend on whether resolution can pick
+    // an owner. Report it even if another overlay hits the same priority tie.
+    for overlay in overlays.iter().filter(|overlay| overlay.extends.is_empty()) {
+        for name in &overlay.names {
+            let Some(owner) = universe.owners(name.as_str()).first() else {
+                continue;
+            };
+            return Err(Failure::new(
+                exit::CONFIG,
+                format!(
+                    "standalone overlay {} defines {name}, which repo {owner} already lists",
+                    overlay.name
+                ),
+            )
+            .code("R024")
+            .hint(format!(
+                "rename {name} or extend {owner} and list {name} in replace"
+            )));
+        }
+    }
     let mut out = BTreeMap::new();
-    for name in overlays.iter().flat_map(|overlay| &overlay.names) {
+    for (overlay, name) in overlays
+        .iter()
+        .flat_map(|overlay| overlay.names.iter().map(move |name| (overlay, name)))
+    {
         match universe.owners(name.as_str()) {
+            [] if overlay.replace.contains(name) => {
+                return Err(Failure::new(
+                    exit::CONFIG,
+                    format!(
+                        "overlay {} replaces {name}, but no repo owns it",
+                        overlay.name
+                    ),
+                )
+                .code("R023"));
+            }
             [] => {}
             [owner] => {
+                if overlay.replace.contains(name) && !overlay.extends.contains(owner) {
+                    return Err(Failure::new(
+                        exit::CONFIG,
+                        format!(
+                            "overlay {} replaces {name}, but does not extend its owner, repo {owner}",
+                            overlay.name
+                        ),
+                    )
+                    .code("R023"));
+                }
                 out.insert(name.clone(), (*owner).clone());
             }
             tied => {
@@ -942,14 +1174,14 @@ pub(crate) fn contributors(
 }
 
 /// Opens only the base snapshots of the owners of the selected origins.
-fn base_snapshots(
+fn base_snapshots<'a>(
     env: &Env,
     indexes: &[RepoIndex],
-    names: &BTreeMap<Name, Contributors>,
+    origins: impl Iterator<Item = &'a Contributors>,
     fetch: bool,
 ) -> Result<BTreeMap<Name, PathBuf>, Failure> {
     let mut bases = BTreeMap::new();
-    for owner in names.values().filter_map(|who| who.owner.as_ref()) {
+    for owner in origins.filter_map(|who| who.owner.as_ref()) {
         if bases.contains_key(owner) {
             continue;
         }
@@ -1057,7 +1289,8 @@ impl ViewMerges {
                 if selected == system_values {
                     continue;
                 }
-                let evaluation = merged(&source.roots, origin, &selected)
+                let evaluation = source
+                    .evaluate(origin, &selected)
                     .map_err(|e| e.context(format!("evaluating {origin} for view {view_name}")))?;
                 named.entry(view_name.clone()).or_default().insert(
                     origin.clone(),
@@ -1067,6 +1300,7 @@ impl ViewMerges {
                         defaults: source.defaults.clone(),
                         recipes: evaluation.recipes,
                         warnings: evaluation.warnings,
+                        dependency_options: Arc::clone(&source.dependency_options),
                     },
                 );
             }
@@ -1109,13 +1343,13 @@ fn values(view: &OptionValues, name: &Name) -> BTreeMap<String, OptionValue> {
     out
 }
 
-/// The recipe of `name`, evaluated from `repos` in the order given, each
-/// under the name it is paired with, with the option values `set`.
+/// Evaluates fixture recipes directly from the ordered roots.
 ///
 /// # Errors
 ///
 /// Fails with the locations of the recipe files when the merged recipe
 /// does not evaluate, and with the problem codes otherwise.
+#[cfg(test)]
 pub(crate) fn merged(
     repos: &[(Name, PathBuf)],
     name: &Name,

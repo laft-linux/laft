@@ -544,7 +544,7 @@ impl<'a> Run<'a> {
                 None
             }
             Source::Merged(route) => {
-                let evaluation = overlays::merged(&route.source.roots, &origin, &request.values)?;
+                let evaluation = route.source.evaluate(&origin, &request.values)?;
                 let Some(recipe) = evaluation
                     .recipes
                     .iter()
@@ -607,7 +607,7 @@ impl<'a> Run<'a> {
     /// hold: the base packages, the build and link dependencies and, in
     /// a static build, the static toolchain.
     fn scan(&self, key: &GroupKey, requests: &[Routed], root: &BuildRoot) -> Result<Scan, Failure> {
-        let repos = Repos::open_as(&key.roots).map_err(usage)?;
+        let repos = self.open_repos(&key.roots)?;
         let cache = SourceCache::new(root.sources(), self.env.fetcher());
         let mut recipes = Vec::new();
         let mut evaluated = BTreeSet::new();
@@ -1005,6 +1005,14 @@ impl<'a> Run<'a> {
         Ok(())
     }
 
+    fn open_repos(&self, roots: &Roots) -> Result<Repos, Failure> {
+        Repos::open_as(roots)
+            .map(|repos| {
+                repos.with_dependency_options(self.sources.overlays.dependency_options().clone())
+            })
+            .map_err(usage)
+    }
+
     fn evaluate_offer(
         &self,
         source: Source<'_>,
@@ -1013,7 +1021,7 @@ impl<'a> Run<'a> {
         values: &BTreeMap<String, OptionValue>,
         options: &view::ViewOptions,
     ) -> Result<Option<Buildable>, Failure> {
-        let repos = Repos::open_as(&self.roots(source)).map_err(usage)?;
+        let repos = self.open_repos(&self.roots(source))?;
         let evaluation = repos
             .evaluate_with(source.origin(), values)
             .map_err(usage)?;
@@ -1069,8 +1077,16 @@ impl<'a> Run<'a> {
         let policy = self.group_admission(key.route_view.as_ref(), requests);
         let policy_file = self.admission_file(&policy)?;
         let admission = policy_file.as_ref().map(tempfile::NamedTempFile::path);
-        let arguments =
-            self.build_arguments(&key.roots, requests, root, admission, &BTreeSet::new());
+        let options_file = self.dependency_options_file()?;
+        let dependency_options = options_file.as_ref().map(tempfile::NamedTempFile::path);
+        let arguments = self.build_arguments(
+            &key.roots,
+            requests,
+            root,
+            admission,
+            dependency_options,
+            &BTreeSet::new(),
+        );
         let report = self.build_once(&arguments, &names)?;
         let mut pairs = self.reported(root, &report)?;
         let mut checked = BTreeSet::new();
@@ -1095,7 +1111,14 @@ impl<'a> Run<'a> {
                 pairs.clear();
             }
             let names = item_labels(requests.iter().filter(|r| stale_items.contains(&r.item())));
-            let again = self.build_arguments(&key.roots, requests, root, admission, &stale_items);
+            let again = self.build_arguments(
+                &key.roots,
+                requests,
+                root,
+                admission,
+                dependency_options,
+                &stale_items,
+            );
             let report = self.build_once(&again, &names)?;
             for item in stale_items {
                 if !report.contains_key(&item.to_string()) {
@@ -1152,27 +1175,47 @@ impl<'a> Run<'a> {
         if !self.sources.restricts_store() {
             return Ok(None);
         }
+        let bytes = policy.to_json().map_err(Failure::general)?;
+        self.runner_file(".build-admission-", "build store policy", &bytes)
+            .map(Some)
+    }
+
+    fn dependency_options_file(&self) -> Result<Option<tempfile::NamedTempFile>, Failure> {
+        let options = self.sources.overlays.dependency_options();
+        if options.is_empty() {
+            return Ok(None);
+        }
+        let bytes = laft_core::to_canonical_json(options.as_ref()).map_err(Failure::general)?;
+        self.runner_file(".build-dependency-options-", "dependency options", &bytes)
+            .map(Some)
+    }
+
+    fn runner_file(
+        &self,
+        prefix: &str,
+        description: &str,
+        bytes: &[u8],
+    ) -> Result<tempfile::NamedTempFile, Failure> {
         let parent = self.env.path("/laft");
         let failure = |error: &dyn std::fmt::Display| {
             Failure::general(format!(
-                "{}: cannot pass the build store policy: {error}",
+                "{}: cannot pass the {description}: {error}",
                 parent.display()
             ))
         };
         check_build_staging_parent(&parent).map_err(|e| failure(&e))?;
-        let bytes = policy.to_json().map_err(|e| failure(&e))?;
         let mut file = tempfile::Builder::new()
-            .prefix(".build-admission-")
+            .prefix(prefix)
             .tempfile_in(&parent)
             .map_err(|e| failure(&e))?;
         file.as_file_mut()
-            .write_all(&bytes)
+            .write_all(bytes)
             .and_then(|()| {
                 file.as_file()
                     .set_permissions(fs::Permissions::from_mode(0o644))
             })
             .map_err(|e| failure(&e))?;
-        Ok(Some(file))
+        Ok(file)
     }
 
     fn build_arguments(
@@ -1181,6 +1224,7 @@ impl<'a> Run<'a> {
         requests: &[Routed],
         root: &BuildRoot,
         admission: Option<&Path>,
+        dependency_options: Option<&Path>,
         retry: &BTreeSet<laft_build::Item>,
     ) -> Vec<OsString> {
         let mut arguments = vec!["--json".into(), "--root".into(), root.path().into()];
@@ -1212,6 +1256,9 @@ impl<'a> Run<'a> {
         arguments.push("build".into());
         if let Some(file) = admission {
             arguments.extend(["--store-admission".into(), file.into()]);
+        }
+        if let Some(file) = dependency_options {
+            arguments.extend(["--dependency-options".into(), file.into()]);
         }
         if let Some(stage) = self.sources.overlay_stage {
             for (name, path) in roots {

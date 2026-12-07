@@ -17,7 +17,7 @@ use serde_json::json;
 
 use crate::cli::Global;
 use crate::failure::{Failure, exit};
-use crate::overlays::{self, Overlay};
+use crate::overlays::{self, Overlay, Selection};
 use crate::ui::{self, Ui};
 
 /// How old an index may be before a command that writes syncs it again.
@@ -247,7 +247,10 @@ impl Env {
         let discovery = self.discover()?;
         let indexes = self.indexes(discovery.repos(), SyncMode::Cached, None)?;
         let overlays = overlays::open_enabled(self, &discovery, SyncMode::Cached, None)?;
-        let loaded = self.load_discovered(&discovery, &indexes, &overlays, packages)?;
+        let mut selection = Selection::of(&overlays, &indexes)?;
+        let options = config_options(self, &discovery, &indexes, &overlays, &mut selection, None)?;
+        let mut loaded = discovery.load(packages, &options)?;
+        self.rebase_loaded(&mut loaded);
         crate::report::emit(&self.ui, &loaded.warnings);
         Ok((loaded, indexes))
     }
@@ -261,7 +264,8 @@ impl Env {
         let discovery = self.discover_at(entry.unwrap_or(&self.config))?;
         let indexes = self.indexes(discovery.repos(), SyncMode::Cached, None)?;
         let opened = overlays::open_enabled(self, &discovery, SyncMode::Cached, None)?;
-        let options = config_options(&discovery, &indexes, &opened)?;
+        let mut selection = Selection::of(&opened, &indexes)?;
+        let options = config_options(self, &discovery, &indexes, &opened, &mut selection, None)?;
         Ok(discovery.evaluate(&options)?)
     }
 
@@ -293,19 +297,6 @@ impl Env {
             .map_err(Failure::config)
     }
 
-    fn load_discovered(
-        &self,
-        discovery: &Discovery,
-        indexes: &[RepoIndex],
-        opened: &[Overlay],
-        packages: &dyn Fn(&PkgRef) -> Result<(), PkgError>,
-    ) -> Result<Loaded, Failure> {
-        let options = config_options(discovery, indexes, opened)?;
-        let mut loaded = discovery.load(packages, &options)?;
-        self.rebase_loaded(&mut loaded);
-        Ok(loaded)
-    }
-
     fn rebase_loaded(&self, loaded: &mut Loaded) {
         let root = fs::canonicalize(self.root.path()).unwrap_or_else(|_| self.root.path().into());
         as_seen_from(&root, &self.lexical_root, loaded);
@@ -333,7 +324,8 @@ impl Env {
         let discovery = self.discover()?;
         let indexes = self.indexes(discovery.repos(), mode, lock)?;
         let overlays = overlays::open_enabled_with_stage(self, &discovery, mode, lock, stage)?;
-        let options = config_options(&discovery, &indexes, &overlays)?;
+        let mut selection = Selection::of(&overlays, &indexes)?;
+        let options = config_options(self, &discovery, &indexes, &overlays, &mut selection, lock)?;
         let prepared = discovery.prepare(&options)?;
         let merged = if overlays.is_empty() {
             overlays::ViewMerges::default()
@@ -341,7 +333,8 @@ impl Env {
             let system = crate::resolve::SYSTEM.parse::<Name>().expect("a view name");
             let options = prepared.view_options();
             let system_options = &options[&system];
-            let merged = overlays::evaluate(self, system_options, &indexes, overlays, lock)?;
+            let merged =
+                overlays::evaluate(self, system_options, &indexes, &overlays, selection, lock)?;
             overlays::ViewMerges::of(merged, system_options, options)?
         };
         let outputs = merged.output_catalog()?;
@@ -648,19 +641,24 @@ fn recorded_esp(root: &Root) -> Option<String> {
     config["boot"]["esp"].as_str().map(str::to_owned)
 }
 
-/// Collects indexed option declarations and declarations for recipes added by overlays.
+/// Collects indexed declarations and declarations for added or replaced recipes.
+/// Records the verified replacement declarations in `selection`.
 ///
 /// # Errors
 ///
-/// Fails if an overlay repository cannot be opened or an added recipe's option
-/// declarations cannot be read or are invalid.
+/// Fails if a needed snapshot is unavailable, a replacement lacks a base recipe,
+/// or an added or replaced recipe's declarations cannot be read.
 pub(crate) fn config_options(
+    env: &Env,
     discovery: &Discovery,
     indexes: &[RepoIndex],
     overlays: &[Overlay],
+    selection: &mut Selection,
+    lock: Option<&Lock>,
 ) -> Result<IndexOptions, Failure> {
     let mut options = options_of(indexes);
     overlays::added_options(discovery, overlays, indexes, &mut options)?;
+    overlays::replacement_options(env, indexes, overlays, selection, lock, &mut options)?;
     Ok(options)
 }
 

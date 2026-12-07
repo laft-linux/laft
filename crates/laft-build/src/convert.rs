@@ -3,7 +3,8 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use laft_core::{Blake3Hash, Name, PkgRef, Sha256Hash, Variant};
+use laft_core::{Blake3Hash, Name, OptionConstraint, PkgRef, Sha256Hash, Variant};
+use laft_index::{OptionDecl, OptionType};
 use stav::{AttrPath, Diagnostic, FileDiagnostic, Priority, Span};
 
 use crate::env::{self, EnvInput, RESERVED};
@@ -379,12 +380,19 @@ fn add_dep(deps: &mut Vec<PkgRef>, name: &str) {
 /// Checks the option constraints of `deps` against the options that the
 /// named packages declare: every constraint must name an option the target
 /// declares, and for a tag constraint a tag of that option's sum type. A
-/// dependency on a name no repository of the run holds as a recipe is not
-/// checked, because its package carries the option values the resolver
-/// reads the constraint against.
+/// dependency on a name with neither supplied declarations nor a local
+/// recipe is checked by the resolver against the published option values.
 fn check_constraints(cx: &mut Cx<'_>, keys: &[&str], deps: &[PkgRef]) {
     for dep in deps {
         if dep.options().is_empty() {
+            continue;
+        }
+        if let Some(decls) = cx.all_repos.dependency_options(dep.name()) {
+            for constraint in dep.options().as_slice() {
+                if let Some(message) = catalog_constraint_problem(dep.name(), decls, constraint) {
+                    cx.error(keys, "R073", message);
+                }
+            }
             continue;
         }
         let roots = match cx.all_repos.option_roots(dep.name()) {
@@ -419,6 +427,41 @@ fn check_constraints(cx: &mut Cx<'_>, keys: &[&str], deps: &[PkgRef]) {
                 }
             }
             None => cx.absorb(found),
+        }
+    }
+}
+
+fn catalog_constraint_problem(
+    target: &Name,
+    decls: &[OptionDecl],
+    constraint: &OptionConstraint,
+) -> Option<String> {
+    if decls.is_empty() {
+        return Some(format!(
+            "the dependency on {target} requires {constraint}, but {target} declares no options"
+        ));
+    }
+    let name = constraint.name();
+    let Some(decl) = decls.iter().find(|decl| decl.name == name) else {
+        return Some(format!(
+            "the dependency on {target} requires the option `{name}`, which {target} does not declare"
+        ));
+    };
+    match (&decl.kind, constraint) {
+        (OptionType::Bool(_), OptionConstraint::True { .. } | OptionConstraint::False { .. }) => {
+            None
+        }
+        (OptionType::Bool(_), OptionConstraint::Tag { tag, .. }) => Some(format!(
+            "the dependency on {target} requires `{name}={tag}`, which is a `Bool` option"
+        )),
+        (OptionType::Tags(tags), OptionConstraint::Tag { tag, .. }) if tags.contains(tag) => None,
+        (OptionType::Tags(_), OptionConstraint::Tag { tag, .. }) => Some(format!(
+            "the dependency on {target} requires `{name}={tag}`, but `{tag}` is not a declared tag"
+        )),
+        (OptionType::Tags(_), OptionConstraint::True { .. } | OptionConstraint::False { .. }) => {
+            Some(format!(
+                "the dependency on {target} requires `{name}` as a bool, which is a tag option"
+            ))
         }
     }
 }
