@@ -3448,3 +3448,188 @@ fn runtime_fallback_refuses_a_direct_request_for_an_undeclared_option() {
 
     assert_eq!(code(universe(&[(&core, 0)]).resolve(&i)), "S001");
 }
+
+#[test]
+fn an_overlay_missing_a_soname_does_not_trigger_an_ordinary_dependent_build() {
+    const SO: &str = "so:libx.so.1";
+    let app = pkg("app 2").depends(&[SO]);
+    let base = pkg("libx 1").provides(&[SO]);
+    let merged = pkg("libx 2");
+    let core = index("core", vec![app.clone(), base.clone()]);
+    let local = index("local", vec![merged.clone()]);
+    let u = with_local(&core, &local);
+    let mut i = input("system", vec![req("app")], &[&app, &base]);
+    i.buildable = vec![buildable("app", "2", &[])];
+    i.allow_builds = true;
+    overlay(&mut i, buildable("libx", "2", &[]), &[]);
+
+    let r = u.resolve(&i).unwrap();
+    assert_eq!(r.packages[&name("app")].candidate.id, id(&app));
+    assert_eq!(r.builds.len(), 1);
+    assert_eq!(r.builds[0].buildable.name, name("libx"));
+
+    i.overlaid
+        .get_mut(&name("libx"))
+        .unwrap()
+        .builds
+        .insert(id(&merged));
+    for request_lib in [false, true] {
+        if request_lib {
+            i.requests.push(req("libx"));
+        }
+        let e = u.resolve(&i).unwrap_err();
+        assert_eq!(e.code(), Some("S007"));
+        assert!(matches!(
+            *e.kind,
+            ErrorKind::OverlayMissingSoname { provider, overlays, by, .. }
+                if provider == name("libx") && overlays == [name("mine")] && by.name == name("app")
+        ));
+    }
+}
+
+#[test]
+fn soname_loss_retries_other_published_dependents_without_rebuilding() {
+    let current = pkg("app 2").depends(&["so:libx.so.1"]);
+    let older = pkg("app 1");
+    let base = pkg("libx 1").provides(&["so:libx.so.1"]);
+    let merged = pkg("libx 2");
+    let core = index("core", vec![current.clone(), older.clone(), base]);
+    let local = index("local", vec![merged.clone()]);
+    let mut i = input("system", vec![req("app")], &[&current]);
+    i.buildable = vec![buildable("app", "2", &[])];
+    i.allow_builds = true;
+    overlay(&mut i, buildable("libx", "2", &[]), &[&merged]);
+    let r = with_local(&core, &local).resolve(&i).unwrap();
+    assert_eq!(r.packages[&name("app")].candidate.id, id(&older));
+    assert!(r.builds.is_empty());
+    assert!(!r.packages.contains_key(&name("libx")));
+}
+
+#[test]
+fn an_alternate_usable_soname_provider_wins_over_overlay_loss() {
+    const SO: &str = "so:libx.so.1";
+    let base = pkg("libx 1").provides(&[SO]);
+    let merged = pkg("libx 2");
+    let alternate = pkg("other-libx 1").provides(&[SO]);
+    let core = index(
+        "core",
+        vec![pkg("app 1").depends(&[SO]), base, alternate.clone()],
+    );
+    let local = index("local", vec![merged.clone()]);
+    let u = with_local(&core, &local);
+    let mut i = input("system", vec![req("app"), req("libx")], &[]);
+    overlay(&mut i, buildable("libx", "2", &[]), &[&merged]);
+    let r = u.resolve(&i).unwrap();
+    assert!(r.builds.is_empty());
+    assert_eq!(r.packages[&name("libx")].candidate.id, id(&merged));
+    assert_eq!(r.packages[&name("other-libx")].candidate.id, id(&alternate));
+
+    overlay(&mut i, buildable("other-libx", "2", &[]), &[]);
+    let r = u.resolve(&i).unwrap();
+    assert!(!r.packages.contains_key(&name("other-libx")));
+    assert_eq!(r.builds.len(), 1);
+    assert_eq!(r.builds[0].buildable.name, name("other-libx"));
+}
+
+#[test]
+fn a_learned_soname_can_select_another_eligible_build_of_the_overlay() {
+    const SO: &str = "so:libx.so.1";
+    let nonprovider = pkg("libx 2").options(&[("shared", "false")]);
+    let provider = pkg("libx 2").options(&[("shared", "true")]).provides(&[SO]);
+    let core = index(
+        "core",
+        vec![pkg("app 1").depends(&[SO]), pkg("libx 1").provides(&[SO])],
+    );
+    let local = index("local", vec![nonprovider.clone(), provider.clone()]);
+    let mut i = input("system", vec![req("app"), req("libx")], &[]);
+    overlay(
+        &mut i,
+        buildable("libx", "2", &[("shared", "false")]),
+        &[&nonprovider, &provider],
+    );
+    let r = with_local(&core, &local).resolve(&i).unwrap();
+    assert_eq!(r.packages[&name("libx")].candidate.id, id(&provider));
+    assert!(r.builds.is_empty());
+}
+
+#[test]
+fn only_the_consuming_views_current_merged_build_can_explain_soname_loss() {
+    const SO: &str = "so:libx.so.1";
+    let base = pkg("libx 1").provides(&[SO]);
+    let wrong_options = pkg("libx 2").options(&[("shared", "true")]);
+    let old_build = pkg("libx 1").options(&[("shared", "false")]);
+    let merged = pkg("libx 2").options(&[("shared", "false")]);
+    let stale_provider = pkg("libx 3").provides(&[SO]);
+    let core = index("core", vec![pkg("app 1").depends(&[SO]), base]);
+    let local = index(
+        "local",
+        vec![
+            wrong_options.clone(),
+            old_build.clone(),
+            merged.clone(),
+            stale_provider,
+        ],
+    );
+    let u = with_local(&core, &local);
+    let mut i = input("system", vec![req("app")], &[]);
+    overlay(
+        &mut i,
+        buildable("libx", "2", &[("shared", "false")]),
+        &[&old_build, &wrong_options],
+    );
+    let mut other = i.clone();
+    other.view = "other".into();
+    other
+        .overlaid
+        .get_mut(&name("libx"))
+        .unwrap()
+        .builds
+        .insert(id(&merged));
+    assert_eq!(code(u.resolve(&other)), "S007");
+    let r = u.resolve(&i).unwrap();
+    assert_eq!(r.builds.len(), 1);
+    assert_eq!(r.builds[0].values["shared"], OptionValue::Bool(false));
+
+    i.overlaid.insert(name("libx"), Overlaid::default());
+    assert_eq!(code(u.resolve(&i)), "S003");
+}
+
+#[test]
+fn a_provider_excluded_by_fixed_options_does_not_hide_proven_overlay_loss() {
+    const SO: &str = "so:libx.so.1";
+    let nonprovider = pkg("libx 2").options(&[("shared", "false")]);
+    let provider = pkg("libx 2").options(&[("shared", "true")]).provides(&[SO]);
+    let core = index(
+        "core",
+        vec![pkg("app 1").depends(&[SO]), pkg("libx 1").provides(&[SO])],
+    );
+    let local = index("local", vec![nonprovider.clone(), provider.clone()]);
+    let u = with_local(&core, &local);
+    let mut i = input_with(
+        "system",
+        vec![req("app"), req("libx")],
+        &[],
+        &[fixed("libx", &[("shared", "false", "test")])],
+    );
+    i.buildable = vec![buildable("app", "1", &[])];
+    i.allow_builds = true;
+    overlay(
+        &mut i,
+        buildable("libx", "2", &[("shared", "true")]),
+        &[&nonprovider, &provider],
+    );
+    for request_lib in [true, false] {
+        if !request_lib {
+            i.requests.pop();
+        }
+        let e = u.resolve(&i).unwrap_err();
+        assert!(
+            matches!(
+                &*e.kind,
+                ErrorKind::OverlayMissingSoname { provider, overlays, .. }
+                    if provider == &name("libx") && overlays.as_slice() == [name("mine")]
+            ),
+            "{e}"
+        );
+    }
+}

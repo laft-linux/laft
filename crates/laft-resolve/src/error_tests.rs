@@ -228,6 +228,47 @@ fn r007_gives_the_static_hint_only_when_the_static_variant_is_selected() {
 }
 
 #[test]
+fn r007_names_the_missing_soname_and_contributing_overlays() {
+    let core = index(
+        "core",
+        vec![
+            pkg("libx 1").provides(&["so:libx.so.1"]),
+            pkg("app 1").depends(&["so:libx.so.1"]),
+        ],
+    );
+    let merged = pkg("libx 2");
+    let local = index("local", vec![merged.clone()]);
+    let u = crate::Universe::new(&[
+        crate::Repository {
+            index: &core,
+            priority: 0,
+            local: false,
+        },
+        crate::Repository {
+            index: &local,
+            priority: 0,
+            local: true,
+        },
+    ]);
+    let mut i = input("system", vec![req_at("app", &at(6, 3))], &[]);
+    let build = buildable("libx", "2", &[]);
+    i.overlaid.insert(
+        name("libx"),
+        crate::Overlaid {
+            overlays: vec![name("mine"), name("local-fixes")],
+            buildable: [(build.variant, build)].into(),
+            builds: [id(&merged)].into(),
+        },
+    );
+    assert_eq!(
+        u.resolve(&i).unwrap_err().to_string(),
+        "error[S007]: view \"system\": so:libx.so.1 is needed by app 1-r1\n    \
+         requested at /etc/laft/system.stav:6:3\n  \
+         hint: app 1-r1 needs so:libx.so.1, which libx built with overlays mine, local-fixes does not provide"
+    );
+}
+
+#[test]
 fn r008_names_the_repositories() {
     let core = index("core", vec![pkg("mesa 25.2.5")]);
     let mine = index("mine", vec![pkg("mesa 25.1.0")]);

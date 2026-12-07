@@ -384,6 +384,8 @@ enum Fact<'a> {
     },
     /// The candidate is never selected.
     Avoid(Candidate<'a>),
+    /// Try another concrete dependent without rebuilding its ordinary recipe.
+    AvoidWithoutBuild(Candidate<'a>),
 }
 
 impl Fact<'_> {
@@ -394,7 +396,7 @@ impl Fact<'_> {
                 dep: (*dep).clone(),
                 by: Package::of(by),
             },
-            Self::Avoid(candidate) => Learned::Avoid {
+            Self::Avoid(candidate) | Self::AvoidWithoutBuild(candidate) => Learned::Avoid {
                 package: Package::of(candidate.meta),
             },
         }
@@ -631,6 +633,10 @@ fn satisfies(meta: &Meta, dep: &Dep) -> bool {
         }
         _ => provides(meta, dep),
     }
+}
+
+fn has_provide_key(meta: &Meta, key: Key<'_>) -> bool {
+    meta.provides.iter().any(|p| Key::of_provide(p) == key)
 }
 
 fn exact_build(meta: &Meta, b: &Buildable, values: &BTreeMap<String, OptionValue>) -> bool {
@@ -955,19 +961,23 @@ impl<'u, 'a> Ctx<'u, 'a> {
             .copied()
             .filter(|name| {
                 let n = name.as_str();
-                let has_key =
-                    |c: &Candidate<'_>| c.meta.provides.iter().any(|p| Key::of_provide(p) == key);
-                self.listed(n).iter().any(has_key)
-                    || (self.overlaid.contains_key(n)
-                        && self.universe.owner(n).is_some_and(|owner| {
-                            owner.candidates.iter().any(|c| !c.is_local() && has_key(c))
-                        }))
+                self.listed(n).iter().any(|c| has_provide_key(c.meta, key))
+                    || (self.overlaid.contains_key(n) && self.published_provider(n, key))
             })
             .chain(self.extra_provides.get(&key).into_iter().flatten().copied())
             .collect();
         names.sort();
         names.dedup();
         names
+    }
+
+    fn published_provider(&self, name: &str, key: Key<'a>) -> bool {
+        self.universe.owner(name).is_some_and(|owner| {
+            owner
+                .candidates
+                .iter()
+                .any(|c| !c.is_local() && has_provide_key(c.meta, key))
+        })
     }
 
     fn replacers(&self, replaced: &Name) -> Vec<&Name> {
@@ -1259,7 +1269,7 @@ impl<'p, 'u, 'a> Pass<'p, 'u, 'a> {
         for fact in facts {
             match fact {
                 Fact::Require { name, dep, .. } => required.entry(name).or_default().push(*dep),
-                Fact::Avoid(candidate) => {
+                Fact::Avoid(candidate) | Fact::AvoidWithoutBuild(candidate) => {
                     avoided.insert(candidate.id);
                 }
             }
@@ -1475,6 +1485,11 @@ impl<'p, 'u, 'a> Pass<'p, 'u, 'a> {
         name: &Name,
         want: &Want<'_>,
     ) -> Option<(Variant, BTreeMap<String, OptionValue>)> {
+        if self.facts.iter().any(|fact| {
+            matches!(fact, Fact::AvoidWithoutBuild(candidate) if candidate.meta.name == *name)
+        }) {
+            return None;
+        }
         let b = self.ctx.buildable(name, want.variant)?;
         if !want.matches(&b.version, b.rev) {
             return None;
@@ -2388,7 +2403,17 @@ impl<'p, 'u, 'a> Pass<'p, 'u, 'a> {
         let mut wrong = Vec::new();
         for name in &names {
             if self.selected.contains_key(*name) {
-                wrong.push(*name);
+                // A masked SONAME hint alone cannot correct the selection.
+                // It must not block an initial build of another provider.
+                if !matches!(key, Key::So(_))
+                    || !self.ctx.overlaid.contains_key(name.as_str())
+                    || self
+                        .ctx
+                        .ordered(name.as_str())?
+                        .any(|c| provides(c.meta, dep))
+                {
+                    wrong.push(*name);
+                }
             } else if self.builds.contains_key(*name) {
                 // The snapshot builds this name, so no package of it is
                 // selected, whether or not the resolution reached the
@@ -2407,19 +2432,19 @@ impl<'p, 'u, 'a> Pass<'p, 'u, 'a> {
             }
         }
 
+        let none = OptionConstraints::default();
+        let want = Want {
+            req: VersionReq::Any,
+            variant: None,
+            dynamic_first: true,
+            options: &none,
+            asked: &[],
+            strict: false,
+        };
         if usable.is_empty() && wrong.is_empty() {
             // No published provider can be picked, so a provider the
             // snapshot builds takes over, with the constraints the view
             // has learned for it applied to its values.
-            let none = OptionConstraints::default();
-            let want = Want {
-                req: VersionReq::Any,
-                variant: None,
-                dynamic_first: true,
-                options: &none,
-                asked: &[],
-                strict: false,
-            };
             for name in &names {
                 if self.selected.contains_key(*name) || self.builds.contains_key(*name) {
                     continue;
@@ -2461,6 +2486,27 @@ impl<'p, 'u, 'a> Pass<'p, 'u, 'a> {
                         chain: self.chain_selected(name),
                     });
                 }
+            }
+            if matches!(key, Key::So(_))
+                && let Some((provider, overlay)) = names.iter().find_map(|&name| {
+                    self.overlay_nonprovider(name, dep, key, &want)
+                        .map(|o| (name, o))
+                })
+            {
+                let error = ErrorKind::OverlayMissingSoname {
+                    dep: dep.clone(),
+                    by: Package::of(by.meta),
+                    provider: provider.clone(),
+                    overlays: overlay.overlays.clone(),
+                    chain: self.chain_selected(&by.meta.name),
+                };
+                let retry = if self.ctx.overlaid.contains_key(by.meta.name.as_str()) {
+                    Fact::Avoid(by)
+                } else {
+                    Fact::AvoidWithoutBuild(by)
+                };
+                options.push(retry);
+                return Err(Stop::failed(error, options));
             }
             options.push(Fact::Avoid(by));
             if let Some(error) = error {
@@ -2528,6 +2574,44 @@ impl<'p, 'u, 'a> Pass<'p, 'u, 'a> {
             }
             None => Err(Stop::failed(unsatisfied(self), vec![Fact::Avoid(by)])),
         }
+    }
+
+    /// The masked publication supplies history only. Absence must come from
+    /// a qualified merged artifact for the selection this pass would use.
+    fn overlay_nonprovider(
+        &self,
+        name: &Name,
+        dep: &Dep,
+        key: Key<'a>,
+        want: &Want<'_>,
+    ) -> Option<&Overlaid> {
+        let overlay = *self.ctx.overlaid.get(name.as_str())?;
+        if overlay.overlays.is_empty()
+            || self.builds.contains_key(name)
+            || !self.ctx.published_provider(name.as_str(), key)
+        {
+            return None;
+        }
+        let qualifies = |c: &Candidate<'_>, b: &Buildable, values: &BTreeMap<_, _>| {
+            overlay.builds.contains(&c.id)
+                && c.meta.origin == b.origin
+                && exact_build(c.meta, b, values)
+                && self.allowed(name, c)
+                && !provides(c.meta, dep)
+        };
+        let proven = if let Some(sel) = self.selected.get(name) {
+            let c = &sel.candidate;
+            let b = self.ctx.buildable(name, Some(c.meta.variant))?;
+            qualifies(c, b, &c.meta.options)
+        } else {
+            let (variant, values) = self.buildable_values(name, want)?;
+            let b = self.ctx.buildable(name, Some(variant))?;
+            self.ctx
+                .ordered(name.as_str())
+                .ok()?
+                .any(|c| qualifies(&c, b, &values))
+        };
+        proven.then_some(overlay)
     }
 
     /// S006 between selected `a` and `b`, avoided by dropping either one.

@@ -83,6 +83,14 @@ impl Pkg {
         self
     }
 
+    /// Adds a capability the package provides.
+    pub(crate) fn provides(mut self, provide: &str) -> Self {
+        self.meta
+            .provides
+            .push(provide.parse().expect("valid capability"));
+        self
+    }
+
     /// Declares that the package activates `trigger`.
     pub(crate) fn trigger(mut self, trigger: &str) -> Self {
         self.meta

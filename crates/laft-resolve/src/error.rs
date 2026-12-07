@@ -123,6 +123,20 @@ pub enum ErrorKind {
         /// How the selected package got into the view.
         chain: Chain,
     },
+    /// S007: the current merged build of a published provider lacks a
+    /// shared library that a dependent needs.
+    OverlayMissingSoname {
+        /// The shared library dependency.
+        dep: Dep,
+        /// The package that has the dependency.
+        by: Package,
+        /// The package whose ordinary build provided the shared library.
+        provider: Name,
+        /// The overlays contributing to its merged build, in merge order.
+        overlays: Vec<Name>,
+        /// How the dependent got into the view.
+        chain: Chain,
+    },
     /// S008: several repositories of the same, highest priority list a name
     /// that the resolution needs.
     EqualPriority {
@@ -276,7 +290,7 @@ impl Error {
             ErrorKind::AmbiguousProvider { .. } => "S004",
             ErrorKind::Unsatisfiable { .. } => "S005",
             ErrorKind::Conflict { .. } => "S006",
-            ErrorKind::WrongProvider { .. } => "S007",
+            ErrorKind::WrongProvider { .. } | ErrorKind::OverlayMissingSoname { .. } => "S007",
             ErrorKind::EqualPriority { .. } => "S008",
             ErrorKind::RestartLimit { .. } => "S009",
             ErrorKind::Yanked { .. } => "S010",
@@ -494,6 +508,27 @@ impl fmt::Display for Error {
                         selected.name
                     )?;
                 }
+            }
+            ErrorKind::OverlayMissingSoname {
+                dep,
+                by,
+                provider,
+                overlays,
+                chain,
+            } => {
+                head(f)?;
+                writeln!(f, "{dep} is needed by {by}")?;
+                chain.write_nested(f, 4)?;
+                let label = if overlays.len() == 1 {
+                    "overlay"
+                } else {
+                    "overlays"
+                };
+                write!(
+                    f,
+                    "  hint: {by} needs {dep}, which {provider} built with {label} {} does not provide",
+                    list(overlays)
+                )?;
             }
             ErrorKind::EqualPriority {
                 name,

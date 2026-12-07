@@ -613,16 +613,10 @@ fn copy_tree(from: &Path, to: &Path) {
     }
 }
 
-#[test]
-fn apply_settles_a_path_overlay_and_restores_the_signed_package_when_disabled() {
-    const MARKER: &str = "usr/share/hello/settlement.txt";
-    const POLICY: &str = "  build { missing = fail }";
-    const DECLARATION: &str = "  overlay mine { path = ./overlays/mine }";
-    const DISABLED: &str = "  overlay mine { path = ./overlays/mine, enable = false }";
-
-    if let Some(reason) = support::runner_unavailable() {
+fn settlement_fixture() -> Option<(support::Fixture, String)> {
+    if let Some(reason) = support::unavailable() {
         eprintln!("skipping: {reason}");
-        return;
+        return None;
     }
     let probe = laft_test::tempdir();
     let build = probe.path().join("build");
@@ -636,7 +630,7 @@ fn apply_settles_a_path_overlay_and_restores_the_signed_package_when_disabled() 
         Ok(status) => assert!(status.success(), "the sandbox probe exited with {status}"),
         Err(error) if error.refuses_namespaces() => {
             eprintln!("skipping: the build sandbox cannot create its namespaces: {error}");
-            return;
+            return None;
         }
         Err(error) => panic!("the build sandbox probe failed: {error}"),
     }
@@ -653,6 +647,7 @@ fn apply_settles_a_path_overlay_and_restores_the_signed_package_when_disabled() 
     let loader = fs::read("/lib64/ld-linux-x86-64.so.2").expect("the fixture needs the ELF loader");
     let libc = fs::read("/usr/lib/libc.so.6").expect("the fixture needs the host's libc");
     let mkdir = fs::read("/usr/bin/mkdir").expect("the fixture needs the host's mkdir");
+    let cp = fs::read("/usr/bin/cp").expect("the fixture needs the host's cp");
     let fx = support::Fixture::new(vec![]).expect("the temporary fixture can assemble generations");
     if rustix::process::getuid().is_root() {
         use std::os::unix::fs::PermissionsExt as _;
@@ -660,6 +655,36 @@ fn apply_settles_a_path_overlay_and_restores_the_signed_package_when_disabled() 
             .expect("the build account can traverse the fixture directory");
     }
 
+    let mut tools = Vec::new();
+    for &name in laft_build::view::BUILD_BASE {
+        tools.push(match name {
+            "dash" => pkg(name, "1")
+                .file("usr/bin/sh", &dash)
+                .file("usr/lib/ld-linux-x86-64.so.2", &loader)
+                .file("usr/lib/libc.so.6", &libc),
+            "coreutils" => pkg(name, "1")
+                .file("usr/bin/mkdir", &mkdir)
+                .file("usr/bin/cp", &cp),
+            _ => pkg(name, "1"),
+        });
+    }
+    let builder = fx.publish_as("builder", tools, None);
+    let policy = format!(
+        "  build {{ missing = fail }}\n  repo builder {{ url = \"{builder}\", key = \"{}\" }}",
+        fx.public_key()
+    );
+    Some((fx, policy))
+}
+
+#[test]
+fn apply_settles_a_path_overlay_and_restores_the_signed_package_when_disabled() {
+    const MARKER: &str = "usr/share/hello/settlement.txt";
+    const DECLARATION: &str = "  overlay mine { path = ./overlays/mine }";
+    const DISABLED: &str = "  overlay mine { path = ./overlays/mine, enable = false }";
+
+    let Some((fx, policy)) = settlement_fixture() else {
+        return;
+    };
     let core = recipes(fx.dir(), "core", &["hello"]);
     fs::write(
         core.join("recipes/hello/package.stav"),
@@ -681,22 +706,6 @@ fn apply_settles_a_path_overlay_and_restores_the_signed_package_when_disabled() 
 "#,
     )
     .expect("the core recipe is writable");
-    let mut tools = Vec::new();
-    for &name in laft_build::view::BUILD_BASE {
-        tools.push(match name {
-            "dash" => pkg(name, "1")
-                .file("usr/bin/sh", &dash)
-                .file("usr/lib/ld-linux-x86-64.so.2", &loader)
-                .file("usr/lib/libc.so.6", &libc),
-            "coreutils" => pkg(name, "1").file("usr/bin/mkdir", &mkdir),
-            _ => pkg(name, "1"),
-        });
-    }
-    let builder = fx.publish_as("builder", tools, None);
-    let policy = format!(
-        "{POLICY}\n  repo builder {{ url = \"{builder}\", key = \"{}\" }}",
-        fx.public_key()
-    );
     fx.publish_with_recipes(
         vec![pkg("hello", "1.0").file(MARKER, b"signed ordinary package\n")],
         Some(&core),
@@ -839,4 +848,169 @@ fn settlement_apply_without_build(fx: &support::Fixture) {
         run.stdout
     );
     assert_eq!(events.last().expect("a result event")["event"], "result");
+}
+
+#[test]
+fn apply_reports_soname_removed_by_overlay_without_rebuilding_the_dependent() {
+    const LIBRARY: &[u8] = include_bytes!("../../laft-elf/tests/fixtures/libversioned.so");
+    const PROGRAM: &[u8] = include_bytes!("../../laft-elf/tests/fixtures/program");
+    const LIBRARY_PATH: &str = "usr/lib/libversioned.so.1";
+    const PROGRAM_PATH: &str = "usr/bin/link-client";
+
+    let Some((fx, policy)) = settlement_fixture() else {
+        return;
+    };
+    let soname = laft_elf::inspect(LIBRARY)
+        .expect("a readable ELF library")
+        .expect("an ELF library")
+        .soname
+        .expect("a SONAME");
+    assert_eq!(soname.as_str(), "libversioned.so.1");
+    let program = laft_elf::inspect(PROGRAM)
+        .expect("a readable ELF program")
+        .expect("an ELF program");
+    let required = format!("so:{soname}");
+    assert_eq!(program.needed, [laft_elf::Library::Soname(soname)]);
+
+    let core = recipes(fx.dir(), "core", &["libprobe", "link-client"]);
+    let lib_recipe = core.join("recipes/libprobe");
+    fs::create_dir(lib_recipe.join("files")).expect("the recipe directory is writable");
+    fs::write(lib_recipe.join("files/libversioned.so.1"), LIBRARY).expect("writable");
+    fs::write(
+        lib_recipe.join("package.stav"),
+        r#"package libprobe {
+  version = "1.0"
+  summary = "A shared library"
+  license = [MIT]
+  empty = true
+  recipe_files = [./files/libversioned.so.1]
+  strip = false
+  build custom {}
+  env = { LD_LIBRARY_PATH = "/usr/lib" }
+  phases {
+    install = """
+      mkdir -p "$DESTDIR/usr/lib"
+      cp "$RECIPE/files/libversioned.so.1" "$DESTDIR/usr/lib/libversioned.so.1"
+      """
+  }
+}
+"#,
+    )
+    .expect("the core recipe is writable");
+    fx.publish_with_recipes(
+        vec![
+            pkg("libprobe", "1.0")
+                .file(LIBRARY_PATH, LIBRARY)
+                .provides(&required),
+            pkg("link-client", "1.0")
+                .file(PROGRAM_PATH, PROGRAM)
+                .depends(&required),
+        ],
+        Some(&core),
+    );
+    fx.configure(", link-client", &policy);
+    fx.laft(&["apply", "-y", "--no-gc"]).expect(0);
+    let root = laft_store::Root::new(fx.root());
+    let number = root
+        .default_generation()
+        .expect("readable")
+        .expect("a default");
+    let generation = root.generation(number).expect("a readable generation");
+    let client = generation
+        .packages
+        .iter()
+        .find(|package| package.name.as_str() == "link-client")
+        .expect("the published client was installed");
+    let store = root.store();
+    assert_eq!(
+        fs::read(store.path(&client.dir).join(PROGRAM_PATH)).expect("the published ELF program"),
+        PROGRAM
+    );
+
+    overlay(
+        &fx.root(),
+        "\"core\"",
+        &[(
+            "libprobe",
+            r#"package libprobe {
+  version = force("2.0")
+  phases {
+    install = force("""
+      mkdir -p "$DESTDIR/usr/share/libprobe"
+      printf 'no shared library\n' > "$DESTDIR/usr/share/libprobe/marker"
+      """)
+  }
+}
+"#,
+        )],
+    );
+    fx.configure(
+        ", link-client",
+        &format!("{policy}\n  overlay mine {{ path = ./overlays/mine }}"),
+    );
+    let run = fx.laft(&["apply", "--json", "-y", "--no-gc"]).expect(4);
+    let events: Vec<serde_json::Value> = run
+        .stdout
+        .lines()
+        .filter(|line| line.starts_with('{'))
+        .map(|line| serde_json::from_str(line).expect("a JSON event"))
+        .collect();
+    let plan = events
+        .iter()
+        .find(|event| event["event"] == "plan")
+        .expect("a plan");
+    let builds = plan["plan"]["builds"].as_array().expect("planned builds");
+    assert_eq!(builds.len(), 1, "{}", run.stdout);
+    assert_eq!(builds[0]["item"], "libprobe", "{}", run.stdout);
+    assert_eq!(builds[0]["version"], "2.0", "{}", run.stdout);
+    let built = events
+        .iter()
+        .find(|event| event["event"] == "built")
+        .expect("a completed build round");
+    assert_eq!(
+        built["packages"],
+        serde_json::json!(["libprobe"]),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        events.iter().all(|event| event["event"] != "result"),
+        "{}",
+        run.stdout
+    );
+    assert_eq!(root.default_generation().expect("readable"), Some(number));
+    assert_eq!(
+        store
+            .manifest(&client.dir)
+            .expect("the published client remains")
+            .store_id(),
+        client.id
+    );
+
+    let error = events.last().expect("a resolution error");
+    assert_eq!(error["event"], "error", "{}", run.stdout);
+    assert_eq!(error["code"], "S007", "{}", run.stdout);
+    let message = error["message"].as_str().expect("an error message");
+    assert!(
+        message.contains(&required) && message.contains("link-client"),
+        "{}",
+        run.stdout
+    );
+    let detail = &error["detail"];
+    let hints = detail["hints"].as_array().expect("the hint list");
+    let context = detail["context"].as_array().expect("the context list");
+    let names_overlay =
+        |line: &str| line.contains("overlay") && line.contains("mine") && line.contains("libprobe");
+    assert!(
+        hints
+            .iter()
+            .filter_map(|line| line.as_str())
+            .any(names_overlay)
+            || context
+                .iter()
+                .filter_map(|line| line.as_str())
+                .any(|line| line.trim_start().starts_with("hint:") && names_overlay(line)),
+        "{}",
+        run.stdout
+    );
 }

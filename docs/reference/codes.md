@@ -105,7 +105,7 @@ The resolver reports why it could not choose the packages of a view, with the ch
 | `S004` | Several packages provide a dependency and nothing says which one to use. | Request the provider you want in the view. |
 | `S005` | The constraints on a package leave no candidate. | Relax one of the listed constraints, for example a version prefix. |
 | `S006` | Two selected packages conflict, or one replaces the other. | Remove one of the requests that pull them in. |
-| `S007` | The only providers of a dependency are selected in a version or variant that does not provide it. | Request the provider in the version that provides it. |
+| `S007` | The only providers of a dependency are selected in a version or variant that does not provide it, or the merged build of an overlaid provider lacks a needed shared library. | Request the provider in the version that provides it. If an overlay removed the shared library, adjust or disable the named overlay, or select another provider. |
 | `S008` | Several repositories of the same, highest priority list a package. | Give the repositories different priorities. |
 | `S009` | The resolver gave up after too many passes. | Request more packages explicitly to narrow the search. |
 | `S010` | An installed package was yanked and nothing else satisfies what needs it. | Wait for a fixed package or pin another version. |

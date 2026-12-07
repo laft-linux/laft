@@ -370,8 +370,8 @@ const TEXTS: &[(&str, &str, &str)] = &[
     ),
     (
         "S007",
-        "The only providers of a dependency are selected in a version or variant that does not provide it.",
-        "Request the provider in the version that provides it.",
+        "The only providers of a dependency are selected in a version or variant that does not provide it, or the merged build of an overlaid provider lacks a needed shared library.",
+        "Request the provider in the version that provides it. If an overlay removed the shared library, adjust or disable the named overlay, or select another provider.",
     ),
     (
         "S008",

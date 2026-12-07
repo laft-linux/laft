@@ -66,6 +66,8 @@ When a missing package is a split output, `apply` builds its origin recipe with 
 
 The local index lists one package for each name, version, revision, variant and option set. A second ordinary build of that identity must use a new revision if its store ID differs. Conflicting results in one build group are rejected before any are published.
 
+When an overlaid library no longer provides a shared library name that a dependent needs and no eligible provider can satisfy it, `apply` stops before activation with `S007`. The hint names the dependent, the missing library and the contributing overlay or overlays. `apply` does not rebuild an ordinary dependent to work around the missing library.
+
 #### Saved configuration and account secrets
 
 A generation's `config.json` is a canonical JSON record for inspection, not a backup of secret values. Fields marked secret by the configuration schema, including account `password_hash` fields, contain the marker `"<secret>"` when a value is present. An absent optional secret remains `null`. The hash in `gen.json` covers these redacted bytes. Saved configurations preserve the language's full-width integers, UTF-16 object-key ordering and existing finite-float rendering. This compatibility encoding does not change the canonical JSON rules for signed repository records.
