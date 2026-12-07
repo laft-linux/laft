@@ -3,14 +3,14 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use laft_core::{Blake3Hash, Name, Sha256Hash, Soname, StoreId, Timestamp, Variant, Version};
+use laft_core::{
+    Blake3Hash, Name, OverlayIdentity, Sha256Hash, Soname, StoreId, Timestamp, Variant, Version,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{FileRef, Recipe, VendorKind};
 
-/// The buildinfo format emitted by [`Buildinfo::to_json`] for a build
-/// whose recipe inputs are known. Formats 1 and 2 remain readable.
-pub const BUILDINFO_FORMAT: u32 = 3;
+pub use laft_core::BUILDINFO_FORMAT;
 
 /// The format of a buildinfo without recipe inputs, which records read
 /// from formats 1 and 2 keep when they are written again.
@@ -23,14 +23,15 @@ const WITH_RECIPE_INPUTS: u32 = 3;
 /// whatever number of packages it outputs.
 ///
 /// Repository provenance can differ even when the build key and build view
-/// are unchanged. [`Buildinfo::same_build`] compares everything except the
-/// host and repository provenance. A buildinfo never influences a store id.
+/// are unchanged. [`Buildinfo::same_build`] ignores the host, repository
+/// provenance and the wire format used to record them. A buildinfo never
+/// influences a store id.
 ///
 /// ```
 /// use laft_build::{Buildinfo, BuildinfoHost, BuiltPackage};
 ///
 /// let info = Buildinfo {
-///     format: laft_build::BUILDINFO_FORMAT,
+///     format: 3,
 ///     package: BuiltPackage {
 ///         name: "zlib".parse()?,
 ///         version: "1.3.1".parse()?,
@@ -66,7 +67,7 @@ const WITH_RECIPE_INPUTS: u32 = 3;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Buildinfo {
-    /// [`BUILDINFO_FORMAT`].
+    /// The buildinfo format version, from 1 to [`BUILDINFO_FORMAT`].
     pub format: u32,
     /// What was built.
     pub package: BuiltPackage,
@@ -75,7 +76,7 @@ pub struct Buildinfo {
     /// The plan hash of the recipe.
     pub plan_hash: Blake3Hash,
     /// The recipe inputs: what the recipe itself contributed to the build,
-    /// as [`Recipe::recipe_inputs`] describes. Format 3 always records
+    /// as [`Recipe::recipe_inputs`] describes. Formats 3 and 4 always record
     /// them, and a record of an older format has none, which counts as
     /// different from every other build.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -142,6 +143,13 @@ pub struct RepoState {
     /// ambiguous state. Unknown provenance is dirty too. Normal publication
     /// rejects these builds unless dirty provenance is explicitly allowed.
     pub dirty: bool,
+    /// Overlay content evidence, when known. Only format 4 carries this.
+    #[serde(
+        default,
+        deserialize_with = "OverlayIdentity::deserialize_present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub overlay: Option<OverlayIdentity>,
 }
 
 /// The hash of one source.
@@ -247,7 +255,11 @@ impl Buildinfo {
     /// to fill in. Sources are listed as [`Buildinfo::sources`] describes.
     pub fn for_recipe(recipe: &Recipe, build_key: Blake3Hash, host: BuildinfoHost) -> Self {
         Self {
-            format: written_format(recipe.recipe_inputs.as_ref()),
+            format: if recipe.recipe_inputs.is_some() {
+                WITH_RECIPE_INPUTS
+            } else {
+                WITHOUT_RECIPE_INPUTS
+            },
             package: BuiltPackage {
                 name: recipe.name.clone(),
                 version: recipe.version.clone(),
@@ -286,9 +298,11 @@ impl Buildinfo {
         }
     }
 
-    /// The buildinfo as canonical JSON in [`BUILDINFO_FORMAT`], including
-    /// when the record was read from an older format, or in format 2 when
-    /// it has no recipe inputs.
+    /// The buildinfo as canonical JSON. Writes format 4 for overlay content
+    /// evidence, format 3 for recipe inputs alone and format 2 for legacy
+    /// records without recipe inputs. Callers constructing a buildinfo
+    /// with overlay evidence must also supply recipe inputs for it to be
+    /// readable.
     ///
     /// # Panics
     ///
@@ -296,7 +310,7 @@ impl Buildinfo {
     /// refuses.
     pub fn to_json(&self) -> Vec<u8> {
         let current = Self {
-            format: written_format(self.recipe_inputs.as_ref()),
+            format: self.written_format(),
             ..self.clone()
         };
         laft_core::to_canonical_json(&current).expect("a buildinfo serializes to canonical JSON")
@@ -305,8 +319,8 @@ impl Buildinfo {
     /// Reads a buildinfo.
     ///
     /// Accepts format 1 with string repository commits, format 2 with
-    /// nullable commits, and format 3, which adds the recipe inputs.
-    /// Writing a record of format 1 or 2 emits format 2.
+    /// nullable commits, format 3 with recipe inputs, and format 4 with
+    /// both recipe inputs and overlay content evidence.
     ///
     /// # Errors
     ///
@@ -332,7 +346,25 @@ impl Buildinfo {
                 "formats 3 and later record the recipe inputs, and older formats do not",
             )));
         }
+        if (info.format == BUILDINFO_FORMAT)
+            != info.recipe_repos.iter().any(|repo| repo.overlay.is_some())
+        {
+            return Err(BuildinfoError::Json(serde::de::Error::custom(
+                "format 4 records overlay content evidence, and older formats do not",
+            )));
+        }
         Ok(info)
+    }
+
+    /// The wire format for the evidence this record contains.
+    pub(crate) fn written_format(&self) -> u32 {
+        if self.recipe_repos.iter().any(|repo| repo.overlay.is_some()) {
+            BUILDINFO_FORMAT
+        } else if self.recipe_inputs.is_some() {
+            WITH_RECIPE_INPUTS
+        } else {
+            WITHOUT_RECIPE_INPUTS
+        }
     }
 
     /// The file name, `<name>-<version>-r<rev>.buildinfo.json`, with
@@ -348,23 +380,15 @@ impl Buildinfo {
         }
     }
 
-    /// Whether two buildinfos record the same build: everything but
-    /// [`Buildinfo::host`] and [`Buildinfo::recipe_repos`] is equal.
+    /// Whether two buildinfos record the same build, ignoring the host,
+    /// repository provenance and wire format.
     pub fn same_build(&self, other: &Self) -> bool {
         Self {
+            format: other.format,
             host: other.host.clone(),
             recipe_repos: other.recipe_repos.clone(),
             ..self.clone()
         } == *other
-    }
-}
-
-/// The format a buildinfo is written in: [`BUILDINFO_FORMAT`] when it
-/// records the recipe inputs, and format 2 otherwise.
-fn written_format(recipe_inputs: Option<&Blake3Hash>) -> u32 {
-    match recipe_inputs {
-        Some(_) => BUILDINFO_FORMAT,
-        None => WITHOUT_RECIPE_INPUTS,
     }
 }
 

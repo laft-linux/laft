@@ -14,6 +14,7 @@ fn package_of(file: &Path, buildinfo: &Path) -> PackageFile {
     PackageFile {
         path: file.to_path_buf(),
         buildinfo: buildinfo.to_path_buf(),
+        built_now: true,
     }
 }
 
@@ -87,7 +88,7 @@ fn write_package_encoded(
     let buildinfo = out.join(format!("{}.buildinfo.json", identity.file_name()));
     let id = manifest.store_id();
     let info = laft_build::Buildinfo {
-        format: laft_build::BUILDINFO_FORMAT,
+        format: 3,
         package: laft_build::BuiltPackage {
             name: meta.name.clone(),
             version: meta.version.clone(),
@@ -509,6 +510,7 @@ fn a_symlink_at_a_package_path_is_refused() {
             &[PackageFile {
                 path: link.clone(),
                 buildinfo: link,
+                built_now: true,
             }],
             &[],
             &Publication::default(),
@@ -595,6 +597,7 @@ fn a_fifo_at_a_package_path_is_refused_without_hanging() {
                     &[PackageFile {
                         path: path.clone(),
                         buildinfo: path,
+                        built_now: true,
                     }],
                     &[],
                     &Publication::default(),
@@ -649,6 +652,7 @@ fn a_corrupt_package_is_refused_and_nothing_is_added() {
             &[PackageFile {
                 path: file.clone(),
                 buildinfo: file,
+                built_now: true,
             }],
             &[],
             &Publication::default(),
@@ -674,6 +678,7 @@ fn sourced_package(
             name: name.parse().unwrap(),
             commit: None,
             dirty: true,
+            overlay: None,
         })
         .collect();
     fs::write(&buildinfo, info.to_json()).unwrap();
@@ -803,6 +808,34 @@ fn changed_overlay_inputs_refresh_buildinfo_for_the_same_store_id() {
 }
 
 #[test]
+fn only_a_new_build_refreshes_overlay_identity_for_the_same_store_id() {
+    let dir = laft_test::tempdir();
+    let local = Local::of(dir.path());
+    let meta = meta("mesa");
+    let (mut old, id) = sourced_package(&meta, &dir.path().join("old"), &["mine"], b"same inputs");
+    let (new, same_id) = sourced_package(&meta, &dir.path().join("new"), &["mine"], b"same inputs");
+    assert_eq!(id, same_id);
+    let mut info = Buildinfo::from_json(&fs::read(&new.buildinfo).unwrap()).unwrap();
+    info.recipe_repos[0].overlay = Some(laft_build::OverlayIdentity::Tree {
+        blake3: Blake3Hash::of(b"captured tree"),
+    });
+    info.recipe_repos[0].dirty = false;
+    let new_info = info.to_json();
+    fs::write(&new.buildinfo, &new_info).unwrap();
+    local
+        .add(std::slice::from_ref(&old), &[], &publication())
+        .unwrap();
+    let index = fs::read(local.entry()).unwrap();
+    let route = [expected(&meta, Some(b"same inputs"))];
+    local.add(&[new], &route, &publication()).unwrap();
+    assert_eq!(fs::read(local.buildinfo_path(id)).unwrap(), new_info);
+    old.built_now = false;
+    local.add(&[old], &route, &publication()).unwrap();
+    assert_eq!(fs::read(local.buildinfo_path(id)).unwrap(), new_info);
+    assert_eq!(fs::read(local.entry()).unwrap(), index);
+}
+
+#[test]
 fn conflicting_results_in_one_batch_do_not_write_pool_files() {
     let dir = laft_test::tempdir();
     let local = Local::of(dir.path());
@@ -883,6 +916,7 @@ fn relisting_a_retained_store_id_preserves_its_pool_digest() {
         name: "core".parse().unwrap(),
         commit: None,
         dirty: true,
+        overlay: None,
     });
     fs::write(&first.buildinfo, info.to_json()).unwrap();
     local

@@ -319,10 +319,20 @@ impl Env {
         mode: SyncMode,
         lock: Option<&Lock>,
     ) -> Result<(Loaded, Vec<RepoIndex>, overlays::ViewMerges), Failure> {
+        self.load_with_staged_overlays(mode, lock, None)
+    }
+
+    /// Loads configuration against the overlay capture retained by apply.
+    pub(crate) fn load_with_staged_overlays(
+        &self,
+        mode: SyncMode,
+        lock: Option<&Lock>,
+        stage: Option<&mut overlays::Stage>,
+    ) -> Result<(Loaded, Vec<RepoIndex>, overlays::ViewMerges), Failure> {
         let started = std::time::Instant::now();
         let discovery = self.discover()?;
         let indexes = self.indexes(discovery.repos(), mode, lock)?;
-        let overlays = overlays::open_enabled(self, &discovery, mode, lock)?;
+        let overlays = overlays::open_enabled_with_stage(self, &discovery, mode, lock, stage)?;
         let options = config_options(&discovery, &indexes, &overlays)?;
         let prepared = discovery.prepare(&options)?;
         let merged = if overlays.is_empty() {

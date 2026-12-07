@@ -248,6 +248,9 @@ pub(crate) struct Planning {
     /// A per-invocation resident store policy supplied by the build runner.
     #[arg(long, hide = true, value_name = "FILE")]
     pub(crate) store_admission: Option<PathBuf>,
+    /// Content evidence for captured named roots supplied by the build runner.
+    #[arg(long = "overlay-identity", hide = true, value_name = "NAME=JSON")]
+    pub(crate) overlay_identities: Vec<String>,
     /// Build the named packages even when they are up to date.
     #[arg(long)]
     pub(crate) rebuild: bool,

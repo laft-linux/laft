@@ -62,6 +62,8 @@ pub(crate) struct PackageFile {
     pub(crate) path: PathBuf,
     /// The buildinfo file, which names the outputs of the build.
     pub(crate) buildinfo: PathBuf,
+    /// Whether the current invocation reports a new build rather than a cache hit.
+    pub(crate) built_now: bool,
 }
 
 /// A package the current build must have emitted before it can be published.
@@ -376,7 +378,7 @@ impl Local {
                     if replace
                         && !previous_info
                             .as_ref()
-                            .is_some_and(|old| same_recipe(old, &info))
+                            .is_some_and(|old| same_recipe(old, &info, package.built_now))
                     {
                         writes.push((target, info_bytes));
                     }
@@ -735,12 +737,14 @@ fn signed(path: &Path) -> PathBuf {
     PathBuf::from(format!("{}{SIG}", path.display()))
 }
 
-fn same_recipe(a: &Buildinfo, b: &Buildinfo) -> bool {
+fn same_recipe(a: &Buildinfo, b: &Buildinfo, built_now: bool) -> bool {
     a.recipe_inputs == b.recipe_inputs
-        && a.recipe_repos
-            .iter()
-            .map(|repo| &repo.name)
-            .eq(b.recipe_repos.iter().map(|repo| &repo.name))
+        && a.recipe_repos.iter().zip(&b.recipe_repos).all(|(a, b)| {
+            a.name == b.name
+                && (!built_now
+                    || (a.overlay == b.overlay && (a.overlay.is_none() || a.dirty == b.dirty)))
+        })
+        && a.recipe_repos.len() == b.recipe_repos.len()
 }
 
 /// The index of a repository that has nothing in it yet.

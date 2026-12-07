@@ -25,6 +25,17 @@ impl Blake3Hash {
         Self(*blake3::hash(data).as_bytes())
     }
 
+    /// Hashes all bytes read from `reader` without loading the entire input into memory.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first error from `reader`.
+    pub fn read(mut reader: impl std::io::Read) -> std::io::Result<Self> {
+        let mut hasher = blake3::Hasher::new();
+        std::io::copy(&mut reader, &mut hasher)?;
+        Ok(Self(*hasher.finalize().as_bytes()))
+    }
+
     /// Wraps a hash computed elsewhere, for example by a streaming hasher.
     pub fn from_bytes(bytes: [u8; 32]) -> Self {
         Self(bytes)

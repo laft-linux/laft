@@ -337,7 +337,9 @@ pub(crate) fn apply(env: &Env, request: &Request) -> Result<u8, Failure> {
     } else {
         SyncMode::IfStale
     };
-    let (loaded, mut indexes, merged) = env.load_with_indexes(mode, Some(&lock))?;
+    let mut stage = crate::overlays::Stage::default();
+    let (loaded, mut indexes, merged) =
+        env.load_with_staged_overlays(mode, Some(&lock), Some(&mut stage))?;
     let rebuild = request.rebuild.select(&loaded);
     let active = env.active()?.map(|n| env.generation(n)).transpose()?;
     let installed = InstalledMetas::of(&env.root, active.as_ref());
@@ -405,7 +407,8 @@ pub(crate) fn apply(env: &Env, request: &Request) -> Result<u8, Failure> {
         let built = crate::builds::run(
             env,
             &requests,
-            crate::builds::Sources::new(&planned.snapshots, planned.routes),
+            crate::builds::Sources::new(&planned.snapshots, planned.routes)
+                .with_overlay_stage(&stage),
             &indexes,
             &config.build,
             &planned.loaded.options,

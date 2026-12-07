@@ -1,3 +1,5 @@
+use serde_json::{Value, json};
+
 use super::*;
 use crate::test_support::recipe;
 use crate::{Fetch, Source, Vendor};
@@ -40,6 +42,7 @@ fn ripgrep() -> Buildinfo {
         name: "core".parse().expect("a name"),
         commit: Some("4be1".into()),
         dirty: false,
+        overlay: None,
     }];
     info.build_view = vec![ViewPackage {
         name: "pcre2".parse().expect("a name"),
@@ -91,10 +94,10 @@ fn legacy(format: u32) -> String {
 #[test]
 fn other_formats_and_unknown_fields_are_refused() {
     let json = String::from_utf8(ripgrep().to_json()).expect("UTF-8");
-    let newer = json.replacen("\"format\":3", "\"format\":4", 1);
+    let newer = json.replacen("\"format\":3", "\"format\":5", 1);
     assert!(matches!(
         Buildinfo::from_json(newer.as_bytes()),
-        Err(BuildinfoError::Format(4))
+        Err(BuildinfoError::Format(5))
     ));
     let extra = json.replacen("{", "{\"extra\":1,", 1);
     assert!(matches!(
@@ -125,7 +128,7 @@ fn legacy_buildinfos_keep_their_string_commits_and_write_format_2() {
 }
 
 #[test]
-fn format_3_and_only_format_3_records_the_recipe_inputs() {
+fn format_3_requires_recipe_inputs_and_older_formats_do_not_allow_them() {
     let info = ripgrep();
     let json = String::from_utf8(info.to_json()).unwrap();
     assert!(json.contains("\"format\":3"), "{json}");
@@ -144,6 +147,78 @@ fn format_3_and_only_format_3_records_the_recipe_inputs() {
         Buildinfo::from_json(early.as_bytes()),
         Err(BuildinfoError::Json(_))
     ));
+}
+
+#[test]
+fn format_4_writes_typed_overlay_content_evidence_and_recipe_inputs() {
+    let mut info = ripgrep();
+    let hash = Blake3Hash::of(b"overlay");
+    for (kind, identity) in [
+        ("tree", OverlayIdentity::Tree { blake3: hash }),
+        ("snapshot", OverlayIdentity::Snapshot { blake3: hash }),
+    ] {
+        info.recipe_repos.push(RepoState {
+            name: "overlay".parse().unwrap(),
+            commit: None,
+            dirty: true,
+            overlay: Some(identity),
+        });
+        let json = info.to_json();
+        let written: Value = serde_json::from_slice(&json).unwrap();
+        assert_eq!(written["format"], 4);
+        assert_eq!(written["recipe_inputs"], json!(info.recipe_inputs));
+        assert!(written["recipe_repos"][0].get("overlay").is_none());
+        assert_eq!(
+            written["recipe_repos"][1]["overlay"],
+            json!({"kind": kind, "blake3": hash})
+        );
+        let read = Buildinfo::from_json(&json).unwrap();
+        assert_eq!(read.recipe_repos, info.recipe_repos);
+        assert_eq!(read.to_json(), json);
+        assert!(ripgrep().same_build(&read));
+        info.recipe_repos.pop();
+    }
+}
+
+#[test]
+fn build_reader_rejects_misversioned_or_malformed_overlay_evidence() {
+    let valid = json!({"kind": "tree", "blake3": Blake3Hash::of(b"overlay")});
+    let mut info: Value = serde_json::from_slice(&ripgrep().to_json()).unwrap();
+    let rejects = |value: &Value| {
+        assert!(
+            matches!(
+                Buildinfo::from_json(&serde_json::to_vec(value).unwrap()),
+                Err(BuildinfoError::Json(_))
+            ),
+            "{value}"
+        );
+    };
+    info["recipe_repos"][0]["overlay"] = valid.clone();
+    rejects(&info);
+    info.as_object_mut().unwrap().remove("recipe_inputs");
+    for format in [1, 2, 4] {
+        info["format"] = json!(format);
+        rejects(&info);
+    }
+    info["recipe_inputs"] = json!(Blake3Hash::of(b"recipe"));
+    for overlay in [
+        json!(null),
+        json!("tree"),
+        json!(["tree", valid["blake3"]]),
+        json!({"kind": "tree"}),
+        json!({"blake3": valid["blake3"]}),
+        json!({"kind": "commit", "blake3": valid["blake3"]}),
+        json!({"kind": "snapshot", "blake3": "b3:short"}),
+        json!({"kind": "tree", "blake3": valid["blake3"], "extra": true}),
+    ] {
+        info["recipe_repos"][0]["overlay"] = overlay;
+        rejects(&info);
+    }
+    info["recipe_repos"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("overlay");
+    rejects(&info);
 }
 
 #[test]

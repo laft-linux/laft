@@ -1,16 +1,15 @@
-//! Feeds arbitrary bytes to source extraction as a tar or zip archive and
-//! checks that nothing lands outside the source tree.
+//! Feeds arbitrary bytes to source extraction or to normalized recipe
+//! extraction and checks that nothing lands outside the destination tree.
 //!
-//! The first input byte picks the format and whether one leading component
-//! is stripped. The source tree sits one level below a directory that
-//! must hold nothing else afterwards, so an entry that escapes is caught
-//! there instead of reaching the rest of the system.
+//! The first byte picks the extractor and, for sources, whether to strip
+//! a leading component. The destination sits below a directory that must
+//! hold nothing else afterwards, so an escaping entry is caught there.
 
 #![no_main]
 
 use std::fs;
 
-use laft_build::{Fetch, Source, unpack};
+use laft_build::{Fetch, Source, unpack, unpack_plain_normalized_tarball};
 use laft_core::Sha256Hash;
 use libfuzzer_sys::fuzz_target;
 
@@ -18,7 +17,12 @@ fuzz_target!(|data: &[u8]| {
     let Some((&choice, archive)) = data.split_first() else {
         return;
     };
-    let file = if choice & 1 == 0 { "x.tar" } else { "x.zip" };
+    let normalized = choice & 4 != 0;
+    let file = if normalized || choice & 1 == 0 {
+        "x.tar"
+    } else {
+        "x.zip"
+    };
     let source = Source {
         label: "main".to_owned(),
         fetch: Fetch::Url {
@@ -37,7 +41,11 @@ fuzz_target!(|data: &[u8]| {
     let (src, scratch) = (outer.join("src"), outer.join("scratch"));
     fs::create_dir_all(&src).expect("the source tree can be created");
     fs::create_dir_all(&scratch).expect("the scratch directory can be created");
-    let _ = unpack(&source, &path, &src, &scratch);
+    if normalized {
+        let _ = unpack_plain_normalized_tarball(&path, &src);
+    } else {
+        let _ = unpack(&source, &path, &src, &scratch);
+    }
     let mut names: Vec<_> = fs::read_dir(&outer)
         .expect("the outer directory is readable")
         .map(|e| e.expect("the outer directory is readable").file_name())

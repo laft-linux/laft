@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use laft_core::{Name, OptionValue, Variant};
+use laft_core::{Name, OptionValue, OverlayIdentity, Variant};
 use laft_index::OptionDecl;
 use stav::{
     AttrPath, Checked, Diagnostic, FileDiagnostic, ImportRoot, Limits, RootSpec, Span, Value,
@@ -124,6 +124,7 @@ pub struct PublishSet {
 pub struct Repos {
     repos: Vec<RecipeRepo>,
     named: BTreeSet<Name>,
+    overlay_identities: BTreeMap<Name, Option<OverlayIdentity>>,
     packages: BTreeMap<Name, Vec<usize>>,
 }
 
@@ -213,6 +214,33 @@ impl Repos {
         )
     }
 
+    /// Attaches a trusted runner's content evidence for explicitly named overlay roots.
+    /// This overrides VCS inspection for those roots. The runner must verify the
+    /// identities and protect the recipe trees it attaches them to. A `None`
+    /// entry reports that an overlay could not be captured and leaves it dirty
+    /// with no commit or content identity.
+    ///
+    /// # Errors
+    ///
+    /// Returns `R004` if a name is not an explicitly named root.
+    pub fn with_overlay_identities(
+        mut self,
+        identities: BTreeMap<Name, Option<OverlayIdentity>>,
+    ) -> Result<Self, Error> {
+        if let Some(name) = identities.keys().find(|name| !self.named.contains(*name)) {
+            return Err(Error::Problems(vec![Problem::new(
+                "R004",
+                format!("overlay evidence for {name} needs an explicitly named recipe root"),
+            )]));
+        }
+        self.overlay_identities = identities;
+        Ok(self)
+    }
+
+    pub(crate) fn overlay_identity(&self, name: &Name) -> Option<&Option<OverlayIdentity>> {
+        self.overlay_identities.get(name)
+    }
+
     pub(crate) fn reopen(&self) -> Result<Self, Error> {
         Self::open_ordered(
             self.repos
@@ -247,6 +275,7 @@ impl Repos {
             Ok(Self {
                 repos,
                 named,
+                overlay_identities: BTreeMap::new(),
                 packages,
             })
         } else {

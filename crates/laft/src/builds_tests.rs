@@ -1960,7 +1960,7 @@ fn buildinfo_of(
     file: &str,
 ) -> laft_build::Buildinfo {
     laft_build::Buildinfo {
-        format: laft_build::BUILDINFO_FORMAT,
+        format: 3,
         package: laft_build::BuiltPackage {
             name: meta.name.clone(),
             version: meta.version.clone(),
@@ -2008,7 +2008,11 @@ fn output_pair(out: &Path, entry: &laft_index::IndexEntry, repo: &Path) -> Packa
         buildinfo_of(&entry.meta, entry.id, &filename).to_json(),
     )
     .expect("writable");
-    PackageFile { path, buildinfo }
+    PackageFile {
+        path,
+        buildinfo,
+        built_now: true,
+    }
 }
 
 #[test]
@@ -4567,6 +4571,7 @@ fn disabled_overlays_hide_stale_runner_artifacts_without_masking_ordinary_offers
             name: "retired-overlay".parse().unwrap(),
             commit: None,
             dirty: true,
+            overlay: None,
         });
         write_new(
             &local_repo.join(format!("buildinfo/{}.json", entry.id)),

@@ -12,6 +12,7 @@
 mod account;
 mod base32;
 mod boot_state;
+mod buildinfo;
 mod caps;
 mod cjson;
 mod dep;
@@ -35,6 +36,7 @@ pub use boot_state::{
     BOOT_STATE_VERSION, BootEvent, BootEventKind, BootState, BootStateError, BootTrial,
     MAX_BOOT_EVENTS,
 };
+pub use buildinfo::{BUILDINFO_FORMAT, OverlayIdentity};
 pub use caps::FileCapabilities;
 pub use cjson::{CanonicalJsonError, to_canonical_json, to_config_json};
 pub use dep::{Constraint, Constraints, Dep, Op, PcName, Provide, Soname, VersionReq};

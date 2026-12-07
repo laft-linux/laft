@@ -82,3 +82,45 @@ fn reader_accepts_legacy_strings_and_nullable_current_commits() {
         }
     }
 }
+
+#[test]
+fn publication_reader_requires_well_formed_overlay_evidence_only_in_format_4() {
+    let hash = Blake3Hash::of(b"overlay");
+    let mut info = json!({
+        "format": 4,
+        "recipe_inputs": Blake3Hash::of(b"recipe"),
+        "outputs": [],
+        "recipe_repos": [{"commit": null, "dirty": false}],
+    });
+    let read = |value: &Value| Buildinfo::from_json(&serde_json::to_vec(value).unwrap());
+    assert!(read(&info).is_err(), "{info}");
+    for kind in ["tree", "snapshot"] {
+        info["recipe_repos"][0]["overlay"] = json!({"kind": kind, "blake3": hash});
+        assert!(read(&info).unwrap().dirty(), "{info}");
+    }
+    for overlay in [
+        json!(null),
+        json!("tree"),
+        json!(["tree", hash]),
+        json!({"kind": "snapshot"}),
+        json!({"blake3": hash}),
+        json!({"kind": "commit", "blake3": hash}),
+        json!({"kind": "tree", "blake3": "b3:short"}),
+        json!({"kind": "tree", "blake3": hash, "extra": true}),
+    ] {
+        info["recipe_repos"][0]["overlay"] = overlay;
+        assert!(read(&info).is_err(), "{info}");
+    }
+    info["recipe_repos"][0] = json!({
+        "commit": "a".repeat(40), "dirty": false,
+        "overlay": {"kind": "tree", "blake3": hash},
+    });
+    assert!(!read(&info).unwrap().dirty(), "{info}");
+    info["format"] = json!(3);
+    assert!(read(&info).is_err(), "{info}");
+    info.as_object_mut().unwrap().remove("recipe_inputs");
+    for format in [1, 2, 4] {
+        info["format"] = json!(format);
+        assert!(read(&info).is_err(), "{info}");
+    }
+}

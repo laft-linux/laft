@@ -8,6 +8,7 @@ use crate::{Recipe, RecipeRepo, RepoState, Repos};
 
 /// Repository state held across reevaluation and copying of recipe inputs.
 pub(crate) struct RecipeCapture<'a> {
+    repos: &'a Repos,
     contributors: Vec<&'a RecipeRepo>,
     states: Vec<RepoState>,
     warned: Vec<bool>,
@@ -22,7 +23,8 @@ impl RecipeCapture<'_> {
             .zip(&mut self.states)
             .zip(&mut self.warned)
         {
-            if *state != capture(repo, warned) {
+            if self.repos.overlay_identity(&repo.name).is_none() && *state != capture(repo, warned)
+            {
                 state.dirty = true;
             }
         }
@@ -48,7 +50,19 @@ pub(crate) fn capture_recipe<'a>(repos: &'a Repos, recipe: &Recipe) -> RecipeCap
     let mut states: Vec<_> = contributors
         .iter()
         .zip(&mut warned)
-        .map(|(repo, warned)| capture(repo, warned))
+        .map(|(repo, warned)| {
+            if let Some(identity) = repos.overlay_identity(&repo.name) {
+                let overlay = recipe.recipe_inputs.and(*identity);
+                RepoState {
+                    name: repo.name.clone(),
+                    commit: None,
+                    dirty: overlay.is_none(),
+                    overlay,
+                }
+            } else {
+                capture(repo, warned)
+            }
+        })
         .collect();
     let matches = repos
         .reopen()
@@ -66,6 +80,7 @@ pub(crate) fn capture_recipe<'a>(repos: &'a Repos, recipe: &Recipe) -> RecipeCap
         }
     }
     RecipeCapture {
+        repos,
         contributors,
         states,
         warned,
@@ -86,6 +101,7 @@ fn capture(repo: &RecipeRepo, warned: &mut bool) -> RepoState {
         name: repo.name.clone(),
         commit,
         dirty,
+        overlay: None,
     }
 }
 

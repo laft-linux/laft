@@ -184,6 +184,7 @@ pub use exec::{DEFAULT_TIMEOUT, Executor};
 pub use extract::unpack;
 pub use graph::{BuildGraph, Deps, Item, Scanned};
 pub use host::interfaces;
+pub use laft_core::OverlayIdentity;
 pub use lock::{LOCK_ENV, RootLock};
 pub use plan::{
     BuildRecord, Built, Cutoff, Dirtied, KeyInputs, LinkInput, Schedule, StaticInput, Trigger,
@@ -202,7 +203,7 @@ pub use stage::{
     Install, Place, Stage, StageEvent, StageOptions, StageState, Step, Work, run_stage,
 };
 pub use target::{ARCH, CPU, GNU_TRIPLE, MUSL_TRIPLE, SYSROOT, Target};
-pub use vendor::{normalized_tarball, unpack_normalized_tarball};
+pub use vendor::{normalized_tarball, unpack_normalized_tarball, unpack_plain_normalized_tarball};
 pub use view::{OptionContext, ViewOptions};
 
 /// Diagnostics about Stav files, with the names and texts of the files

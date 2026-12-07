@@ -30,8 +30,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
-use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+use std::io::{Read, Write};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -156,6 +156,7 @@ pub(crate) struct Sources<'a> {
     snapshots: &'a SnapshotMap,
     /// The routes and name ownership of the enabled overlays.
     overlays: overlays::ViewRoutes<'a>,
+    overlay_stage: Option<&'a overlays::Stage>,
     /// Restrictions common to every group in this round.
     admission: view::StoreAdmission,
     /// Raw published overlay evidence, before exceptions for ordinary offers.
@@ -174,10 +175,17 @@ impl<'a> Sources<'a> {
         Self {
             snapshots,
             overlays,
+            overlay_stage: None,
             admission,
             classified: BTreeSet::new(),
             allowed: BTreeMap::new(),
         }
+    }
+
+    /// Supplies captured overlay identities for this apply, not resolver evidence.
+    pub(crate) fn with_overlay_stage(mut self, stage: &'a overlays::Stage) -> Self {
+        self.overlay_stage = Some(stage);
+        self
     }
 
     #[cfg(test)]
@@ -1151,19 +1159,7 @@ impl<'a> Run<'a> {
                 parent.display()
             ))
         };
-        // In a privileged run the child can read, but must not be able to
-        // replace, the file in the system root's Laft directory.
-        let directory = fs::symlink_metadata(&parent).map_err(|e| failure(&e))?;
-        if !directory.is_dir() {
-            return Err(failure(
-                &"the policy directory must be a directory, not a symbolic link",
-            ));
-        }
-        if directory.uid() != rustix::process::geteuid().as_raw() || directory.mode() & 0o022 != 0 {
-            return Err(failure(
-                &"the policy directory must be owned by the caller and not writable by its group or others",
-            ));
-        }
+        check_build_staging_parent(&parent).map_err(|e| failure(&e))?;
         let bytes = policy.to_json().map_err(|e| failure(&e))?;
         let mut file = tempfile::Builder::new()
             .prefix(".build-admission-")
@@ -1216,6 +1212,17 @@ impl<'a> Run<'a> {
         arguments.push("build".into());
         if let Some(file) = admission {
             arguments.extend(["--store-admission".into(), file.into()]);
+        }
+        if let Some(stage) = self.sources.overlay_stage {
+            for (name, path) in roots {
+                if let Some(identity) = stage.identity(name, path) {
+                    let evidence = serde_json::json!(identity);
+                    arguments.extend([
+                        "--overlay-identity".into(),
+                        format!("{name}={evidence}").into(),
+                    ]);
+                }
+            }
         }
         if !retry.is_empty() {
             arguments.push("--rebuild".into());
@@ -1286,6 +1293,7 @@ impl<'a> Run<'a> {
                 pairs.push(PackageFile {
                     path: self.output_file(root, name)?,
                     buildinfo: buildinfo.clone(),
+                    built_now: true,
                 });
             }
         }
@@ -1354,6 +1362,7 @@ impl<'a> Run<'a> {
             pairs.push(PackageFile {
                 path: self.output_file(root, name)?,
                 buildinfo: path.clone(),
+                built_now: false,
             });
         }
         Ok(Some(pairs))
@@ -1824,6 +1833,58 @@ fn satisfies(meta: &laft_pkg::Meta, dep: &Dep) -> bool {
     }
 }
 
+/// Ensures the build account cannot replace a staging directory or policy file.
+pub(crate) fn check_build_staging_parent(path: &Path) -> std::io::Result<()> {
+    let directory = fs::symlink_metadata(path)?;
+    if !directory.is_dir()
+        || directory.uid() != rustix::process::geteuid().as_raw()
+        || directory.mode() & 0o022 != 0
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "the staging parent must be a directory owned by the caller and not writable by its group or others",
+        ));
+    }
+    Ok(())
+}
+
+/// Lets the build account traverse a staging directory without giving it write access.
+pub(crate) fn expose_overlay_stage(dir: &Path) -> std::io::Result<()> {
+    if rustix::process::getuid().is_root() {
+        let gid = rustix::process::Gid::from_raw(BUILD_GID);
+        match rustix::fs::chown(dir, None, Some(gid)) {
+            Ok(()) => fs::set_permissions(dir, fs::Permissions::from_mode(0o710))?,
+            Err(rustix::io::Errno::INVAL) => (), // No build group mapped in a user namespace.
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
+}
+
+/// Makes a fresh recipe tree readable to the build account, without granting it write access.
+pub(crate) fn protect_overlay_tree(dir: &Path) -> Result<(), Failure> {
+    fn protect(dir: &Path) -> std::io::Result<()> {
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o755))?;
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let meta = entry.metadata()?;
+            if meta.is_dir() {
+                protect(&entry.path())?;
+            } else if meta.is_file() {
+                let mode = (meta.mode() & 0o711) | 0o444;
+                fs::set_permissions(entry.path(), fs::Permissions::from_mode(mode))?;
+            }
+        }
+        Ok(())
+    }
+    protect(dir).map_err(|e| {
+        Failure::general(format!(
+            "{}: cannot protect captured overlay recipes: {e}",
+            dir.display()
+        ))
+    })
+}
+
 /// Fetches the recipe snapshot `snapshot` of the repository `repo` and
 /// unpacks it into the recipe cache, unless that already happened, and
 /// returns the bytes it downloaded. `subject` names the repository in
@@ -1847,20 +1908,28 @@ pub(crate) fn unpack_snapshot(
     if dir.is_dir() {
         return Ok(0);
     }
+    let archive = fetch_snapshot(env, indexes, repo, snapshot, subject)?;
+    unpack_snapshot_cache(&dir, &archive)?;
+    Ok(snapshot.size)
+}
+
+fn unpack_snapshot_cache(dir: &Path, archive: &Path) -> Result<(), Failure> {
+    if dir.is_dir() {
+        return Ok(());
+    }
     let staging = dir.with_file_name(format!(
         "{}.part",
         dir.file_name().and_then(|n| n.to_str()).unwrap_or_default()
     ));
     let _ = fs::remove_dir_all(&staging);
-    let archive = fetch_snapshot(env, indexes, repo, snapshot, subject)?;
-    if let Err(e) = laft_build::unpack_normalized_tarball(&archive, &staging) {
+    if let Err(e) = laft_build::unpack_normalized_tarball(archive, &staging) {
         let _ = fs::remove_dir_all(&staging);
         return Err(Failure::new(
             exit::FAILURE,
             format!("{}: {e}", dir.display()),
         ));
     }
-    if let Err(e) = fs::rename(&staging, &dir) {
+    if let Err(e) = fs::rename(&staging, dir) {
         let _ = fs::remove_dir_all(&staging);
         if !dir.is_dir() {
             return Err(Failure::new(
@@ -1869,8 +1938,41 @@ pub(crate) fn unpack_snapshot(
             ));
         }
     }
-    readable_by_build_account(&dir)?;
-    Ok(snapshot.size)
+    readable_by_build_account(dir)
+}
+
+/// Stages a fresh extraction from protected, verified archive bytes. The
+/// legacy extracted cache is maintained for queries, but never used here.
+pub(crate) fn capture_overlay_snapshot(
+    env: &Env,
+    indexes: &[RepoIndex],
+    repo: &Name,
+    snapshot: &laft_index::RecipeSnapshot,
+    archive: &mut tempfile::NamedTempFile,
+    dest: &Path,
+) -> Result<(), Failure> {
+    let subject = format!("overlay {repo}");
+    let cache = fetch_snapshot(env, indexes, repo, snapshot, &subject)?;
+    let mut capture = || -> std::io::Result<bool> {
+        let mut source =
+            snapshot_file(&cache, snapshot.size)?.take(snapshot.size.saturating_add(1));
+        if std::io::copy(&mut source, archive.as_file_mut())? != snapshot.size {
+            return Ok(false);
+        }
+        Ok(Blake3Hash::read(archive.reopen()?)? == snapshot.blake3)
+    };
+    if !capture().map_err(|e| {
+        Failure::general(format!(
+            "{subject}: cannot capture its recipe snapshot: {e}"
+        ))
+    })? {
+        return Err(Failure::general(format!(
+            "{subject}: its recipe snapshot changed during capture"
+        )));
+    }
+    laft_build::unpack_normalized_tarball(archive.path(), dest)
+        .map_err(|e| Failure::general(format!("{subject}: {e}")))?;
+    unpack_snapshot_cache(&snapshot_dir(env, &snapshot.blake3), archive.path())
 }
 
 /// The downloaded, hash-checked archive of the recipe snapshot
@@ -1934,9 +2036,24 @@ fn fetch_snapshot(
 
 /// Whether `path` has the size and hash `snapshot` names.
 fn verified(path: &Path, snapshot: &laft_index::RecipeSnapshot) -> bool {
-    fs::read(path).is_ok_and(|bytes| {
-        bytes.len() as u64 == snapshot.size && Blake3Hash::of(&bytes) == snapshot.blake3
-    })
+    snapshot_file(path, snapshot.size)
+        .and_then(|file| Blake3Hash::read(file.take(snapshot.size.saturating_add(1))))
+        .is_ok_and(|digest| digest == snapshot.blake3)
+}
+
+fn snapshot_file(path: &Path, size: u64) -> std::io::Result<fs::File> {
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags((rustix::fs::OFlags::NONBLOCK | rustix::fs::OFlags::NOFOLLOW).bits() as i32)
+        .open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.len() != size {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "unexpected snapshot size or file type",
+        ));
+    }
+    Ok(file)
 }
 
 /// The directory the unpacked snapshot `blake3` lives in, below the

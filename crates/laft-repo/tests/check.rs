@@ -719,7 +719,8 @@ fn ci003_buildinfo_of_another_format_or_without_recipe_state() {
     let output = serde_json::json!([{"id": id}]);
     let buildinfo = repo.join(format!("buildinfo/{id}.json"));
     for written in [
-        serde_json::json!({"format": 4, "recipe_inputs": "b3:aaaa", "recipe_repos": [{"dirty": false, "commit": "a".repeat(40)}], "outputs": output}),
+        serde_json::json!({"format": 5, "recipe_repos": [{"dirty": false, "commit": "a".repeat(40)}], "outputs": output}),
+        serde_json::json!({"format": 4, "recipe_inputs": laft_core::Blake3Hash::of(b"recipe"), "recipe_repos": [{"dirty": false, "commit": "a".repeat(40)}], "outputs": output}),
         serde_json::json!({"format": 3, "recipe_repos": [{"dirty": false, "commit": "a".repeat(40)}], "outputs": output}),
         serde_json::json!({"format": 1, "outputs": output}),
         serde_json::json!({"format": 1, "recipe_repos": [{"name": "core"}], "outputs": output}),

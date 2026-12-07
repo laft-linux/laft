@@ -6,6 +6,7 @@ mod support;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use laft_core::Blake3Hash;
 use serde_json::{Value, json};
 use support::{at, entry, fails, fixture, ok, pkg, read_index, run, s};
 
@@ -27,6 +28,13 @@ fn evidence(path: &Path, format: u32, repos: Value, bootstrap: bool) {
     )
     .expect("the temporary fixture is valid and accessible");
     info["format"] = json!(format);
+    if format >= 3 {
+        info["recipe_inputs"] = json!(Blake3Hash::of(b"recipe"));
+    } else {
+        info.as_object_mut()
+            .expect("buildinfo fixture is an object")
+            .remove("recipe_inputs");
+    }
     info["recipe_repos"] = repos;
     info["bootstrap"] = json!(bootstrap);
     fs::write(path, info.to_string()).expect("the temporary fixture is valid and accessible");
@@ -34,6 +42,15 @@ fn evidence(path: &Path, format: u32, repos: Value, bootstrap: bool) {
 
 fn repos(dirty: bool) -> Value {
     json!([{"name": "core", "commit": "a".repeat(40), "dirty": dirty}])
+}
+
+fn overlay_repo(commit: Value, dirty: bool) -> Value {
+    json!([{
+        "name": "overlay",
+        "commit": commit,
+        "dirty": dirty,
+        "overlay": {"kind": "tree", "blake3": Blake3Hash::of(b"tree")},
+    }])
 }
 
 #[test]
@@ -109,6 +126,8 @@ fn unknown_provenance_requires_allow_dirty_even_with_allow_bootstrap() {
         (1, json!([])),
         (1, json!([{"dirty": false, "commit": "short"}])),
         (2, json!([{"dirty": false, "commit": null}])),
+        (4, overlay_repo(Value::Null, false)),
+        (4, overlay_repo(json!("a".repeat(40)), true)),
         (
             2,
             json!([repos(false)[0], {"dirty": false, "commit": "g".repeat(40)}]),
@@ -359,17 +378,20 @@ fn duplicate_staged_evidence_cannot_hide_a_dirty_build() {
 
 #[test]
 fn promotion_refuses_dirty_unknown_and_bootstrap_even_with_a_permissive_report() {
-    for (states, bootstrap, clean) in [
-        (repos(false), false, true),
-        (repos(true), false, false),
-        (json!([]), false, false),
-        (json!([{"dirty": false, "commit": null}]), false, false),
-        (repos(false), true, false),
+    for (format, states, bootstrap, clean) in [
+        (2, repos(false), false, true),
+        (2, repos(true), false, false),
+        (2, json!([]), false, false),
+        (2, json!([{"dirty": false, "commit": null}]), false, false),
+        (2, repos(false), true, false),
+        (4, overlay_repo(Value::Null, false), false, false),
+        (4, overlay_repo(json!("a".repeat(40)), false), false, true),
+        (4, overlay_repo(json!("a".repeat(40)), false), true, false),
     ] {
         let dir = laft_test::tempdir();
         let out = dir.path().join("out");
         pkg("hello", "1.0").write(&out);
-        evidence(&buildinfo(&out), 2, states, bootstrap);
+        evidence(&buildinfo(&out), format, states, bootstrap);
         let repo = dir.path().join("repo");
         ok(&[
             "index",

@@ -122,7 +122,7 @@ fn the_buildinfo_of_a_recipe_carries_its_recipe_inputs() {
         },
     );
     assert_eq!(info.recipe_inputs, recipe.recipe_inputs);
-    assert_eq!(info.format, laft_build::BUILDINFO_FORMAT);
+    assert_eq!(info.format, 3);
     let read = laft_build::Buildinfo::from_json(&info.to_json()).expect("it reads back");
     assert_eq!(read.recipe_inputs, recipe.recipe_inputs);
 }

@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::io::{BufReader, BufWriter};
+use std::io::{BufReader, BufWriter, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -72,14 +72,20 @@ pub fn normalized_tarball(dir: &Path, file: &Path) -> Result<(), BuildError> {
                 // The header names the size of the open handle, so a file
                 // replaced between the open and the read never disagrees
                 // with the bytes the archive holds.
-                let content = File::open(&path).map_err(io(&path))?;
+                let content = fsx::open_beneath(dir, &rel).map_err(io(&path))?;
                 let metadata = content.metadata().map_err(io(&path))?;
                 let exec = metadata.permissions().mode() & 0o111 != 0;
                 header.set_entry_type(tar::EntryType::Regular);
                 header.set_mode(if exec { 0o755 } else { 0o644 });
                 header.set_size(metadata.len());
                 header.set_cksum();
-                builder.append(&header, content).map_err(io(file))?;
+                let mut bytes = content.take(metadata.len());
+                builder.append(&header, &mut bytes).map_err(io(file))?;
+                if bytes.limit() != 0 {
+                    return Err(io(&path)(std::io::Error::from(
+                        std::io::ErrorKind::UnexpectedEof,
+                    )));
+                }
             }
             Kind::Symlink => {
                 let target = fs::read_link(&path).map_err(io(&path))?;
@@ -156,10 +162,28 @@ const UNPACK_MAX_BYTES: u64 = 1 << 30;
 /// bound, holds an entry that is not a plain relative path or cannot be
 /// carried, or a file cannot be written.
 pub fn unpack_normalized_tarball(archive: &Path, dest: &Path) -> Result<(), BuildError> {
-    fs::create_dir_all(dest).map_err(io(dest))?;
     let file = File::open(archive).map_err(io(archive))?;
     let reader = zstd::stream::read::Decoder::new(BufReader::new(file))
         .map_err(|e| refused_io(archive, e))?;
+    unpack_tarball(reader, archive, dest)
+}
+
+/// Unpacks a plain archive written by [`normalized_tarball`] into a fresh tree.
+///
+/// # Errors
+///
+/// Returns the same path, size, entry and I/O errors as [`unpack_normalized_tarball`].
+pub fn unpack_plain_normalized_tarball(archive: &Path, dest: &Path) -> Result<(), BuildError> {
+    let file = File::open(archive).map_err(io(archive))?;
+    unpack_tarball(BufReader::new(file), archive, dest)
+}
+
+fn unpack_tarball(
+    reader: impl std::io::Read,
+    archive: &Path,
+    dest: &Path,
+) -> Result<(), BuildError> {
+    fs::create_dir_all(dest).map_err(io(dest))?;
     let mut tar = tar::Archive::new(reader);
     let entries = tar.entries().map_err(|e| refused_io(archive, e))?;
     let mut unpacked = 0u64;

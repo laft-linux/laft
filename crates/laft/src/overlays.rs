@@ -13,11 +13,12 @@
 //! overlay that has a recipe for it.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use laft_build::{Evaluation, Recipe, Report, Repos};
 use laft_config::{OptionValues, OverlaySource};
-use laft_core::{Name, OptionValue, StoreId, Variant};
+use laft_core::{Blake3Hash, Name, OptionValue, OverlayIdentity, StoreId, Variant};
 use laft_pkg::Meta;
 
 use laft_store::Lock;
@@ -400,6 +401,116 @@ pub(crate) struct Ignored {
     pub(crate) owner: Name,
 }
 
+/// Captured overlay roots, retained until every apply build and retry finishes.
+#[derive(Default)]
+pub(crate) struct Stage {
+    directory: Option<tempfile::TempDir>,
+    identities: BTreeMap<Name, (PathBuf, Option<OverlayIdentity>)>,
+}
+
+impl Stage {
+    fn directory(&mut self, env: &Env) -> Result<&Path, Failure> {
+        if self.directory.is_none() {
+            let parent = env.path("/laft");
+            let failure = |e| {
+                Failure::general(format!(
+                    "cannot stage overlay recipes in {}: {e}",
+                    parent.display()
+                ))
+            };
+            builds::check_build_staging_parent(&parent).map_err(failure)?;
+            let dir = tempfile::Builder::new()
+                .prefix(".overlay-recipes-")
+                .tempdir_in(&parent)
+                .map_err(failure)?;
+            builds::expose_overlay_stage(dir.path()).map_err(failure)?;
+            self.directory = Some(dir);
+        }
+        Ok(self
+            .directory
+            .as_ref()
+            .expect("a staging directory was opened")
+            .path())
+    }
+
+    /// Looks up evidence only by the exact captured tree passed to the builder.
+    pub(crate) fn identity(&self, name: &Name, path: &Path) -> Option<&Option<OverlayIdentity>> {
+        self.identities
+            .get(name)
+            .and_then(|(root, identity)| (root == path).then_some(identity))
+    }
+
+    fn paths(
+        &mut self,
+        env: &Env,
+        name: &Name,
+    ) -> Result<(tempfile::NamedTempFile, PathBuf), Failure> {
+        let dir = self.directory(env)?;
+        let archive = tempfile::NamedTempFile::new_in(dir).map_err(|e| {
+            Failure::general(format!(
+                "overlay {name}: cannot stage its recipe archive: {e}"
+            ))
+        })?;
+        Ok((archive, dir.join(name.as_str())))
+    }
+
+    fn path(&mut self, env: &Env, name: &Name, path: &Path) -> Result<Overlay, Failure> {
+        let (archive, tree) = self.paths(env, name)?;
+        let captured = (|| -> Result<_, Failure> {
+            let failure = |e| Failure::general(format!("overlay {name}: {e}"));
+            laft_build::normalized_tarball(path, archive.path()).map_err(failure)?;
+            laft_build::unpack_plain_normalized_tarball(archive.path(), &tree).map_err(failure)?;
+            builds::protect_overlay_tree(&tree)?;
+            let hash = fs::File::open(archive.path())
+                .and_then(Blake3Hash::read)
+                .map_err(|e| {
+                    Failure::general(format!("overlay {name}: cannot hash its recipe tree: {e}"))
+                })?;
+            Ok((open(name, &tree)?, OverlayIdentity::Tree { blake3: hash }))
+        })();
+        match captured {
+            Ok((overlay, identity)) => {
+                self.identities.insert(name.clone(), (tree, Some(identity)));
+                Ok(overlay)
+            }
+            Err(error) => {
+                // A valid local root can use paths that the normalized archive cannot carry.
+                let _ = fs::remove_dir_all(&tree);
+                let overlay = open(name, path)?;
+                env.ui.warn(format!(
+                    "using the original recipe tree without captured content identity: {}",
+                    error.message
+                ));
+                self.identities
+                    .insert(overlay.name.clone(), (overlay.path.clone(), None));
+                Ok(overlay)
+            }
+        }
+    }
+
+    fn snapshot(
+        &mut self,
+        env: &Env,
+        indexes: &[RepoIndex],
+        index: &RepoIndex,
+    ) -> Result<PathBuf, Failure> {
+        let snapshot = recipe_snapshot(index, &format!("overlay {}", index.name))?;
+        let (mut archive, tree) = self.paths(env, &index.name)?;
+        builds::capture_overlay_snapshot(env, indexes, &index.name, snapshot, &mut archive, &tree)?;
+        builds::protect_overlay_tree(&tree)?;
+        self.identities.insert(
+            index.name.clone(),
+            (
+                tree.clone(),
+                Some(OverlayIdentity::Snapshot {
+                    blake3: snapshot.blake3,
+                }),
+            ),
+        );
+        Ok(tree)
+    }
+}
+
 /// Opens all enabled overlays in merge order. URL indexes follow `mode` and
 /// their verified snapshots are only fetched or unpacked under `lock`.
 pub(crate) fn open_enabled(
@@ -408,18 +519,45 @@ pub(crate) fn open_enabled(
     mode: SyncMode,
     lock: Option<&Lock>,
 ) -> Result<Vec<Overlay>, Failure> {
+    open_enabled_with_stage(env, discovery, mode, lock, None)
+}
+
+/// Opens all enabled overlays, capturing the roots first for an apply.
+pub(crate) fn open_enabled_with_stage(
+    env: &Env,
+    discovery: &laft_config::Discovery,
+    mode: SyncMode,
+    lock: Option<&Lock>,
+    stage: Option<&mut Stage>,
+) -> Result<Vec<Overlay>, Failure> {
     let configured = discovery.overlays();
-    let mut opened = path_overlays(configured)?;
+    let mut stage = stage;
+    let mut opened = Vec::new();
+    if let Some(stage) = stage.as_deref_mut() {
+        for (name, overlay) in configured {
+            if let OverlaySource::Path(path) = &overlay.source
+                && overlay.enable
+            {
+                opened.push((overlay.order, stage.path(env, name, path)?));
+            }
+        }
+    } else {
+        opened = path_overlays(configured)?;
+    }
     let urls = url_repos(configured);
     let synced = env.overlay_indexes(&urls, mode, lock)?;
     for index in &synced {
-        let path = snapshot(
-            env,
-            &synced,
-            index,
-            lock.is_some(),
-            &format!("overlay {}", index.name),
-        )?;
+        let path = if let Some(stage) = stage.as_deref_mut() {
+            stage.snapshot(env, &synced, index)?
+        } else {
+            snapshot(
+                env,
+                &synced,
+                index,
+                lock.is_some(),
+                &format!("overlay {}", index.name),
+            )?
+        };
         let overlay = open(&index.name, &path)?;
         check_extends(&overlay, discovery.repos())?;
         opened.push((configured[&index.name].order, overlay));
@@ -830,14 +968,7 @@ fn snapshot(
     fetch: bool,
     subject: &str,
 ) -> Result<PathBuf, Failure> {
-    let Some(snapshot) = &owner.accepted.index.recipes else {
-        return Err(Failure::new(
-            exit::FAILURE,
-            format!("{subject}: its index has no recipe snapshot, which merging overlays needs"),
-        )
-        .code("S016")
-        .hint("publish the repository with `laft-repo index --recipes`"));
-    };
+    let snapshot = recipe_snapshot(owner, subject)?;
     let dir = builds::snapshot_dir(env, &snapshot.blake3);
     if fetch {
         builds::unpack_snapshot(env, indexes, &owner.name, snapshot, subject)?;
@@ -850,6 +981,20 @@ fn snapshot(
         .hint("`laft check --refresh`, `laft plan --refresh` or `laft apply` as root fetches it"));
     }
     Ok(dir)
+}
+
+fn recipe_snapshot<'a>(
+    owner: &'a RepoIndex,
+    subject: &str,
+) -> Result<&'a laft_index::RecipeSnapshot, Failure> {
+    owner.accepted.index.recipes.as_ref().ok_or_else(|| {
+        Failure::new(
+            exit::FAILURE,
+            format!("{subject}: its index has no recipe snapshot, which merging overlays needs"),
+        )
+        .code("S016")
+        .hint("publish the repository with `laft-repo index --recipes`")
+    })
 }
 
 impl ViewMerges {

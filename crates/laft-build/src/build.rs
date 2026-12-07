@@ -1424,6 +1424,7 @@ impl<'a> Builder<'a> {
         };
         let mut buildinfo = Buildinfo::for_recipe(recipe, key, host);
         buildinfo.recipe_repos = session.recipe_repos.clone();
+        buildinfo.format = buildinfo.written_format();
         buildinfo.build_view = session
             .view
             .as_ref()

@@ -991,6 +991,7 @@ package shell {
             name: repo.clone(),
             commit: None,
             dirty: true,
+            overlay: None,
         })
         .collect();
     info.outputs.push(Output {
@@ -1650,7 +1651,7 @@ fn evidence_buildinfo(meta: &Meta, id: StoreId, contributor: &str) -> laft_build
     use laft_core::Blake3Hash;
 
     Buildinfo {
-        format: laft_build::BUILDINFO_FORMAT,
+        format: 3,
         package: BuiltPackage {
             name: meta.origin.clone(),
             version: meta.version.clone(),
@@ -1665,6 +1666,7 @@ fn evidence_buildinfo(meta: &Meta, id: StoreId, contributor: &str) -> laft_build
                 name: name.parse().unwrap(),
                 commit: None,
                 dirty: true,
+                overlay: None,
             })
             .into(),
         sources: vec![],

@@ -202,11 +202,19 @@ fn run(cli: Cli) -> Result<(), Failure> {
             "no recipe repository: pass --recipes [NAME=]DIR or set LAFT_RECIPES".into(),
         ));
     }
+    let identities = match &cli.command {
+        Command::Build { planning, .. } => overlay_identities(&planning.overlay_identities)?,
+        Command::Plan { planning, .. } if !planning.overlay_identities.is_empty() => {
+            return Err(Failure::Usage("--overlay-identity requires build".into()));
+        }
+        _ => BTreeMap::new(),
+    };
     let repos = Repos::open_ordered(
         roots
             .iter()
             .map(|(path, name)| (path.as_path(), name.as_ref())),
     )
+    .and_then(|repos| repos.with_overlay_identities(identities))
     .map_err(|e| Failure::Usage(e.to_string()))?;
     let set = sets("--set", &cli.set)?;
     check_packages(&repos, &set)?;
@@ -541,6 +549,24 @@ fn eval(cx: &Context, package: &str) -> Result<(), Failure> {
         say("");
     }
     Ok(())
+}
+
+fn overlay_identities(
+    values: &[String],
+) -> Result<BTreeMap<Name, Option<laft_core::OverlayIdentity>>, Failure> {
+    let mut evidence = BTreeMap::new();
+    for value in values {
+        let invalid = || Failure::Usage("--overlay-identity needs NAME=JSON".into());
+        let (name, identity) = value.split_once('=').ok_or_else(invalid)?;
+        let name = name.parse::<Name>().map_err(|_| invalid())?;
+        let identity = serde_json::from_str(identity).map_err(|_| invalid())?;
+        if evidence.insert(name.clone(), identity).is_some() {
+            return Err(Failure::Usage(format!(
+                "duplicate overlay identity for {name}"
+            )));
+        }
+    }
+    Ok(evidence)
 }
 
 fn store_admission(planning: &Planning) -> Result<StoreAdmission, Failure> {

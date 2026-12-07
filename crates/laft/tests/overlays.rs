@@ -850,6 +850,261 @@ fn settlement_apply_without_build(fx: &support::Fixture) {
     assert_eq!(events.last().expect("a result event")["event"], "result");
 }
 
+const PROVENANCE_MARKER: &str = "usr/share/hello/settlement.txt";
+
+fn provenance_fixture() -> Option<(support::Fixture, laft_core::StoreId)> {
+    let (fx, policy) = settlement_fixture()?;
+    let core = recipes(fx.dir(), "core", &["hello"]);
+    fs::write(
+        core.join("recipes/hello/package.stav"),
+        r#"package hello {
+  version = "1.0"
+  summary = "A settlement probe"
+  license = [MIT]
+  empty = true
+  variants = [dynamic]
+  build custom {}
+  env = { LD_LIBRARY_PATH = "/usr/lib" }
+  phases {
+    install = """
+      mkdir -p "$DESTDIR/usr/share/hello"
+      printf 'recipe %s\n' "$LAFT_VERSION" > "$DESTDIR/usr/share/hello/settlement.txt"
+      """
+  }
+}
+"#,
+    )
+    .expect("the core recipe is writable");
+    fx.publish_with_recipes(
+        vec![pkg("hello", "1.0").file(PROVENANCE_MARKER, b"signed ordinary package\n")],
+        Some(&core),
+    );
+    fx.configure(", hello", &policy);
+    fx.laft(&["apply", "-y", "--no-gc"]).expect(0);
+    let root = laft_store::Root::new(fx.root());
+    let ordinary = settlement_hello(&root, PROVENANCE_MARKER, b"signed ordinary package\n");
+
+    overlay(
+        &fx.root(),
+        "\"core\"",
+        &[(
+            "hello",
+            "package hello {\n  summary = force(\"A path overlay probe\")\n}\n",
+        )],
+    );
+    let friends_recipes = recipes(fx.dir(), "friends", &["hello"]);
+    fs::write(
+        friends_recipes.join("recipes.stav"),
+        "recipe_repo friends {\n  extends = [\"core\"]\n}\n",
+    )
+    .expect("writable");
+    fs::write(
+        friends_recipes.join("recipes/hello/package.stav"),
+        "package hello {\n  version = force(\"3.0\")\n}\n",
+    )
+    .expect("writable");
+    let url = fx.publish_overlay(
+        "friends",
+        vec![pkg("gadget", "1.0")],
+        &friends_recipes,
+        "core",
+    );
+    let bystander = fx.root().join("etc/laft/overlays/bystander");
+    fs::create_dir_all(bystander.join("recipes/hello")).expect("writable");
+    fs::write(bystander.join("recipes.stav"), "recipe_repo bystander {}\n").expect("writable");
+    fs::write(
+        bystander.join("recipes/hello/package.stav"),
+        "package hello {\n  version = force(\"9.9\")\n}\n",
+    )
+    .expect("writable");
+    fx.configure(
+        ", hello",
+        &format!(
+            "{policy}\n  overlay mine {{ path = ./overlays/mine, order = 1 }}\n  \
+             overlay friends {{ url = \"{url}\", key = \"{}\", order = 2 }}\n  \
+             overlay bystander {{ path = ./overlays/bystander, order = 3 }}",
+            fx.public_key()
+        ),
+    );
+    let checked = fx.laft(&["check", "--refresh"]).expect(0);
+    assert!(
+        checked
+            .stderr
+            .contains("hello 3.0  mine, friends over core"),
+        "{}",
+        checked.stderr
+    );
+    assert!(
+        checked.stderr.contains("warning[C1709]") && checked.stderr.contains("overlay bystander"),
+        "{}",
+        checked.stderr
+    );
+
+    Some((fx, ordinary.id))
+}
+
+#[test]
+fn apply_retains_clean_overlay_provenance_for_a_path_and_a_url_overlay() {
+    let Some((fx, ordinary)) = provenance_fixture() else {
+        return;
+    };
+    let root = laft_store::Root::new(fx.root());
+    fx.laft(&["apply", "-y", "--no-gc"]).expect(0);
+    let merged = settlement_hello(&root, PROVENANCE_MARKER, b"recipe 3.0\n");
+    assert_ne!(merged.id, ordinary);
+
+    let sidecar = root
+        .path()
+        .join("laft/local/buildinfo")
+        .join(format!("{}.json", merged.id));
+    let record: serde_json::Value =
+        serde_json::from_slice(&fs::read(&sidecar).expect("retained buildinfo"))
+            .expect("the retained buildinfo parses");
+    let repos = record["recipe_repos"]
+        .as_array()
+        .expect("the recipe repositories");
+    let names: Vec<&str> = repos
+        .iter()
+        .map(|repo| repo["name"].as_str().expect("a repository name"))
+        .collect();
+    assert_eq!(names, ["core", "mine", "friends"], "{}", record);
+    let mine = repos
+        .iter()
+        .find(|repo| repo["name"] == "mine")
+        .expect("the path overlay contributed");
+    let friends = repos
+        .iter()
+        .find(|repo| repo["name"] == "friends")
+        .expect("the URL overlay contributed");
+    assert_eq!(mine["dirty"], serde_json::json!(false), "{}", record);
+    assert_eq!(friends["dirty"], serde_json::json!(false), "{}", record);
+    assert_eq!(mine["commit"], serde_json::Value::Null, "{}", record);
+    assert_eq!(friends["commit"], serde_json::Value::Null, "{}", record);
+    assert_eq!(
+        mine["overlay"]["kind"],
+        serde_json::json!("tree"),
+        "{}",
+        record
+    );
+    let tree = fx.root().join("etc/laft/overlays/mine");
+    let normalized = fx.dir().join("expected-overlay.tar");
+    laft_build::normalized_tarball(&tree, &normalized).expect("the path tree can be normalized");
+    let digest = laft_core::Blake3Hash::read(fs::File::open(normalized).unwrap()).unwrap();
+    assert_eq!(mine["overlay"]["blake3"], digest.to_string());
+    assert_eq!(
+        friends["overlay"]["kind"],
+        serde_json::json!("snapshot"),
+        "{}",
+        record
+    );
+    let snapshot = friends_snapshot(&fx);
+    let archive =
+        fs::read(fx.dir().join("www-friends").join(&snapshot.file)).expect("the recipe archive");
+    assert_eq!(
+        laft_core::Blake3Hash::of(&archive),
+        snapshot.blake3,
+        "the archive matches the digest its signed index records"
+    );
+    assert_eq!(
+        friends["overlay"]["blake3"],
+        serde_json::json!(snapshot.blake3.to_string()),
+        "the URL identity is the digest of the fetched archive, not of the extracted tree\n{}",
+        record
+    );
+}
+
+fn friends_snapshot(fx: &support::Fixture) -> laft_index::RecipeSnapshot {
+    let published = laft_index::Index::decode(
+        &fs::read(
+            fx.dir()
+                .join("www-friends/channels/current/x86_64-v3/index.json.zst"),
+        )
+        .expect("the published overlay index"),
+    )
+    .expect("the published overlay index decodes");
+    published
+        .recipes
+        .expect("the URL overlay publishes a recipe snapshot")
+}
+
+#[test]
+fn apply_uses_signed_url_overlay_bytes_even_if_the_extracted_cache_changed() {
+    let Some((fx, _)) = provenance_fixture() else {
+        return;
+    };
+    let snapshot = friends_snapshot(&fx);
+    let dirty = fx
+        .root()
+        .join("laft/cache/recipes")
+        .join(snapshot.blake3.to_string())
+        .join("recipes/hello/package.stav");
+    let signed = fs::read_to_string(&dirty).expect("check populated the extracted cache");
+    assert!(signed.contains("3.0"));
+    fs::write(&dirty, "package hello {\n  version = force(\"9.9\")\n}\n")
+        .expect("the extracted cache is mutable");
+
+    fx.laft(&["apply", "-y", "--no-gc"]).expect(0);
+    let root = laft_store::Root::new(fx.root());
+    let merged = settlement_hello(&root, PROVENANCE_MARKER, b"recipe 3.0\n");
+    assert_eq!(merged.version.to_string(), "3.0");
+    let path = fx
+        .root()
+        .join("laft/local/buildinfo")
+        .join(format!("{}.json", merged.id));
+    let info = laft_build::Buildinfo::from_json(&fs::read(path).unwrap()).unwrap();
+    let friends = info
+        .recipe_repos
+        .iter()
+        .find(|repo| repo.name.as_str() == "friends")
+        .unwrap();
+    assert!(!friends.dirty);
+    assert_eq!(friends.commit, None);
+    assert_eq!(
+        friends.overlay,
+        Some(laft_build::OverlayIdentity::Snapshot {
+            blake3: snapshot.blake3
+        })
+    );
+    assert!(
+        !fs::read_dir(fx.root().join("laft")).unwrap().any(|entry| {
+            entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".overlay-recipes-")
+        }),
+        "apply removes its protected staging directory"
+    );
+}
+
+#[test]
+fn apply_keeps_using_a_valid_path_overlay_the_archive_cannot_represent() {
+    let Some((fx, _)) = provenance_fixture() else {
+        return;
+    };
+    let mine = fx.root().join("etc/laft/overlays/mine");
+    let recipe = mine.join("recipes/hello/package.stav");
+    fs::rename(&recipe, mine.join("hello.stav")).unwrap();
+    std::os::unix::fs::symlink("../../hello.stav", &recipe).unwrap();
+
+    fx.laft(&["apply", "-y", "--no-gc"]).expect(0);
+    let root = laft_store::Root::new(fx.root());
+    let merged = settlement_hello(&root, PROVENANCE_MARKER, b"recipe 3.0\n");
+    let path = fx
+        .root()
+        .join("laft/local/buildinfo")
+        .join(format!("{}.json", merged.id));
+    let info = laft_build::Buildinfo::from_json(&fs::read(path).unwrap()).unwrap();
+    let mine = info
+        .recipe_repos
+        .iter()
+        .find(|repo| repo.name.as_str() == "mine")
+        .unwrap();
+    assert!(mine.dirty);
+    assert_eq!(mine.commit, None);
+    assert_eq!(mine.overlay, None);
+}
+
 #[test]
 fn apply_reports_soname_removed_by_overlay_without_rebuilding_the_dependent() {
     const LIBRARY: &[u8] = include_bytes!("../../laft-elf/tests/fixtures/libversioned.so");

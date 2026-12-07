@@ -139,7 +139,7 @@ impl Pkg {
         .expect("the package writes");
         fs::write(&file, &bytes).expect("writable");
         let buildinfo = serde_json::json!({
-            "format": laft_build::BUILDINFO_FORMAT,
+            "format": 3,
             "package": {"name": self.meta.name, "version": self.meta.version,
                 "rev": self.meta.rev, "variant": self.meta.variant},
             "recipe_inputs": Blake3Hash::of(b"recipe"),
