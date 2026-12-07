@@ -49,6 +49,8 @@ pub struct RecipeRepo {
     pub arch: BTreeSet<String>,
     /// The repositories it overlays, all earlier in the list.
     pub extends: Vec<Name>,
+    /// The recipes this repository declares as replacements.
+    pub replace: BTreeSet<Name>,
     /// Incrementing it rebuilds every package the repository contributes
     /// to.
     pub toolchain_epoch: u32,
@@ -659,6 +661,17 @@ fn descriptor(path: &Path) -> Result<RecipeRepo, Error> {
                 .map_err(|err| problem(format!("{name} extends {e}, which is invalid: {err}")))
         })
         .collect::<Result<_, _>>()?;
+    let replace = repo
+        .replace
+        .iter()
+        .map(|recipe| {
+            recipe.parse().map_err(|err| {
+                problem(format!(
+                    "{name} replaces {recipe}, which is not a recipe name: {err}"
+                ))
+            })
+        })
+        .collect::<Result<_, _>>()?;
     let publish = publish_sets(
         &name,
         evaluated
@@ -676,6 +689,7 @@ fn descriptor(path: &Path) -> Result<RecipeRepo, Error> {
         path: path.to_path_buf(),
         arch: repo.arch.into_iter().collect(),
         extends,
+        replace,
         toolchain_epoch: repo.toolchain_epoch,
         source_mirrors: repo.source_mirrors,
         publish,

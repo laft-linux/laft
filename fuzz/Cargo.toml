@@ -65,6 +65,13 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "recipe_repo"
+path = "fuzz_targets/recipe_repo.rs"
+test = false
+doc = false
+bench = false
+
 [dependencies]
 blake3 = { version = "1.8.7", default-features = false, features = ["std"] }
 laft-build = { version = "0.1.0", path = "../crates/laft-build" }

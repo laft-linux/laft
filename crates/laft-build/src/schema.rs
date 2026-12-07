@@ -15,6 +15,7 @@ use crate::recipe::{Ci, Shell, Split, Update, VendorKind};
 pub(crate) struct RecipeRepo {
     pub(crate) arch: Vec<String>,
     pub(crate) extends: Vec<String>,
+    pub(crate) replace: Vec<String>,
     pub(crate) toolchain_epoch: u32,
     pub(crate) source_mirrors: Vec<String>,
 }

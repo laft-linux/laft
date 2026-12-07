@@ -240,6 +240,7 @@ The identity of a recipe repository.
 |---|---|---|---|
 | `arch` | `Set<Str> where nonEmpty` | `["x86_64-v3"]` | Architectures this repository builds for. |
 | `extends` | `List<Str>` | `[]` | Recipe repositories whose recipes this one overrides or depends on. |
+| `replace` | `Set<Pkg>` | `[]` | Bare recipe names declared as replacements. The declaration does not yet change recipe evaluation. |
 | `toolchain_epoch` | `Int where 0..=1000000` | `0` | Incrementing it forces a rebuild of every package in the repository. |
 | `source_mirrors` | `List<Str>` | `[]` | Content addressed source mirrors, tried after a source's own URLs. |
 

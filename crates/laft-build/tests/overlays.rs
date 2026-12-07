@@ -147,6 +147,37 @@ fn an_overlay_opens_alone_and_names_what_it_extends() {
 }
 
 #[test]
+fn a_descriptor_accepts_a_set_of_replacement_recipe_names() {
+    let dir = laft_test::tempdir();
+    let personal = support::write_repo(
+        &dir.path().join("personal"),
+        "personal",
+        "  extends = [\"core\"]\n  replace = [ripgrep, \"libprobe\"]\n",
+        &[],
+    );
+    let repo =
+        RecipeRepo::open(&personal).expect("the descriptor accepts replacement recipe names");
+    let names: Vec<_> = repo.replace.iter().map(|name| name.as_str()).collect();
+    assert_eq!(names, ["libprobe", "ripgrep"]);
+}
+
+#[test]
+fn a_descriptor_rejects_a_qualified_replacement_recipe_name() {
+    let dir = laft_test::tempdir();
+    let personal = support::write_repo(
+        &dir.path().join("personal"),
+        "personal",
+        "  extends = [\"core\"]\n  replace = [\"ripgrep:static\"]\n",
+        &[],
+    );
+    let Err(Error::Problems(problems)) = RecipeRepo::open(&personal) else {
+        panic!("a replacement names a recipe, not one variant");
+    };
+    assert_eq!(problems[0].code, "R004");
+    assert!(problems[0].message.contains("ripgrep:static"));
+}
+
+#[test]
 fn a_directory_without_a_descriptor_is_not_a_recipe_repository() {
     let dir = laft_test::tempdir();
     assert!(RecipeRepo::open(dir.path()).is_err());

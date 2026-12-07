@@ -85,6 +85,8 @@ struct RecipeRepo {
   arch:            Set<Str> where nonEmpty = ["x86_64-v3"]
   ## Recipe repositories whose recipes this one overrides or depends on.
   extends:         List<Str> = []
+  ## Recipes of an extended repository that this repository declares as replacements.
+  replace:         Set<Pkg> = []
   ## Incrementing it forces a rebuild of every package in the repository.
   toolchain_epoch: Int where 0..=1000000 = 0
   ## Content addressed source mirrors, tried after a source's own URLs.
