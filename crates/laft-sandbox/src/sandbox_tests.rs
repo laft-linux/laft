@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Read, Write};
+use std::os::fd::AsFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
@@ -175,6 +176,77 @@ fn the_sandbox_dies_with_the_thread_that_spawned_it() {
     let (done, finished) = mpsc::channel();
     thread::spawn(move || done.send(child.wait().unwrap().signal()));
     assert_eq!(finished.recv_timeout(Duration::from_secs(20)), Ok(Some(9)));
+}
+
+#[test]
+fn mapped_child_is_tied_to_its_mapper() {
+    check_mapper(false);
+}
+
+#[test]
+fn a_rejected_map_reaps_the_waiting_child() {
+    check_mapper(true);
+}
+
+fn check_mapper(reject_map: bool) {
+    use rustix::process::{Signal, WaitOptions, parent_process_death_signal, wait};
+
+    let fixture = Fixture::new();
+    let mut setup = Setup::new(&Layout::Build(fixture.sandbox), false).unwrap();
+    setup.namespaces = rustix::thread::UnshareFlags::NEWUSER;
+    let Some(IdMap::Own(uid, gid)) = &setup.id_maps else {
+        panic!("the mapper fixture needs single-ID maps");
+    };
+    let (reader, writer) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC).unwrap();
+    let setup = &setup;
+    let (status, message) = crate::test_support::in_child(move || {
+        let uid = if reject_map {
+            b"invalid\n"
+        } else {
+            uid.as_slice()
+        };
+        match setup.map_in_child(uid, gid, writer.as_fd()) {
+            Ok(()) => {
+                let signal = parent_process_death_signal();
+                if !reject_map && signal == Ok(Some(Signal::KILL)) {
+                    (0, String::new())
+                } else {
+                    (
+                        255,
+                        format!("unexpected mapped child, death signal: {signal:?}"),
+                    )
+                }
+            }
+            Err((Step::MapIds, Errno::INVAL)) if reject_map => {
+                // This process owns only the fixture child. Reap it even on
+                // a regression so the red test leaves no process behind.
+                let result = wait(WaitOptions::empty());
+                if matches!(result, Err(Errno::CHILD)) {
+                    (0, String::new())
+                } else {
+                    (255, format!("the mapper left a child to reap: {result:?}"))
+                }
+            }
+            Err((step, errno)) => {
+                let _ = rustix::io::write(&writer, &[step as u8]);
+                (errno.raw_os_error(), format!("{step:?}: {errno}"))
+            }
+        }
+    });
+    let mut step = [0];
+    let reported = rustix::io::read(&reader, &mut step).unwrap();
+    if let Some(code @ 1..255) = status
+        && reported == 1
+        && let Some(reason) = sandbox_refused(&Error::new(
+            Step::from_code(step[0]),
+            std::io::Error::from_raw_os_error(code),
+        ))
+    {
+        println!("skipping: {reason}");
+        return;
+    }
+    assert_eq!(status, Some(0), "{message}");
+    assert_eq!(reported, 0, "the waiting child reported a second error");
 }
 
 #[test]

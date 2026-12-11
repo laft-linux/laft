@@ -16,7 +16,8 @@
 //!   It holds nothing of the host. A command that [`Command::check_user`]
 //!   names runs as a second, real user instead of root, whose id the user
 //!   namespace maps through the caller's subordinate ids or, for a root
-//!   caller, a map of its own.
+//!   caller, a map of its own. The process that enters the namespaces
+//!   stays tied to its mapper when a root caller writes those maps.
 //! - Assembly runs every fixed program, such as a trigger that computes a
 //!   cache from the tree being assembled, in a [`FixedSandbox`]: the tree
 //!   as `/usr` with only named directories writable, a given configuration

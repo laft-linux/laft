@@ -12,7 +12,7 @@ use rustix::mount::{
     OpenTreeFlags, UnmountFlags,
 };
 use rustix::pipe::PipeFlags;
-use rustix::process::{Gid, Pid, Resource, Rlimit, Signal, Uid, WaitOptions, umask};
+use rustix::process::{Gid, Pid, Resource, Rlimit, Signal, Uid, WaitOptions, WaitStatus, umask};
 use rustix::thread::{CapabilitySet, UnshareFlags};
 
 use crate::error::{Error, Step};
@@ -571,11 +571,7 @@ impl Setup {
         // writing after the caller is gone. The signal follows the thread
         // that spawned the sandbox, which waits for it. A caller that died
         // before the signal was set is caught by its parent id.
-        rustix::process::set_parent_process_death_signal(Some(Signal::KILL))
-            .map_err(fail(Step::DeathSignal))?;
-        if rustix::process::getppid() != Some(self.caller) {
-            return Err((Step::DeathSignal, Errno::SRCH));
-        }
+        die_with_parent(self.caller)?;
         // The kernel ignores the setuid bit of a program that a namespace
         // without maps execs, so the id mapping helpers, which carry it,
         // are forked before this process enters the namespace, while its
@@ -667,39 +663,42 @@ impl Setup {
             rustix::pipe::pipe_with(PipeFlags::CLOEXEC).map_err(fail(Step::MapIds))?;
         let (go_reader, go_writer) =
             rustix::pipe::pipe_with(PipeFlags::CLOEXEC).map_err(fail(Step::MapIds))?;
+        let mapper = rustix::process::getpid();
+        // An inherited SIGCHLD disposition must not auto-reap this child.
+        sys::default_signal(libc::SIGCHLD);
         // SAFETY: both sides only make system calls on data prepared before
-        // the fork and never allocate or take locks.
+        // the fork or built on the stack. Neither allocates nor takes locks.
         match unsafe { sys::fork() }.map_err(fail(Step::MapIds))? {
-            Fork::Parent(mapper) => {
+            Fork::Parent(child) => {
                 drop(ready_writer);
                 drop(go_reader);
-                match rustix::io::read(&ready_reader, &mut [0u8; 1]) {
-                    Ok(1) => {}
-                    _ => wait_for(mapper),
+                if !mapping_byte(&ready_reader) {
+                    wait_for(child);
                 }
-                let write = |name: &str, data: &[u8]| -> Result<(), Failure> {
-                    let path = CString::new(format!("/proc/{}/{name}", Pid::as_raw(Some(mapper))))
-                        .map_err(|_| (Step::MapIds, Errno::IO))?;
-                    write_proc(&path, data)
-                };
-                write("setgroups", b"deny")?;
-                write("uid_map", uid_map)?;
-                write("gid_map", gid_map)?;
-                if rustix::io::write(&go_writer, &[0]).is_err() {
-                    wait_for(mapper);
+                let maps = write_child_maps(child, uid_map, gid_map);
+                if maps.is_ok() {
+                    let _ = rustix::io::retry_on_intr(|| rustix::io::write(&go_writer, &[0]));
                 }
-                wait_for(mapper)
+                // Closing the pipe without a byte tells the child to exit.
+                drop(go_writer);
+                if let Err(error) = maps {
+                    let _ = reap(child);
+                    return Err(error);
+                }
+                wait_for(child)
             }
             Fork::Child => {
                 drop(ready_reader);
                 drop(go_writer);
                 let child = || -> Result<(), Failure> {
+                    die_with_parent(mapper)?;
                     sys::unshare(self.namespaces).map_err(fail(Step::Unshare))?;
                     rustix::io::write(&ready_writer, &[0u8]).map_err(fail(Step::MapIds))?;
-                    match rustix::io::read(&go_reader, &mut [0u8; 1]) {
-                        Ok(1) => Ok(()),
-                        _ => Err((Step::MapIds, Errno::IO)),
+                    if !mapping_byte(&go_reader) {
+                        // The mapper reports its own error after reaping us.
+                        sys::exit(1);
                     }
+                    Ok(())
                 };
                 match child() {
                     Ok(()) => Ok(()),
@@ -711,6 +710,24 @@ impl Setup {
             }
         }
     }
+}
+
+/// Arms the death signal before checking that the expected parent is
+/// still present. Both processes must see each other in the same PID namespace.
+fn die_with_parent(parent: Pid) -> Result<(), Failure> {
+    rustix::process::set_parent_process_death_signal(Some(Signal::KILL))
+        .map_err(fail(Step::DeathSignal))?;
+    if rustix::process::getppid() != Some(parent) {
+        return Err((Step::DeathSignal, Errno::SRCH));
+    }
+    Ok(())
+}
+
+fn mapping_byte(pipe: &OwnedFd) -> bool {
+    matches!(
+        rustix::io::retry_on_intr(|| rustix::io::read(pipe, &mut [0])),
+        Ok(1)
+    )
 }
 
 /// Ties PID 1 of the sandbox to the waiting process and makes every mount
@@ -1012,9 +1029,29 @@ fn host_tree(source: &CStr) -> Result<Option<OwnedFd>, Failure> {
     Ok(Some(tree))
 }
 
+fn write_child_maps(child: Pid, uid: &[u8], gid: &[u8]) -> Result<(), Failure> {
+    let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    let proc = rustix::fs::open(c"/proc", flags, Mode::empty()).map_err(fail(Step::MapIds))?;
+    let mut digits = [0; 16];
+    let pid = pid_cstr(child.as_raw_nonzero().get() as u32, &mut digits);
+    let child = rustix::fs::openat(&proc, pid, flags, Mode::empty()).map_err(fail(Step::MapIds))?;
+    write_proc_at(&child, c"setgroups", b"deny")?;
+    write_proc_at(&child, c"uid_map", uid)?;
+    write_proc_at(&child, c"gid_map", gid)
+}
+
 fn write_proc(path: &CStr, data: &[u8]) -> Result<(), Failure> {
-    let file = rustix::fs::open(path, OFlags::WRONLY | OFlags::CLOEXEC, Mode::empty())
-        .map_err(fail(Step::MapIds))?;
+    write_proc_at(CWD, path, data)
+}
+
+fn write_proc_at(directory: impl AsFd, path: &CStr, data: &[u8]) -> Result<(), Failure> {
+    let file = rustix::fs::openat(
+        directory,
+        path,
+        OFlags::WRONLY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(fail(Step::MapIds))?;
     let written = rustix::io::write(&file, data).map_err(fail(Step::MapIds))?;
     if written == data.len() {
         Ok(())
@@ -1023,10 +1060,9 @@ fn write_proc(path: &CStr, data: &[u8]) -> Result<(), Failure> {
     }
 }
 
-/// Denies setgroups for the sandboxed process. The kernel refuses the
-/// write to a caller that maps no group zero of its own, and it denies
-/// setgroups for any unprivileged map regardless, so a refusal leaves
-/// the state the map would have forced anyway.
+/// Tries to deny setgroups before an unprivileged process writes its
+/// single-ID group map. A refusal here does not bypass the kernel's
+/// checks on the following write to `gid_map`.
 fn deny_setgroups() -> Result<(), Failure> {
     match write_proc(c"/proc/self/setgroups", b"deny") {
         Err((_, Errno::PERM)) => Ok(()),
@@ -1198,20 +1234,23 @@ fn pid_cstr(pid: u32, buf: &mut [u8; 16]) -> &CStr {
     CStr::from_bytes_until_nul(&buf[end..]).expect("the digits and the nul byte fit")
 }
 
-/// Waits for PID 1 of the sandbox and ends this process the same way.
-fn wait_for(init: Pid) -> ! {
+fn reap(child: Pid) -> Result<WaitStatus, Errno> {
+    rustix::io::retry_on_intr(|| rustix::process::waitpid(Some(child), WaitOptions::empty()))?
+        .map(|(_, status)| status)
+        .ok_or(Errno::CHILD)
+}
+
+/// Waits for the sandbox child and ends this process the same way.
+fn wait_for(child: Pid) -> ! {
     // SAFETY: this process never returns to the standard library. It only
     // waits and exits, so no descriptor is used after this point. Closing
     // them lets the parent see end of file on the command's pipes and the
     // standard library's exec status pipe as soon as the command holds the
     // last copy.
     unsafe { sys::close_all() };
-    loop {
-        match rustix::process::waitpid(Some(init), WaitOptions::empty()) {
-            Ok(Some((_, status))) => sys::exit_like(status),
-            Err(Errno::INTR) => {}
-            _ => sys::exit(1),
-        }
+    match reap(child) {
+        Ok(status) => sys::exit_like(status),
+        Err(_) => sys::exit(1),
     }
 }
 
