@@ -110,6 +110,16 @@ impl<'a> Disk<'a> {
         if let Some(menu) = menu {
             extra.add("menu.next", 0o644, Kind::File(menu.as_bytes().to_vec()));
         }
+        self.run_initrd(name, extra)
+    }
+
+    /// Runs the installer kernel with an appended archive containing `/offline-init`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the archive cannot be written or the guest does not emit
+    /// a successful offline status and power off.
+    pub(crate) fn run_initrd(&self, name: &str, extra: Archive) -> Result<String> {
         let initrd = self.paths.work.join(format!("{name}.cpio"));
         fs::copy(&self.installer.initrd, &initrd)
             .and_then(|_| OpenOptions::new().append(true).open(&initrd))

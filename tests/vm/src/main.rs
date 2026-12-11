@@ -42,6 +42,7 @@
 
 mod cpio;
 mod disk;
+mod esp_interrupt;
 mod fallback;
 mod installer;
 mod offline;
@@ -225,6 +226,7 @@ enum Scenario {
     BootGood,
     PowerCut,
     PostSwitchReset,
+    EspInterrupt,
 }
 
 fn options(arguments: Vec<String>) -> Result<(bool, System, Scenario, u32)> {
@@ -248,9 +250,10 @@ fn options(arguments: Vec<String>) -> Result<(bool, System, Scenario, u32)> {
                     Some("boot-good") => Scenario::BootGood,
                     Some("power-cut") => Scenario::PowerCut,
                     Some("post-switch-reset") => Scenario::PostSwitchReset,
+                    Some("esp-interrupt") => Scenario::EspInterrupt,
                     _ => {
                         return Err(fail(
-                            "--scenario requires baseline, options, overlays, reset, fallback, fallback-reboot, boot-good, power-cut or post-switch-reset",
+                            "--scenario requires baseline, options, overlays, reset, fallback, fallback-reboot, boot-good, power-cut, post-switch-reset or esp-interrupt",
                         ));
                     }
                 });
@@ -296,6 +299,7 @@ fn options(arguments: Vec<String>) -> Result<(bool, System, Scenario, u32)> {
             Scenario::PostSwitchReset => {
                 return Err(fail("the post-switch-reset scenario runs alone"));
             }
+            Scenario::EspInterrupt => return Err(fail("the esp-interrupt scenario runs alone")),
             Scenario::Baseline => {}
         }
     }
@@ -319,7 +323,8 @@ fn test(keep: bool, system: &System, scenario: Scenario, power_cuts: u32) -> Res
     if accel == Accel::Tcg {
         eprintln!("laft-vmtest: /dev/kvm is not usable, so the machines are emulated");
     }
-    let key = packages::build(&paths, system, scenario == Scenario::FallbackReboot)?;
+    let next_kernel = matches!(scenario, Scenario::FallbackReboot | Scenario::EspInterrupt);
+    let key = packages::build(&paths, system, next_kernel)?;
     let disk = paths.work.join("disk.img");
     disk::create(&disk)?;
     let fixture = if matches!(system, System::Usable(_)) {
@@ -336,7 +341,7 @@ fn test(keep: bool, system: &System, scenario: Scenario, power_cuts: u32) -> Res
         fixture.as_ref(),
         scenario,
     )?;
-    if scenario != Scenario::Reset {
+    if !matches!(scenario, Scenario::Reset | Scenario::EspInterrupt) {
         let _ = fs::remove_file(&installer.initrd);
     }
     let vars = paths.work.join("vars.fd");
@@ -358,6 +363,10 @@ fn test(keep: bool, system: &System, scenario: Scenario, power_cuts: u32) -> Res
             &vars,
             scenario == Scenario::FallbackReboot,
         )?,
+        Scenario::EspInterrupt => {
+            esp_interrupt::boots(&paths, accel, &disk, &vars, &installer)?;
+            let _ = fs::remove_file(&installer.initrd);
+        }
         Scenario::Reset => {
             reset::boots(&paths, accel, &disk, &vars, &installer)?;
             let _ = fs::remove_file(&installer.initrd);

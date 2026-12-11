@@ -160,7 +160,12 @@ fn check_generation(machine: &mut Machine, booted: u32, active: u32) -> Result<(
     Ok(())
 }
 
-fn copy(paths: &Paths, disk: &Path, vars: &Path, name: &str) -> Result<[PathBuf; 2]> {
+/// Copies a disk and firmware variables under a scenario-specific name.
+///
+/// # Errors
+///
+/// Fails if an existing copy cannot be replaced or a copy cannot be made.
+pub(crate) fn copy(paths: &Paths, disk: &Path, vars: &Path, name: &str) -> Result<[PathBuf; 2]> {
     let dest = [
         paths.work.join(format!("{name}.img")),
         paths.work.join(format!("{name}-vars.fd")),
@@ -177,7 +182,12 @@ fn copy(paths: &Paths, disk: &Path, vars: &Path, name: &str) -> Result<[PathBuf;
     Ok(dest)
 }
 
-fn remove(copied: [PathBuf; 2]) -> Result<()> {
+/// Removes the disposable disk and firmware variables after a successful boot.
+///
+/// # Errors
+///
+/// Fails if either copy cannot be removed.
+pub(crate) fn remove(copied: [PathBuf; 2]) -> Result<()> {
     for file in copied {
         fs::remove_file(&file).map_err(|e| fail(format!("removing {}: {e}", file.display())))?;
     }

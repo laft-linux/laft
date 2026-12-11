@@ -164,6 +164,9 @@ pub fn install_boot(root: &Root, esp: &Path) -> Result<BootInstall> {
         ..BootInstall::default()
     };
     sweep_temps(esp, &mut install)?;
+    #[cfg(test)]
+    tests::checkpoint("swept");
+
     let mut wanted = BTreeSet::new();
     for entry in &entries {
         let dir = gen_dir(root, entry.generation);
@@ -177,6 +180,12 @@ pub fn install_boot(root: &Root, esp: &Path) -> Result<BootInstall> {
         ] {
             if wanted.insert(name.clone()) && !laft.join(&name).exists() {
                 copy_in(&source, &laft.join(&name))?;
+                #[cfg(test)]
+                tests::checkpoint(if name.ends_with(".vmlinuz") {
+                    "kernel"
+                } else {
+                    "initramfs"
+                });
                 install.copied.push(format!("laft/{name}"));
             }
         }
@@ -189,6 +198,8 @@ pub fn install_boot(root: &Root, esp: &Path) -> Result<BootInstall> {
             let parent = target.parent().unwrap_or(esp);
             fs::create_dir_all(parent).map_err(io(parent))?;
             copy_in(&limine, &target)?;
+            #[cfg(test)]
+            tests::checkpoint("loader");
             install.copied.push(LIMINE_ON_ESP.to_owned());
         }
     }
@@ -214,16 +225,22 @@ pub fn install_boot(root: &Root, esp: &Path) -> Result<BootInstall> {
         laft_core::to_canonical_json(&index).map_err(|e| corrupt(&laft.join("entries.json"), e))?;
     if let Some(default) = install.default {
         crate::start_trial(root, default, settings.tries)?;
+        #[cfg(test)]
+        tests::checkpoint("trial");
     }
     // The index lands first: until the menu is replaced, the old menu
     // still lists only files that exist.
     write_in(&laft, "entries.json", &json)?;
+    #[cfg(test)]
+    tests::checkpoint("index");
     fault::point("esp.entries")?;
     write_in(
         esp,
         "limine.conf",
         render_limine(&entries, default_index, &settings).as_bytes(),
     )?;
+    #[cfg(test)]
+    tests::checkpoint("menu-synced");
     fault::point("esp.config")?;
 
     let mut names = Vec::new();
@@ -245,10 +262,14 @@ pub fn install_boot(root: &Root, esp: &Path) -> Result<BootInstall> {
                 continue;
             }
             fs::remove_file(&path).map_err(io(&path))?;
+            #[cfg(test)]
+            tests::checkpoint("prune");
             install.removed.push(format!("laft/{name}"));
         }
     }
     sync_dir(&laft)?;
+    #[cfg(test)]
+    tests::checkpoint("pruned");
     Ok(install)
 }
 
@@ -461,8 +482,20 @@ fn write_in(dir: &Path, name: &str, bytes: &[u8]) -> Result<()> {
     let target = dir.join(name);
     let written = file.write_all(bytes).map_err(io(&tmp));
     let written = written.and_then(|()| file.sync_all().map_err(io(&tmp)));
-    let written = written.and_then(|()| fs::rename(&tmp, &target).map_err(io(&target)));
-    let written = written.and_then(|()| sync_dir(dir));
+    let written = written.and_then(|()| {
+        #[cfg(test)]
+        if name == "limine.conf" {
+            tests::checkpoint("menu-temp");
+        }
+        fs::rename(&tmp, &target).map_err(io(&target))
+    });
+    let written = written.and_then(|()| {
+        #[cfg(test)]
+        if name == "limine.conf" {
+            tests::checkpoint("menu-renamed");
+        }
+        sync_dir(dir)
+    });
     if written.is_err() {
         let _ = fs::remove_file(&tmp);
     }

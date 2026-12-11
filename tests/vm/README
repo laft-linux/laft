@@ -20,9 +20,9 @@ of the machine, disk.img and vars.fd in ~/.cache/laft-vm/work, after a
 successful run.
 
 Use --scenario to select one of baseline (the default), options,
-overlays, reset, fallback, fallback-reboot, boot-good, power-cut or
-post-switch-reset. The --options and --overlays flags remain aliases.
-Only baseline supports --self-built and --usable.
+overlays, reset, fallback, fallback-reboot, boot-good, power-cut,
+post-switch-reset or esp-interrupt. The --options and --overlays flags
+remain aliases. Only baseline supports --self-built and --usable.
 
 With --repeat N, the harness runs the selected scenario N times in
 sequence (N must be positive), each time with a fresh disk and UEFI
@@ -129,7 +129,7 @@ uses a second Linux release in the trial generation. After three failed
 attempts, the same QEMU process must load the trial kernel, return to
 Limine, then load the original kernel and log in to generation 1 without
 any menu input. The harness checks that the ESP menu default changed.
-Only this scenario builds and publishes the second kernel fixture.
+This scenario and esp-interrupt build and publish a second kernel.
 
     tests/vm/run --scenario boot-good
 
@@ -166,6 +166,19 @@ must boot generation 1. The test matches the interrupted transaction
 across boots and checks, before kernel-fs, that boot activation removed
 the journal and the generation 2 file, and did not write boot files to
 the directory underneath the unmounted EFI system partition.
+
+    tests/vm/run --scenario esp-interrupt
+
+stages a new default with distinct boot files, leaving the old menu on
+FAT. The installer kernel runs a static test executable that uses the
+same ESP writer as Laft. It kills and reaps the writer process at each
+checkpoint on a fresh disk copy. Limine must boot the old generation
+before the menu rename and the new generation afterward, without input
+or a repair step. Control boots verify both defaults. The checkpoints
+cover the FAT check, stale temporary files, kernel, initramfs, loader,
+trial state, index, menu publication and pruning. This kills a process,
+not the VM or its disk, so it does not simulate loss of physical power
+during a FAT rename. Failed runs retain their copies and logs.
 
 Self-built system
 

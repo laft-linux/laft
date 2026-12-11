@@ -264,3 +264,13 @@ fn power_cut_suite_defaults_to_ten_fresh_runs_and_accepts_one_hundred() {
     assert_eq!(long.3, 100);
     assert!(parse(&["--scenario", "power-cut", "--self-built", "packages"]).is_err());
 }
+
+#[test]
+fn esp_interruption_runs_alone_on_the_minimal_system() {
+    assert_eq!(
+        parse(&["--scenario", "esp-interrupt", "--repeat", "2"]).unwrap(),
+        (false, System::Minimal, Scenario::EspInterrupt, 2)
+    );
+    assert!(parse(&["--scenario", "esp-interrupt", "--self-built", "packages"]).is_err());
+    assert!(parse(&["--scenario", "esp-interrupt", "--usable"]).is_err());
+}

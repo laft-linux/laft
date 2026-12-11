@@ -8,6 +8,17 @@ use laft_store::{ConfigRecord, Generation, Init, PackageRecord};
 use super::*;
 use crate::test_support::Env;
 
+#[path = "esp_vm_tests.rs"]
+mod vm;
+
+pub(super) use vm::checkpoint;
+
+#[test]
+#[ignore = "writes to the installer VM's mounted disks"]
+fn vm_esp_writer() -> vm::TestResult {
+    vm::run()
+}
+
 fn id(text: &str) -> StoreId {
     StoreId::from_manifest_hash(&Blake3Hash::of(text.as_bytes()))
 }
