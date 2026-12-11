@@ -26,8 +26,8 @@ pub(crate) fn chown_owner(path: &Path, uid: u32, gid: u32) -> Result<()> {
     }
 }
 
-/// Chowns the open `file` to `uid` and `gid`, like [`chown_owner`]. The
-/// `path` names `file` in error messages.
+/// Sets the owner of an open data file on a best-effort basis, like
+/// [`chown_owner`]. The `path` names the file in error messages.
 pub(crate) fn fchown_owner(file: &File, path: &Path, uid: u32, gid: u32) -> Result<()> {
     match fchown(file, Some(uid), Some(gid)) {
         Err(e) if e.kind() == io::ErrorKind::InvalidInput => Ok(()),

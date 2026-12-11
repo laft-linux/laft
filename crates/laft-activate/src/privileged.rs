@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path};
 
 use laft_core::{FileCapabilities, Name, StoreId, system_gid, system_uid};
@@ -92,7 +92,8 @@ impl PrivilegedRecord {
 /// the generation with their versions. Without root, the copies keep the
 /// caller as owner and get neither setuid, setgid nor capabilities, so they
 /// never carry the caller's own privileges, and a warning says so. The
-/// record still lists the configured owner and mode.
+/// record still lists the configured owner and mode. As root, assembly
+/// fails if it cannot set the configured owner or group.
 pub(crate) fn apply(
     root: &Root,
     tree: &Path,
@@ -276,7 +277,15 @@ fn copy(
         .map_err(io(&tmp))?;
     io::copy(&mut source, &mut copy).map_err(io(&tmp))?;
     if privileged {
-        fsx::fchown_owner(&copy, &tmp, uid, gid)?;
+        std::os::unix::fs::fchown(&copy, Some(uid), Some(gid)).map_err(io(&tmp))?;
+        // The kernel treats an all-ones ID as a request to leave it unchanged.
+        let owner = copy.metadata().map_err(io(&tmp))?;
+        if (owner.uid(), owner.gid()) != (uid, gid) {
+            return Err(io(&tmp)(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("could not set the configured owner to {uid}:{gid}"),
+            )));
+        }
     }
     let mode = if privileged { mode } else { mode & !0o6000 };
     copy.set_permissions(fs::Permissions::from_mode(mode))

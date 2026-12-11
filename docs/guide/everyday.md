@@ -34,6 +34,8 @@ done        generation 2 is active and default
 
 The steps of the activation line are the live switch: mount the new generation, switch `/run/laft/system` to it, update the other views, `/etc` and the accounts, reconcile the services and unmount the old generation. When the configuration produces the same system, `laft apply` prints `system is up to date` and changes nothing.
 
+When running as root, Laft must be able to set the configured owner and group of each privileged program. If an ID is unmapped in a user namespace, for example, assembly fails before publishing the new generation.
+
 Useful options of `apply`:
 
 | Option | Effect |
