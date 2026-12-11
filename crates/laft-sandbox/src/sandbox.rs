@@ -46,16 +46,13 @@ const DEVICE_LINKS: [(&CStr, &CStr); 4] = [
 
 /// The host files bound into `/etc` with [`Network::Host`], when the host
 /// has them.
-const HOST_ETC: [(&CStr, &CStr); 3] = [
-    (c"/etc/resolv.conf", c"resolv.conf"),
-    (c"/etc/hosts", c"hosts"),
-    (c"/etc/nsswitch.conf", c"nsswitch.conf"),
+const HOST_ETC: [&CStr; 5] = [
+    c"resolv.conf",
+    c"hosts",
+    c"nsswitch.conf",
+    c"ssl/certs/ca-certificates.crt",
+    c"ssl/cert.pem",
 ];
-
-/// The host directories bound into `/etc` with [`Network::Host`], when the
-/// host has them. `/etc/ssl` holds the trust anchors that make a TLS
-/// download of a fetch phase verify.
-const HOST_ETC_DIRS: [(&CStr, &CStr); 1] = [(c"/etc/ssl", c"ssl")];
 
 const ROOT_DIRS: [&CStr; 7] = [c"usr", c"build", c"out", c"proc", c"dev", c"tmp", c"etc"];
 
@@ -117,10 +114,10 @@ pub enum Network {
     /// The caller's network namespace, for the phase that fetches sources.
     ///
     /// So that names resolve and downloads verify, the host's
-    /// `/etc/resolv.conf`, `/etc/hosts` and `/etc/nsswitch.conf`, and its
-    /// `/etc/ssl` with the trust of its certificate authorities, are bound
-    /// read-only into the read-only `/etc`, next to the user database. A
-    /// file the host lacks is left out.
+    /// `/etc/resolv.conf`, `/etc/hosts`, `/etc/nsswitch.conf`, and its CA
+    /// bundles at `/etc/ssl/certs/ca-certificates.crt` and `/etc/ssl/cert.pem`
+    /// are bound individually and read-only into `/etc`. A missing file
+    /// is left out. No other files from the host's SSL directory are bound.
     Host,
 }
 
@@ -796,7 +793,7 @@ impl BuildRoot {
             },
         )?;
         if self.host_etc {
-            mount_host_etc(&root)?;
+            mount_host_etc(&root, c"/etc")?;
         } else {
             write_etc(&root, &LOOPBACK_FILES)?;
             sys::loopback_up().map_err(fail(Step::Loopback))?;
@@ -970,19 +967,21 @@ fn write_etc(root: &OwnedFd, files: &[(&CStr, &[u8])]) -> Result<(), Failure> {
     Ok(())
 }
 
-/// Binds each file of [`HOST_ETC`] and each directory of [`HOST_ETC_DIRS`]
-/// that the host has into `/etc` of `root`, read-only. The directory
-/// becomes read-only with the root.
-fn mount_host_etc(root: &OwnedFd) -> Result<(), Failure> {
-    let etc = rustix::fs::openat(
-        root,
-        c"etc",
-        OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .map_err(fail(Step::Populate))?;
-    for (source, name) in HOST_ETC {
-        let Some(file) = host_tree(source)? else {
+/// Binds only the named resolver files and CA bundles that the host has.
+fn mount_host_etc(root: &OwnedFd, source: &CStr) -> Result<(), Failure> {
+    let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    let host = match rustix::fs::open(source, flags, Mode::empty()) {
+        Ok(host) => host,
+        Err(Errno::NOENT) => return Ok(()),
+        Err(error) => return Err((Step::MountEtc, error)),
+    };
+    let etc =
+        rustix::fs::openat(root, c"etc", flags, Mode::empty()).map_err(fail(Step::Populate))?;
+    for dir in [c"ssl", c"ssl/certs"] {
+        rustix::fs::mkdirat(&etc, dir, Mode::from_raw_mode(0o755)).map_err(fail(Step::MountEtc))?;
+    }
+    for name in HOST_ETC {
+        let Some(file) = host_file(&host, name)? else {
             continue;
         };
         rustix::fs::openat(
@@ -994,29 +993,25 @@ fn mount_host_etc(root: &OwnedFd) -> Result<(), Failure> {
         .map_err(fail(Step::MountEtc))?;
         attach(&file, &etc, name)?;
     }
-    for (source, name) in HOST_ETC_DIRS {
-        let Some(dir) = host_tree(source)? else {
-            continue;
-        };
-        rustix::fs::mkdirat(&etc, name, Mode::from_raw_mode(0o755))
-            .map_err(fail(Step::MountEtc))?;
-        attach(&dir, &etc, name)?;
-    }
     Ok(())
 }
 
-/// Clones `source` of the host with `open_tree` and makes it read-only, or
-/// `None` when the host lacks it.
-fn host_tree(source: &CStr) -> Result<Option<OwnedFd>, Failure> {
+/// Clones a regular file with restricted mount flags, or returns `None`
+/// when the host lacks it. CA bundles can be installed as symlinks.
+fn host_file(host: &OwnedFd, name: &CStr) -> Result<Option<OwnedFd>, Failure> {
     let tree = match rustix::mount::open_tree(
-        CWD,
-        source,
+        host,
+        name,
         OpenTreeFlags::OPEN_TREE_CLONE | OpenTreeFlags::OPEN_TREE_CLOEXEC,
     ) {
         Ok(tree) => tree,
         Err(Errno::NOENT) => return Ok(None),
         Err(errno) => return Err((Step::MountEtc, errno)),
     };
+    let stat = rustix::fs::fstat(&tree).map_err(fail(Step::MountEtc))?;
+    if rustix::fs::FileType::from_raw_mode(stat.st_mode) != rustix::fs::FileType::RegularFile {
+        return Err((Step::MountEtc, Errno::INVAL));
+    }
     sys::mount_setattr(
         tree.as_fd(),
         MountAttrFlags::MOUNT_ATTR_RDONLY

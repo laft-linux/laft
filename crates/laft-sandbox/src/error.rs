@@ -47,7 +47,7 @@ steps! {
     MountDev => "mounting /dev",
     MountTmp => "mounting /tmp",
     MountRun => "mounting /run",
-    MountEtc => "binding the host's name resolution files into /etc",
+    MountEtc => "binding the host's resolver files and CA bundles into /etc",
     PivotRoot => "switching to the new root",
     Hostname => "setting the hostname",
     Capabilities => "dropping capabilities",

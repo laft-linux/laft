@@ -532,7 +532,7 @@ fn core_dumps_are_off_and_open_files_are_limited() {
 }
 
 #[test]
-fn host_network_sees_only_the_host_name_resolution_files() {
+fn host_network_binds_the_host_name_resolution_files() {
     let fixture = Fixture::new();
     let mut expected = String::new();
     let mut present = Vec::new();
@@ -542,10 +542,11 @@ fn host_network_sees_only_the_host_name_resolution_files() {
             present.push(name);
         }
     }
-    let mut listed: Vec<&str> = present.iter().copied().chain(["group", "passwd"]).collect();
-    if Path::new("/etc/ssl").is_dir() {
-        listed.push("ssl");
-    }
+    let mut listed: Vec<&str> = present
+        .iter()
+        .copied()
+        .chain(["group", "passwd", "ssl"])
+        .collect();
     listed.sort_unstable();
     for name in listed {
         expected.push_str(&format!("{name}\n"));
@@ -567,12 +568,12 @@ fn host_network_sees_only_the_host_name_resolution_files() {
             .unwrap_or_else(|| panic!("no {target} mount in {errors}"));
         let options: BTreeSet<&str> = mount.split(' ').nth(5).unwrap().split(',').collect();
         assert!(
-            options.is_superset(&BTreeSet::from(["ro", "nosuid", "nodev"])),
+            options.is_superset(&BTreeSet::from(["ro", "nosuid", "nodev", "noexec"])),
             "{mount}"
         );
     }
 
-    let Some(output) = fixture.run("test -e /etc/resolv.conf && echo resolv.conf; cat /etc/hosts")
+    let Some(output) = fixture.run("test -e /etc/resolv.conf && echo resolv.conf; test -e /etc/ssl && echo ssl; cat /etc/hosts")
     else {
         return;
     };
@@ -591,8 +592,7 @@ fn host_network_binds_the_host_ca_trust() {
         return;
     };
     let host = fixture.sandbox.clone().network(Network::Host);
-    let script = "cat /etc/ssl/certs/ca-certificates.crt; cat /proc/self/mountinfo >&2; \
-                  touch /etc/ssl/laft-probe";
+    let script = "cat /etc/ssl/certs/ca-certificates.crt && cat /proc/self/mountinfo >&2";
     let command = host.command("/usr/bin/sh").arg("-c").arg(script);
     let Some(output) = supported(command.output()) else {
         return;
@@ -602,17 +602,62 @@ fn host_network_binds_the_host_ca_trust() {
         bundle,
         "the sandbox sees the host bundle"
     );
-    let errors = String::from_utf8(output.stderr).unwrap();
-    assert!(errors.contains("Read-only file system"), "{errors}");
-    let mount = errors
+    assert!(output.status.success(), "{output:?}");
+    let mounts = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        !mounts
+            .lines()
+            .any(|line| line.split(' ').nth(4) == Some("/etc/ssl")),
+        "the fetch sandbox must not mount the whole SSL directory"
+    );
+    let mount = mounts
         .lines()
-        .find(|line| line.split(' ').nth(4) == Some("/etc/ssl"))
-        .unwrap_or_else(|| panic!("no /etc/ssl mount in {errors}"));
+        .find(|line| line.split(' ').nth(4) == Some("/etc/ssl/certs/ca-certificates.crt"))
+        .unwrap_or_else(|| panic!("no individual CA bundle mount in {mounts}"));
     let options: BTreeSet<&str> = mount.split(' ').nth(5).unwrap().split(',').collect();
     assert!(
-        options.is_superset(&BTreeSet::from(["ro", "nosuid", "nodev"])),
+        options.is_superset(&BTreeSet::from(["ro", "nosuid", "nodev", "noexec"])),
         "{mount}"
     );
+}
+
+#[test]
+fn ca_bundle_mounts_leave_other_ssl_files_outside() {
+    let dir = laft_test::tempdir();
+    let source = dir.path().join("source");
+    let root = dir.path().join("sandbox");
+    let bundle = "ssl/certs/ca-certificates.crt";
+    std::fs::create_dir_all(source.join("ssl/certs")).unwrap();
+    std::fs::create_dir_all(root.join("etc")).unwrap();
+    std::fs::write(source.join(bundle), b"public fixture").unwrap();
+    std::os::unix::fs::symlink("certs/ca-certificates.crt", source.join("ssl/cert.pem")).unwrap();
+    for name in ["ssl/unrelated", "ssl/certs/unrelated"] {
+        std::fs::write(source.join(name), b"not a certificate").unwrap();
+    }
+    let source = super::resolve(&source).unwrap();
+    crate::test_support::in_user_namespace(|| {
+        let fd = std::fs::File::open(&root)
+            .map_err(|e| e.to_string())?
+            .into();
+        super::mount_host_etc(&fd, &source).map_err(|(step, e)| format!("{step:?}: {e}"))?;
+        let etc = root.join("etc");
+        for name in [bundle, "ssl/cert.pem"] {
+            let path = etc.join(name);
+            if std::fs::read(&path).map_err(|e| e.to_string())? != b"public fixture" {
+                return Err(format!("{name} did not expose the expected bundle"));
+            }
+            match std::fs::OpenOptions::new().write(true).open(&path) {
+                Err(e) if Errno::from_io_error(&e) == Some(Errno::ROFS) => {}
+                result => return Err(format!("{name} was not read-only: {result:?}")),
+            }
+        }
+        for name in ["ssl/unrelated", "ssl/certs/unrelated"] {
+            if etc.join(name).try_exists().map_err(|e| e.to_string())? {
+                return Err(format!("the sandbox exposed {name}"));
+            }
+        }
+        Ok(())
+    });
 }
 
 #[test]
