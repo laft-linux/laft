@@ -4,17 +4,26 @@ use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
+use crate::installer::Image;
+use crate::offline::Disk;
 use crate::qemu::{Accel, Boot, Machine, Monitor};
-use crate::{Paths, Result, check_absent, fail, login, power_off, start};
+use crate::{Paths, Result, check, check_absent, fail, login, power_off, start};
 
 /// Stops a boot at the boot menu and starts again from the same disk and
-/// variables. The original installation is not used for the reset.
+/// variables after inspecting the history and editing the menu offline.
+/// The original installation is not used for the reset.
 ///
 /// # Errors
 ///
-/// Fails when a copy, stop, reboot or login fails. The copies stay for
-/// diagnosis when the scenario fails.
-pub(crate) fn boots(paths: &Paths, accel: Accel, disk: &Path, vars: &Path) -> Result<()> {
+/// Fails when a copy, stop, offline edit, reboot or login fails. The copies
+/// stay for diagnosis when the scenario fails.
+pub(crate) fn boots(
+    paths: &Paths,
+    accel: Accel,
+    disk: &Path,
+    vars: &Path,
+    installer: &Image,
+) -> Result<()> {
     let copied_disk = paths.work.join("reset.img");
     let copied_vars = paths.work.join("reset-vars.fd");
     for (from, to) in [(disk, &copied_disk), (vars, &copied_vars)] {
@@ -45,6 +54,26 @@ pub(crate) fn boots(paths: &Paths, accel: Accel, disk: &Path, vars: &Path) -> Re
             "linux: Loading kernel",
         )?;
     }
+    let offline = Disk::new(paths, accel, &copied_disk, installer);
+    let (menu, history) = offline.read()?;
+    if history.last_good != Some(1)
+        || history.good.len() != 1
+        || !history.good.contains(&1)
+        || !history.bad.is_empty()
+        || history.trial.is_some()
+        || !history.events.is_empty()
+    {
+        return Err(fail(format!(
+            "unexpected offline boot history: {history:?}"
+        )));
+    }
+    eprintln!("laft-vmtest: ok: offline boot history records generation 1 as good");
+    let edited = menu.replacen("\n/Laft 1\n", "\n/Laft 1 offline edit\n", 1);
+    if edited == menu {
+        return Err(fail("offline limine.conf lacks the generation 1 entry"));
+    }
+    offline.write_menu(&edited)?;
+
     let mut machine = start(
         paths,
         accel,
@@ -59,6 +88,11 @@ pub(crate) fn boots(paths: &Paths, accel: Accel, disk: &Path, vars: &Path) -> Re
     )?;
     login(&mut machine)?;
     power_off(&mut machine)?;
+    check(
+        "Limine displays the offline menu edit",
+        &machine.transcript(),
+        "Laft 1 offline edit",
+    )?;
     for file in [copied_disk, copied_vars] {
         fs::remove_file(&file).map_err(|e| fail(format!("removing {}: {e}", file.display())))?;
     }

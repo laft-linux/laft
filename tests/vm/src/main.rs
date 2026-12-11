@@ -43,6 +43,7 @@
 mod cpio;
 mod disk;
 mod installer;
+mod offline;
 mod options;
 mod overlays;
 mod packages;
@@ -279,7 +280,7 @@ fn test(keep: bool, system: &System, scenario: Scenario) -> Result<()> {
     } else {
         None
     };
-    install(
+    let installer = install(
         &paths,
         accel,
         &key,
@@ -288,6 +289,9 @@ fn test(keep: bool, system: &System, scenario: Scenario) -> Result<()> {
         fixture.as_ref(),
         matches!(scenario, Scenario::Options | Scenario::Overlays),
     )?;
+    if scenario != Scenario::Reset {
+        let _ = fs::remove_file(&installer.initrd);
+    }
     let vars = paths.work.join("vars.fd");
     let _ = fs::remove_file(&vars);
     qemu::prepare_vars(&vars)?;
@@ -297,7 +301,10 @@ fn test(keep: bool, system: &System, scenario: Scenario) -> Result<()> {
         Scenario::Baseline => third_boot(&paths, accel, &disk, &vars)?,
         Scenario::Options => options::boots(&paths, accel, &disk, &vars)?,
         Scenario::Overlays => overlays::boots(&paths, accel, &disk, &vars)?,
-        Scenario::Reset => reset::boots(&paths, accel, &disk, &vars)?,
+        Scenario::Reset => {
+            reset::boots(&paths, accel, &disk, &vars, &installer)?;
+            let _ = fs::remove_file(&installer.initrd);
+        }
     }
     if !keep {
         for file in [disk, vars] {
@@ -316,11 +323,11 @@ fn install(
     system: &System,
     fixture: Option<&usable::Fixture>,
     copy_repo: bool,
-) -> Result<()> {
-    let (kernel, initrd) = installer::prepare(paths, key, system, fixture, copy_repo)?;
+) -> Result<installer::Image> {
+    let installer = installer::prepare(paths, key, system, fixture, copy_repo)?;
     let boot = Boot::Kernel {
-        kernel,
-        initrd: initrd.clone(),
+        kernel: installer.kernel.clone(),
+        initrd: installer.initrd.clone(),
         cmdline: "console=ttyS0 panic=-1 quiet".into(),
     };
     let timeout = Duration::from_secs(300 * u64::from(accel.slowdown()));
@@ -335,10 +342,9 @@ fn install(
     )?;
     machine.expect("the installer finishes", installer::DONE)?;
     machine.wait()?;
-    let _ = fs::remove_file(initrd);
     check_install_result(&machine.transcript(), &paths.work.join("install.log"))?;
     eprintln!("laft-vmtest: ok: laft install succeeded");
-    Ok(())
+    Ok(installer)
 }
 
 fn check_install_result(transcript: &str, log: &Path) -> Result<()> {

@@ -21,9 +21,8 @@ use crate::{Paths, Result, fail};
 /// of package installation and any disposable fixture provisioning.
 pub(crate) const DONE: &str = "laft-vmtest: install finished with status ";
 
-/// The installer's `/init`.
-const INIT: &str = r#"#!/bin/busybox sh
-/bin/busybox --install -s /bin
+/// The tools and block devices both direct-kernel boots need.
+const SETUP: &str = r#"/bin/busybox --install -s /bin
 export PATH=/bin:/usr/bin HOME=/root NO_COLOR=1
 mount -t proc proc /proc
 mount -t sysfs sysfs /sys
@@ -38,6 +37,11 @@ while [ ! -b /dev/vda2 ] && [ "$tries" -lt 100 ]; do
   sleep 0.1
   tries=$((tries + 1))
 done
+"#;
+
+/// The installer's `/init`.
+const INIT: &str = r#"#!/bin/busybox sh
+. /setup
 mkdir -p /dev/disk/by-uuid
 for device in /dev/vda1 /dev/vda2; do
   uuid=$(blkid "$device" | sed -n 's/.* UUID="\([^"]*\)".*/\1/p')
@@ -63,8 +67,16 @@ echo "laft-vmtest: install finished with status $status"
 poweroff -f
 "#;
 
-/// Writes the installer's kernel and initramfs into the work directory and
-/// returns their paths. The initramfs carries busybox and the modules from
+/// Files for booting the installer kernel directly.
+pub(crate) struct Image {
+    /// The kernel shared by the installer and offline disk boots.
+    pub(crate) kernel: PathBuf,
+    /// The initramfs that supplies BusyBox and the storage drivers.
+    pub(crate) initrd: PathBuf,
+}
+
+/// Writes the installer's kernel and initramfs into the work directory.
+/// The initramfs carries busybox and the modules from
 /// the packages, `laft`, the published repository at `/repo` and the
 /// configuration of `system` with `key` as the repository key. The kernel
 /// is the one the installed system boots. The quoted values `"@REPO_KEY@"`
@@ -82,7 +94,7 @@ pub(crate) fn prepare(
     system: &System,
     fixture: Option<&crate::usable::Fixture>,
     copy_repo: bool,
-) -> Result<(PathBuf, PathBuf)> {
+) -> Result<Image> {
     let unpacked = paths.work.join("unpacked");
     let _ = fs::remove_dir_all(&unpacked);
     let busybox = unpack(&paths.build_out(), "busybox", &unpacked.join("busybox"))?;
@@ -129,6 +141,7 @@ pub(crate) fn prepare(
         init
     };
     archive.add("init", 0o755, Kind::File(init.into_bytes()));
+    archive.add("setup", 0o644, Kind::File(SETUP.as_bytes().to_vec()));
     if let Some(fixture) = fixture {
         fixture.add_archive(&mut archive)?;
     }
@@ -170,7 +183,7 @@ pub(crate) fn prepare(
     fs::copy(release.join("vmlinuz"), &kernel)
         .map_err(|e| fail(format!("{}: {e}", kernel.display())))?;
     fs::remove_dir_all(&unpacked).map_err(|e| fail(format!("{}: {e}", unpacked.display())))?;
-    Ok((kernel, initrd))
+    Ok(Image { kernel, initrd })
 }
 
 /// Unpacks the one package named `name` of `dir` into `to`, with the
