@@ -156,3 +156,21 @@ fn the_stubs_pass_the_repository_checks() -> Result<()> {
     );
     run(index().arg("--allow-dirty"))
 }
+
+#[test]
+fn the_reset_scenario_runs_alone_on_the_minimal_system() {
+    assert_eq!(
+        parse(&["--keep", "--scenario", "reset"]).unwrap(),
+        (true, System::Minimal, Scenario::Reset)
+    );
+    for args in [
+        &["--scenario"][..],
+        &["--scenario", "unknown"],
+        &["--scenario", "reset", "--scenario", "reset"],
+        &["--scenario", "reset", "--options"],
+        &["--overlays", "--scenario", "reset"],
+        &["--self-built", "packages", "--scenario", "reset"],
+    ] {
+        assert!(parse(args).is_err(), "{args:?}");
+    }
+}

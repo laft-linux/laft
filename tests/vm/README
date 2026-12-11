@@ -83,6 +83,19 @@ the published package. A standalone overlay then installs a runnable
 command, and a replacement supplies the whole greeting recipe without
 its base patch. The fixture stays offline inside the VM.
 
+Named reset scenario
+
+    tests/vm/run --scenario reset [--keep]
+
+installs and checks the minimal system, then starts a copy of its disk
+and firmware variables. At the Limine countdown the harness tells QEMU
+to quit over a private local monitor socket without shutting down the
+guest. It checks that the stop preceded kernel loading, then starts
+QEMU with the same copies, waits for generation 1, and logs in. The
+serial logs are reset-stop.log and reset-reboot.log. Failed runs keep
+the copies for diagnosis. This tests interrupting a guest, not the loss
+of a physical disk cache.
+
 Self-built system
 
     tests/vm/run --self-built ~/.cache/laft-bootstrap/build/out

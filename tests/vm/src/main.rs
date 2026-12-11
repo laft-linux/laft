@@ -47,6 +47,7 @@ mod options;
 mod overlays;
 mod packages;
 mod qemu;
+mod reset;
 mod system;
 mod usable;
 
@@ -187,7 +188,7 @@ fn main() -> ExitCode {
         Err(message) => {
             eprintln!(
                 "laft-vmtest: {message}\nusage: laft-vmtest [--keep] [--self-built DIR [--usable]] \
-                 [--options | --overlays]"
+                 [--options | --overlays | --scenario reset]"
             );
             return ExitCode::FAILURE;
         }
@@ -209,6 +210,7 @@ enum Scenario {
     Baseline,
     Options,
     Overlays,
+    Reset,
 }
 
 fn options(arguments: Vec<String>) -> Result<(bool, System, Scenario)> {
@@ -216,10 +218,17 @@ fn options(arguments: Vec<String>) -> Result<(bool, System, Scenario)> {
     let mut usable = false;
     let mut scenario = Scenario::Baseline;
     let mut directory = None;
+    let mut reset = false;
     let mut args = arguments.into_iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--keep" => keep = true,
+            "--scenario" if !reset => {
+                if args.next().as_deref() != Some("reset") {
+                    return Err(fail("--scenario requires the name reset"));
+                }
+                reset = true;
+            }
             "--usable" => usable = true,
             "--options" if scenario != Scenario::Overlays => scenario = Scenario::Options,
             "--overlays" if scenario == Scenario::Baseline => scenario = Scenario::Overlays,
@@ -234,11 +243,17 @@ fn options(arguments: Vec<String>) -> Result<(bool, System, Scenario)> {
             _ => return Err(fail("unknown or repeated argument")),
         }
     }
+    if reset {
+        if scenario != Scenario::Baseline || directory.is_some() || usable {
+            return Err(fail("the reset scenario runs alone"));
+        }
+        scenario = Scenario::Reset;
+    }
     if directory.is_some() || usable {
         match scenario {
             Scenario::Options => return Err(fail("--options runs alone")),
             Scenario::Overlays => return Err(fail("--overlays runs alone")),
-            Scenario::Baseline => {}
+            Scenario::Baseline | Scenario::Reset => {}
         }
     }
     let system = match (directory, usable) {
@@ -271,7 +286,7 @@ fn test(keep: bool, system: &System, scenario: Scenario) -> Result<()> {
         &disk,
         system,
         fixture.as_ref(),
-        scenario != Scenario::Baseline,
+        matches!(scenario, Scenario::Options | Scenario::Overlays),
     )?;
     let vars = paths.work.join("vars.fd");
     let _ = fs::remove_file(&vars);
@@ -282,6 +297,7 @@ fn test(keep: bool, system: &System, scenario: Scenario) -> Result<()> {
         Scenario::Baseline => third_boot(&paths, accel, &disk, &vars)?,
         Scenario::Options => options::boots(&paths, accel, &disk, &vars)?,
         Scenario::Overlays => overlays::boots(&paths, accel, &disk, &vars)?,
+        Scenario::Reset => reset::boots(&paths, accel, &disk, &vars)?,
     }
     if !keep {
         for file in [disk, vars] {
@@ -314,6 +330,7 @@ fn install(
         disk,
         &paths.work.join("install.log"),
         timeout,
+        None,
         None,
     )?;
     machine.expect("the installer finishes", installer::DONE)?;
@@ -358,6 +375,7 @@ pub(crate) fn start(
         &paths.work.join(log),
         timeout,
         fixture,
+        None,
     )
 }
 

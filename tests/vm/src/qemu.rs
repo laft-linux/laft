@@ -1,8 +1,10 @@
 //! Running QEMU with its serial console on standard input and output, and
 //! waiting for text on that console.
 
-use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Write};
+use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Condvar, Mutex};
@@ -149,6 +151,97 @@ impl Console {
 
 type Shared = Arc<(Mutex<Console>, Condvar)>;
 
+/// A private QEMU monitor socket for an interruptible test machine.
+pub(crate) struct Monitor {
+    directory: PathBuf,
+}
+
+impl Monitor {
+    /// Reserves a directory only the harness user can access.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the directory already exists or cannot be created.
+    pub(crate) fn new(work: &Path) -> Result<Self> {
+        let directory = work.join(format!("monitor-{}", std::process::id()));
+        DirBuilder::new()
+            .mode(0o700)
+            .create(&directory)
+            .map_err(|e| fail(format!("creating QEMU monitor directory: {e}")))?;
+        Ok(Self { directory })
+    }
+
+    fn socket(&self) -> PathBuf {
+        self.directory.join("qmp")
+    }
+
+    fn argument(&self) -> Result<String> {
+        let path = self.socket();
+        let path = path
+            .to_str()
+            .ok_or_else(|| fail("the monitor path is not UTF-8"))?;
+        Ok(format!(
+            "unix:{},server=on,wait=off",
+            path.replace(',', ",,")
+        ))
+    }
+
+    fn quit(&self) -> Result<()> {
+        let stream = UnixStream::connect(self.socket())
+            .map_err(|e| fail(format!("connecting to the QEMU monitor: {e}")))?;
+        let timeout = Some(Duration::from_secs(3));
+        stream
+            .set_read_timeout(timeout)
+            .and_then(|()| stream.set_write_timeout(timeout))
+            .map_err(|e| fail(format!("setting the QEMU monitor timeout: {e}")))?;
+        quit(&stream)
+    }
+}
+
+impl Drop for Monitor {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(self.socket());
+        let _ = fs::remove_dir(&self.directory);
+    }
+}
+
+fn quit(mut stream: &UnixStream) -> Result<()> {
+    let mut replies = BufReader::new(stream.take(64 * 1024));
+    let greeting = monitor_reply(&mut replies)?;
+    if greeting.get("QMP").is_none() {
+        return Err(fail("QEMU did not greet the monitor client"));
+    }
+    for name in ["qmp_capabilities", "quit"] {
+        let request = format!("{{\"execute\":\"{name}\"}}\n");
+        stream
+            .write_all(request.as_bytes())
+            .map_err(|e| fail(format!("sending {name} to the QEMU monitor: {e}")))?;
+        let reply = monitor_reply(&mut replies)?;
+        if reply.get("return").is_none() {
+            return Err(fail(format!("QEMU monitor rejected {name}: {reply}")));
+        }
+    }
+    Ok(())
+}
+
+fn monitor_reply(reader: &mut impl BufRead) -> Result<serde_json::Value> {
+    for _ in 0..32 {
+        let mut line = String::new();
+        let count = reader
+            .read_line(&mut line)
+            .map_err(|e| fail(format!("reading the QEMU monitor: {e}")))?;
+        if count == 0 {
+            return Err(fail("the QEMU monitor closed before replying"));
+        }
+        let reply: serde_json::Value = serde_json::from_str(&line)
+            .map_err(|e| fail(format!("invalid QEMU monitor reply: {e}")))?;
+        if reply.get("event").is_none() {
+            return Ok(reply);
+        }
+    }
+    Err(fail("the QEMU monitor sent events without replying"))
+}
+
 /// A running machine.
 pub(crate) struct Machine {
     child: Child,
@@ -175,6 +268,7 @@ impl Machine {
         log: &Path,
         timeout: Duration,
         fixture: Option<&crate::usable::Fixture>,
+        monitor: Option<&Monitor>,
     ) -> Result<Self> {
         check_memory()?;
         let mut command = Command::new("qemu-system-x86_64");
@@ -190,6 +284,9 @@ impl Machine {
             Accel::Tcg => command.args(["-accel", "tcg", "-cpu", "max"]),
         };
         command.args(["-nographic", "-vga", "none", "-no-reboot"]);
+        if let Some(monitor) = monitor {
+            command.arg("-qmp").arg(monitor.argument()?);
+        }
         if let Some(fixture) = fixture {
             command
                 .env_clear()
@@ -234,12 +331,12 @@ impl Machine {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
+        let mut file = File::create(log).map_err(|e| fail(format!("{}: {e}", log.display())))?;
         let mut child = command
             .spawn()
             .map_err(|e| fail(format!("starting qemu-system-x86_64: {e}")))?;
         let stdin = child.stdin.take();
         let mut stdout = child.stdout.take().expect("stdout is piped");
-        let mut file = File::create(log).map_err(|e| fail(format!("{}: {e}", log.display())))?;
         let console: Shared = Arc::default();
         let shared = Arc::clone(&console);
         let reader = thread::spawn(move || {
@@ -299,6 +396,22 @@ impl Machine {
                 .unwrap_or_else(|e| e.into_inner())
                 .0;
         }
+    }
+
+    /// Stops QEMU without a guest shutdown after the serial marker.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the marker or monitor request fails, or QEMU does not exit
+    /// successfully.
+    pub(crate) fn quit_at(&mut self, monitor: &Monitor, what: &str, marker: &str) -> Result<()> {
+        self.expect(what, marker)?;
+        monitor.quit()?;
+        let status = self.wait()?;
+        if !status.success() {
+            return Err(fail(format!("QEMU monitor quit ended with {status}")));
+        }
+        Ok(())
     }
 
     /// The position in [`Self::transcript`] just after the text the last
