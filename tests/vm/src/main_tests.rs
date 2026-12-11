@@ -226,3 +226,11 @@ fn repeat_accepts_one_positive_decimal_count() {
         assert!(parse(args).is_err(), "{args:?}");
     }
 }
+
+#[test]
+fn fallback_runs_only_on_the_minimal_system() {
+    let parsed = parse(&["--scenario", "fallback"]).unwrap();
+    assert_eq!(parsed, (false, System::Minimal, Scenario::Fallback, 1));
+    assert!(parse(&["--scenario", "fallback", "--self-built", "packages"]).is_err());
+    assert!(parse(&["--scenario", "fallback", "--overlays"]).is_err());
+}

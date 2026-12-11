@@ -19,9 +19,9 @@ Downloads, builds, images and console logs live in
 of the machine, disk.img and vars.fd in ~/.cache/laft-vm/work, after a
 successful run.
 
-Use --scenario to select one of baseline (the default), options, overlays
-or reset. The --options and --overlays flags remain aliases for their
-scenarios. Only baseline supports --self-built and --usable.
+Use --scenario to select one of baseline (the default), options,
+overlays, reset or fallback. The --options and --overlays flags remain
+aliases. Only baseline supports --self-built and --usable.
 
 With --repeat N, the harness runs the selected scenario N times in
 sequence (N must be positive), each time with a fresh disk and UEFI
@@ -109,6 +109,18 @@ offline-write.log and reset-reboot.log. Failed runs keep the copies for
 diagnosis. This tests interrupting a guest, not the loss of a physical
 disk cache. Run it twice with `tests/vm/run --scenario reset --repeat 2`
 to check that both the stop and the boot afterwards are reproducible.
+
+Same-kernel fallback
+
+    tests/vm/run --scenario fallback
+
+stages a new boot default on a copy of the minimal system. The two
+generations share a kernel and an initramfs. The trial generation uses
+/usr/bin/false as PID 1. Each of the first three starts ends in a kernel
+panic from that exit. The fourth start must use the same loaded kernel
+to switch to generation 1 and reach a login. The fallback logs record
+the staging boot, the three failed attempts and the recovery boot.
+Failed runs keep the copied disk and firmware variables for diagnosis.
 
 Self-built system
 
@@ -198,12 +210,9 @@ tested here:
   filesystem's own tools report.
 - With the root disk detached, the shell appears after root_wait seconds
   and lists the block devices seen.
-- A generation whose init fails is booted the configured number of times,
-  then the machine falls back to the last good generation, in place when
-  the kernel and initramfs are the same and through a rewritten
-  default_entry and a reboot otherwise. In both cases default_entry names
-  the last good generation afterwards, and a second reboot boots it
-  again.
+- When the failed generation uses a different kernel, fallback rewrites
+  default_entry and reboots. In both cases default_entry must name the
+  last good generation afterwards, and a subsequent boot must select it.
 - Cutting the power while laft-boot falls back, before the boot menu is
   rewritten and again before boot.json is saved, still ends in the last
   good generation, with the failed one marked bad and one fallback event.

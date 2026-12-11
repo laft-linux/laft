@@ -42,6 +42,7 @@
 
 mod cpio;
 mod disk;
+mod fallback;
 mod installer;
 mod offline;
 mod options;
@@ -189,7 +190,7 @@ fn main() -> ExitCode {
         Err(message) => {
             eprintln!(
                 "laft-vmtest: {message}\nusage: laft-vmtest [--keep] [--self-built DIR [--usable]] \
-                 [--scenario baseline|options|overlays|reset | --options | --overlays] [--repeat N]"
+                 [--scenario NAME | --options | --overlays] [--repeat N]"
             );
             return ExitCode::FAILURE;
         }
@@ -213,6 +214,7 @@ enum Scenario {
     Options,
     Overlays,
     Reset,
+    Fallback,
 }
 
 fn options(arguments: Vec<String>) -> Result<(bool, System, Scenario, u32)> {
@@ -231,9 +233,10 @@ fn options(arguments: Vec<String>) -> Result<(bool, System, Scenario, u32)> {
                     Some("options") => Scenario::Options,
                     Some("overlays") => Scenario::Overlays,
                     Some("reset") => Scenario::Reset,
+                    Some("fallback") => Scenario::Fallback,
                     _ => {
                         return Err(fail(
-                            "--scenario requires baseline, options, overlays or reset",
+                            "--scenario requires baseline, options, overlays, reset or fallback",
                         ));
                     }
                 });
@@ -271,6 +274,7 @@ fn options(arguments: Vec<String>) -> Result<(bool, System, Scenario, u32)> {
             Scenario::Options => return Err(fail("--options runs alone")),
             Scenario::Overlays => return Err(fail("--overlays runs alone")),
             Scenario::Reset => return Err(fail("the reset scenario runs alone")),
+            Scenario::Fallback => return Err(fail("the fallback scenario runs alone")),
             Scenario::Baseline => {}
         }
     }
@@ -304,7 +308,10 @@ fn test(keep: bool, system: &System, scenario: Scenario) -> Result<()> {
         &disk,
         system,
         fixture.as_ref(),
-        matches!(scenario, Scenario::Options | Scenario::Overlays),
+        matches!(
+            scenario,
+            Scenario::Options | Scenario::Overlays | Scenario::Fallback
+        ),
     )?;
     if scenario != Scenario::Reset {
         let _ = fs::remove_file(&installer.initrd);
@@ -318,6 +325,7 @@ fn test(keep: bool, system: &System, scenario: Scenario) -> Result<()> {
         Scenario::Baseline => third_boot(&paths, accel, &disk, &vars)?,
         Scenario::Options => options::boots(&paths, accel, &disk, &vars)?,
         Scenario::Overlays => overlays::boots(&paths, accel, &disk, &vars)?,
+        Scenario::Fallback => fallback::boots(&paths, accel, &disk, &vars)?,
         Scenario::Reset => {
             reset::boots(&paths, accel, &disk, &vars, &installer)?;
             let _ = fs::remove_file(&installer.initrd);
