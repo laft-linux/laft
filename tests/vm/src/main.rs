@@ -224,6 +224,7 @@ enum Scenario {
     FallbackReboot,
     BootGood,
     PowerCut,
+    PostSwitchReset,
 }
 
 fn options(arguments: Vec<String>) -> Result<(bool, System, Scenario, u32)> {
@@ -246,9 +247,10 @@ fn options(arguments: Vec<String>) -> Result<(bool, System, Scenario, u32)> {
                     Some("fallback-reboot") => Scenario::FallbackReboot,
                     Some("boot-good") => Scenario::BootGood,
                     Some("power-cut") => Scenario::PowerCut,
+                    Some("post-switch-reset") => Scenario::PostSwitchReset,
                     _ => {
                         return Err(fail(
-                            "--scenario requires baseline, options, overlays, reset, fallback, fallback-reboot, boot-good or power-cut",
+                            "--scenario requires baseline, options, overlays, reset, fallback, fallback-reboot, boot-good, power-cut or post-switch-reset",
                         ));
                     }
                 });
@@ -291,6 +293,9 @@ fn options(arguments: Vec<String>) -> Result<(bool, System, Scenario, u32)> {
             }
             Scenario::BootGood => return Err(fail("the boot-good scenario runs alone")),
             Scenario::PowerCut => return Err(fail("the power-cut scenario runs alone")),
+            Scenario::PostSwitchReset => {
+                return Err(fail("the post-switch-reset scenario runs alone"));
+            }
             Scenario::Baseline => {}
         }
     }
@@ -329,15 +334,7 @@ fn test(keep: bool, system: &System, scenario: Scenario, power_cuts: u32) -> Res
         &disk,
         system,
         fixture.as_ref(),
-        matches!(
-            scenario,
-            Scenario::Options
-                | Scenario::Overlays
-                | Scenario::Fallback
-                | Scenario::FallbackReboot
-                | Scenario::BootGood
-                | Scenario::PowerCut
-        ),
+        scenario,
     )?;
     if scenario != Scenario::Reset {
         let _ = fs::remove_file(&installer.initrd);
@@ -353,6 +350,7 @@ fn test(keep: bool, system: &System, scenario: Scenario, power_cuts: u32) -> Res
         Scenario::Overlays => overlays::boots(&paths, accel, &disk, &vars)?,
         Scenario::BootGood => fallback::boot_good(&paths, accel, &disk, &vars)?,
         Scenario::PowerCut => power_cut::boots(&paths, accel, &disk, &vars, power_cuts)?,
+        Scenario::PostSwitchReset => power_cut::post_switch(&paths, accel, &disk, &vars)?,
         Scenario::Fallback | Scenario::FallbackReboot => fallback::boots(
             &paths,
             accel,
@@ -381,9 +379,26 @@ fn install(
     disk: &Path,
     system: &System,
     fixture: Option<&usable::Fixture>,
-    copy_repo: bool,
+    scenario: Scenario,
 ) -> Result<installer::Image> {
-    let installer = installer::prepare(paths, key, system, fixture, copy_repo)?;
+    let copy_repo = matches!(
+        scenario,
+        Scenario::Options
+            | Scenario::Overlays
+            | Scenario::Fallback
+            | Scenario::FallbackReboot
+            | Scenario::BootGood
+            | Scenario::PowerCut
+            | Scenario::PostSwitchReset
+    );
+    let installer = installer::prepare(
+        paths,
+        key,
+        system,
+        fixture,
+        copy_repo,
+        scenario == Scenario::PostSwitchReset,
+    )?;
     let boot = Boot::Kernel {
         kernel: installer.kernel.clone(),
         initrd: installer.initrd.clone(),

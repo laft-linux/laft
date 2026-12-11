@@ -7,7 +7,7 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
 
 use laft_store::{
-    CarryOver, GenerationInput, Lock, PackageInput, Recovery, Root, Store, Transaction,
+    CarryOver, GenerationInput, Lock, Outcome, PackageInput, Recovery, Root, Store, Transaction,
     TriggerRecord,
 };
 use laft_svc::ServiceSet;
@@ -319,16 +319,20 @@ fn booted(root: &Root) -> Result<Option<u64>> {
 }
 
 /// Finishes or rolls back every interrupted transaction, as
-/// [`Lock::recover`] does, and then installs the boot files again when it
-/// recovered anything, so that the boot menu on the EFI system partition
-/// at `esp` lists exactly the generations that exist.
+/// [`Lock::recover`] does, and then reinstalls the boot files at `esp`.
+/// When recovery only found a reboot during live activation, the previous
+/// menu remains valid and is not reinstalled. The activation had not yet
+/// changed the default, and the ESP may not be mounted yet.
 ///
 /// # Errors
 ///
 /// Fails as [`Lock::recover`] and [`install_boot`] do.
 pub fn recover(lock: &Lock, esp: &Path) -> Result<Vec<Recovery>> {
     let recovered = lock.recover()?;
-    if !recovered.is_empty() {
+    if recovered
+        .iter()
+        .any(|recovery| recovery.outcome != Outcome::RebootedDuringActivation)
+    {
         install_boot(lock.root(), esp)?;
     }
     Ok(recovered)

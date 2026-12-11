@@ -20,9 +20,9 @@ of the machine, disk.img and vars.fd in ~/.cache/laft-vm/work, after a
 successful run.
 
 Use --scenario to select one of baseline (the default), options,
-overlays, reset, fallback, fallback-reboot, boot-good or power-cut. The
---options and --overlays flags remain aliases. Only baseline supports
---self-built and --usable.
+overlays, reset, fallback, fallback-reboot, boot-good, power-cut or
+post-switch-reset. The --options and --overlays flags remain aliases.
+Only baseline supports --self-built and --usable.
 
 With --repeat N, the harness runs the selected scenario N times in
 sequence (N must be positive), each time with a fresh disk and UEFI
@@ -157,6 +157,15 @@ physical storage.
 The scenario defaults to ten cuts, as in CI. Use --repeat 100 for a
 longer run. Logs are numbered by attempt and a failed attempt keeps its
 disk and firmware variables.
+
+    tests/vm/run --scenario post-switch-reset
+
+cuts power after a live apply switches to generation 2 and puts its
+managed file in /etc, but before it changes the boot default. The VM
+must boot generation 1. The test matches the interrupted transaction
+across boots and checks, before kernel-fs, that boot activation removed
+the journal and the generation 2 file, and did not write boot files to
+the directory underneath the unmounted EFI system partition.
 
 Self-built system
 

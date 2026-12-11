@@ -68,19 +68,24 @@ pub(crate) fn boots(
             "laft-vmtest: QEMU reaped after {} ms",
             start.elapsed().as_millis()
         );
-        let transcript = machine.transcript();
-        for marker in [r#""event":"result""#, r#""event":"error""#, "@@apply-exit="] {
-            check_absent(
-                "apply did not finish before the power cut",
-                &transcript,
-                marker,
-            )?;
-        }
+        require_interrupted(&machine)?;
         drop(machine);
         recover(paths, accel, &copied, &format!("{name}-boot.log"), None)?;
         remove(copied)?;
     }
     eprintln!("laft-vmtest: {count}/{count} interrupted installs booted");
+    Ok(())
+}
+
+fn require_interrupted(machine: &Machine) -> Result<()> {
+    let transcript = machine.transcript();
+    for marker in [r#""event":"result""#, r#""event":"error""#, "@@apply-exit="] {
+        check_absent(
+            "apply did not finish before the power cut",
+            &transcript,
+            marker,
+        )?;
+    }
     Ok(())
 }
 
@@ -193,4 +198,131 @@ fn start(paths: &Paths, accel: Accel, copied: &[PathBuf; 2], log: &str) -> Resul
         None,
         None,
     )
+}
+
+const RECONCILED: &str = "laft-vmtest: kernel-fs sees reconciled generation 1";
+
+/// Adds the probe to the installed generation's early boot graph.
+///
+/// # Errors
+///
+/// Fails if the configuration does not end with a system block.
+pub(crate) fn add_early_probe(config: &mut String) -> Result<()> {
+    let end = config.trim_end().len();
+    if !config[..end].ends_with('}') {
+        return Err(fail("the recovery fixture needs a system block"));
+    }
+    config.truncate(end - 1);
+    config.push_str(include_str!("../post-switch-early.stav"));
+    config.push_str("}\n");
+    Ok(())
+}
+
+/// Interrupts a live apply after the new generation has replaced `/etc`,
+/// then checks that boot reconciles `/etc` before `kernel-fs` runs.
+///
+/// # Errors
+///
+/// Fails if the live state, transaction, cut or recovered boot differs
+/// from the expected state. Retains the interrupted disk on failure.
+pub(crate) fn post_switch(paths: &Paths, accel: Accel, disk: &Path, vars: &Path) -> Result<()> {
+    let copied = copy(paths, disk, vars, "post-switch-reset")?;
+    let mut machine = start(paths, accel, &copied, "post-switch-apply.log")?;
+    login(&mut machine)?;
+    let config = include_str!("../post-switch-update.stav")
+        .replace('\\', "\\\\")
+        .replace('\'', "'\\''")
+        .replace('\n', "\\n");
+    let output = shell(
+        &mut machine,
+        &format!(
+            "sed -i '$d' /etc/laft/system.stav && printf '%b' '{config}}}\\n' >> /etc/laft/system.stav && sync; echo prepare-status=$?"
+        ),
+    )?;
+    check_status(
+        "configuring the post-switch update",
+        &output,
+        "prepare-status=0",
+    )?;
+    machine.send(&format!("{APPLY}\r"))?;
+    machine.expect("laft apply plans the update", PLAN)?;
+    machine.expect(
+        "the switched generation reports its journal",
+        "@@post-switch\r\n",
+    )?;
+    let start_of_snapshot = machine.position();
+    let end_marker = "@@end-switch\r\n";
+    machine.expect("the journal snapshot is complete", end_marker)?;
+    let snapshot = machine.printed(start_of_snapshot, machine.position() - end_marker.len());
+    let (boot_id, txid) = switched_journal(&snapshot)?;
+    machine.cut_power()?;
+    require_interrupted(&machine)?;
+    drop(machine);
+
+    let mut machine = start(paths, accel, &copied, "post-switch-boot.log")?;
+    machine.expect(
+        "the saved default boots generation 1",
+        "laft-boot: switching to generation 1 on ",
+    )?;
+    login(&mut machine)?;
+    let transcript = machine.transcript();
+    let recovery = format!(
+        "recovered: transaction {txid} (apply) was interrupted while activating generation 2"
+    );
+    let outcome = "the machine rebooted, so generation 2 was not activated";
+    let Some((_, early)) = transcript.split_once(&recovery) else {
+        return Err(fail(format!("missing recovery of {txid} after the reset")));
+    };
+    if !early
+        .split_once(outcome)
+        .is_some_and(|(_, rest)| rest.contains(RECONCILED))
+    {
+        return Err(fail(
+            "kernel-fs did not see the reconciled generation after recovery",
+        ));
+    }
+    check_absent(
+        "the early services succeeded",
+        &transcript,
+        "laft: early service",
+    )?;
+    let actual_boot_id = shell(&mut machine, "cat /proc/sys/kernel/random/boot_id")?;
+    if actual_boot_id.trim().is_empty() || actual_boot_id.trim() == boot_id {
+        return Err(fail("expected a different boot ID after resetting the VM"));
+    }
+    power_off(&mut machine)?;
+    drop(machine);
+    remove(copied)
+}
+
+fn switched_journal(snapshot: &str) -> Result<(&str, String)> {
+    let (boot_id, record) = snapshot
+        .split_once('\n')
+        .ok_or_else(|| fail("missing journal record"))?;
+    let boot_id = boot_id.trim();
+    let journal: serde_json::Value = serde_json::from_str(record)
+        .map_err(|e| fail(format!("reading the post-switch journal: {e}")))?;
+    let (Some(txid), Some(steps), Some(finished)) = (
+        journal["txid"].as_str().filter(|txid| !txid.is_empty()),
+        journal["activation"].as_array(),
+        journal["finished"]
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok()),
+    ) else {
+        return Err(fail(format!("incomplete activation journal: {journal}")));
+    };
+    if boot_id.is_empty()
+        || journal["boot_id"] != boot_id
+        || journal["command"] != "apply"
+        || journal["previous"] != 1
+        || journal["generation"] != 2
+        || journal["state"] != "activating"
+        || steps.get(finished).and_then(serde_json::Value::as_str) != Some("services")
+        || !steps[..finished].iter().any(|step| step == "switch")
+    {
+        return Err(fail(format!(
+            "cut would not interrupt the journal after switch: {journal}"
+        )));
+    }
+    Ok((boot_id, txid.to_owned()))
 }

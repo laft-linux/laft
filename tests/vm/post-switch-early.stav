@@ -1,0 +1,17 @@
+  service kernel-fs {
+    up = ["/usr/bin/sh", "-ec", """
+      test -e /run/runit/ready/laft-activate
+      test "$(readlink -f /run/laft/booted)" = /run/laft/mounts/1
+      test "$(readlink -f /run/laft/system)" = /run/laft/mounts/1
+      grep -q '"generation":1[,}]' /laft/state/etc-managed.json
+      test ! -e /etc/vmtest-post-switch
+      test ! -L /etc/vmtest-post-switch
+      for journal in /laft/state/journal/*.json; do test ! -f "$journal"; done
+      if test -e /boot/laft || test -e /boot/limine.conf; then
+        echo 'laft-vmtest: recovery wrote boot files before mounting the ESP'
+        exit 1
+      fi
+      echo 'laft-vmtest: kernel-fs sees reconciled generation 1'
+      exec /usr/bin/laft svc builtin kernel-fs up
+      """]
+  }

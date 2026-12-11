@@ -1,0 +1,20 @@
+  file "/etc/vmtest-post-switch" { text = "generation 2\n" }
+
+  service vmtest-post-switch {
+    exec = ["/usr/bin/sh", "-ec", """
+      test "$(readlink -f /run/laft/booted)" = /run/laft/mounts/1
+      test "$(readlink -f /run/laft/system)" = /run/laft/mounts/2
+      test "$(readlink -f /laft/gens/default)" = /laft/gens/1
+      test "$(readlink /etc/vmtest-post-switch)" = /etc/static/vmtest-post-switch
+      test "$(cat /etc/vmtest-post-switch)" = 'generation 2'
+      grep -q '"generation":2[,}]' /laft/state/etc-managed.json
+      set -- /laft/state/journal/*.json
+      test "$#" = 1 && test -f "$1"
+      echo '@@post-switch'
+      cat /proc/sys/kernel/random/boot_id "$1"
+      echo '@@end-switch'
+      exec sleep 2147483647
+      """]
+    ready = check(cmd = ["/usr/bin/false"], timeout = 60)
+    log = console
+  }

@@ -94,6 +94,7 @@ pub(crate) fn prepare(
     system: &System,
     fixture: Option<&crate::usable::Fixture>,
     copy_repo: bool,
+    probe_recovery: bool,
 ) -> Result<Image> {
     let unpacked = paths.work.join("unpacked");
     let _ = fs::remove_dir_all(&unpacked);
@@ -172,6 +173,9 @@ pub(crate) fn prepare(
         .replace("\"@REPO_KEY@\"", &format!("\"{key}\""));
     if let Some(fixture) = fixture {
         config = config.replace("\"@SSH_KEY@\"", &format!("\"{}\"", fixture.public_key()?));
+    }
+    if probe_recovery {
+        crate::power_cut::add_early_probe(&mut config)?;
     }
     archive.add("system.stav", 0o644, Kind::File(config.into_bytes()));
     add_tree(&mut archive, &paths.www(), "repo")?;
