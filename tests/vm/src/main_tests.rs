@@ -243,3 +243,13 @@ fn rebooting_fallback_is_a_distinct_minimal_scenario() {
     assert_ne!(rebooting.2, in_place.2);
     assert!(parse(&["--scenario", "fallback-reboot", "--self-built", "packages"]).is_err());
 }
+
+#[test]
+fn healthy_boot_trial_runs_only_on_the_minimal_system() {
+    assert_eq!(
+        parse(&["--scenario", "boot-good", "--repeat", "2"]).unwrap(),
+        (false, System::Minimal, Scenario::BootGood, 2)
+    );
+    assert!(parse(&["--scenario", "boot-good", "--self-built", "packages"]).is_err());
+    assert!(parse(&["--scenario", "boot-good", "--usable"]).is_err());
+}

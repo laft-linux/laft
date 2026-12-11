@@ -216,6 +216,7 @@ enum Scenario {
     Reset,
     Fallback,
     FallbackReboot,
+    BootGood,
 }
 
 fn options(arguments: Vec<String>) -> Result<(bool, System, Scenario, u32)> {
@@ -236,9 +237,10 @@ fn options(arguments: Vec<String>) -> Result<(bool, System, Scenario, u32)> {
                     Some("reset") => Scenario::Reset,
                     Some("fallback") => Scenario::Fallback,
                     Some("fallback-reboot") => Scenario::FallbackReboot,
+                    Some("boot-good") => Scenario::BootGood,
                     _ => {
                         return Err(fail(
-                            "--scenario requires baseline, options, overlays, reset, fallback or fallback-reboot",
+                            "--scenario requires baseline, options, overlays, reset, fallback, fallback-reboot or boot-good",
                         ));
                     }
                 });
@@ -279,6 +281,7 @@ fn options(arguments: Vec<String>) -> Result<(bool, System, Scenario, u32)> {
             Scenario::Fallback | Scenario::FallbackReboot => {
                 return Err(fail("the fallback scenarios run alone"));
             }
+            Scenario::BootGood => return Err(fail("the boot-good scenario runs alone")),
             Scenario::Baseline => {}
         }
     }
@@ -314,7 +317,11 @@ fn test(keep: bool, system: &System, scenario: Scenario) -> Result<()> {
         fixture.as_ref(),
         matches!(
             scenario,
-            Scenario::Options | Scenario::Overlays | Scenario::Fallback | Scenario::FallbackReboot
+            Scenario::Options
+                | Scenario::Overlays
+                | Scenario::Fallback
+                | Scenario::FallbackReboot
+                | Scenario::BootGood
         ),
     )?;
     if scenario != Scenario::Reset {
@@ -329,6 +336,7 @@ fn test(keep: bool, system: &System, scenario: Scenario) -> Result<()> {
         Scenario::Baseline => third_boot(&paths, accel, &disk, &vars)?,
         Scenario::Options => options::boots(&paths, accel, &disk, &vars)?,
         Scenario::Overlays => overlays::boots(&paths, accel, &disk, &vars)?,
+        Scenario::BootGood => fallback::boot_good(&paths, accel, &disk, &vars)?,
         Scenario::Fallback | Scenario::FallbackReboot => fallback::boots(
             &paths,
             accel,

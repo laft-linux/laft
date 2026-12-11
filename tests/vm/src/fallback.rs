@@ -1,7 +1,7 @@
-//! Exhausting a boot trial and recovering with the last good generation.
+//! Completing boot trials and recovering from failed ones.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use laft_core::{BootEventKind, BootState, BootTrial};
@@ -25,12 +25,7 @@ pub(crate) fn boots(
     vars: &Path,
     reboot: bool,
 ) -> Result<()> {
-    let trial_disk = paths.work.join("fallback.img");
-    let trial_vars = paths.work.join("fallback-vars.fd");
-    for (from, to) in [(disk, &trial_disk), (vars, &trial_vars)] {
-        let _ = fs::remove_file(to);
-        fs::copy(from, to).map_err(|e| fail(format!("copying {}: {e}", from.display())))?;
-    }
+    let [trial_disk, trial_vars] = copy_boot(paths, disk, vars, "fallback")?;
 
     let mut machine = start(
         paths,
@@ -40,7 +35,7 @@ pub(crate) fn boots(
         "fallback-stage.log",
         None,
     )?;
-    let [good, trial] = stage(&mut machine, reboot)?;
+    let [good, trial] = stage_failure(&mut machine, reboot)?;
     power_off(&mut machine)?;
     drop(machine);
 
@@ -162,7 +157,72 @@ pub(crate) fn boots(
         "The machine fell back",
     )?;
     power_off(&mut machine)?;
-    for file in [trial_disk, trial_vars] {
+    drop(machine);
+    remove_boot([trial_disk, trial_vars])
+}
+
+/// Verifies that the boot-complete service marks a new trial good.
+///
+/// # Errors
+///
+/// Fails if staging, the trial boot, its history, or shutdown fails. The
+/// disk and firmware copies are kept on failure.
+pub(crate) fn boot_good(paths: &Paths, accel: Accel, disk: &Path, vars: &Path) -> Result<()> {
+    let [disk, vars] = copy_boot(paths, disk, vars, "boot-good")?;
+    let mut machine = start(paths, accel, &disk, &vars, "boot-good-stage.log", None)?;
+    login(&mut machine)?;
+    stage_trial(
+        &mut machine,
+        r#"sed -i 's/"laft.debug"/"laft.debug", "loglevel=4"/' /etc/laft/system.stav"#,
+    )?;
+    power_off(&mut machine)?;
+    drop(machine);
+
+    let mut machine = start(paths, accel, &disk, &vars, "boot-good.log", None)?;
+    machine.expect(
+        "generation 2 starts its trial boot",
+        "laft-boot: switching to generation 2 on ",
+    )?;
+    login(&mut machine)?;
+    // The note may come before the login prompt because the services run concurrently.
+    let marker = "generation 2 booted completely";
+    if !machine.transcript().contains(marker) {
+        machine.expect("boot-complete marks generation 2 good", marker)?;
+    }
+    let booted = shell(&mut machine, "readlink -f /run/laft/booted")?;
+    if booted.trim() != "/run/laft/mounts/2" {
+        return Err(fail(format!(
+            "expected to boot generation 2, got {booted:?}"
+        )));
+    }
+    let history = boot_state(&mut machine)?;
+    if history.last_good != Some(2)
+        || !history.good.iter().copied().eq([1, 2])
+        || history.trial.is_some()
+        || !history.bad.is_empty()
+        || !history.events.is_empty()
+    {
+        return Err(fail(format!("expected a completed trial, got {history:?}")));
+    }
+    eprintln!("laft-vmtest: ok: generation 2 is good and no longer on trial");
+    power_off(&mut machine)?;
+    drop(machine);
+    remove_boot([disk, vars])
+}
+
+fn copy_boot(paths: &Paths, disk: &Path, vars: &Path, name: &str) -> Result<[PathBuf; 2]> {
+    let trial_disk = paths.work.join(format!("{name}.img"));
+    let trial_vars = paths.work.join(format!("{name}-vars.fd"));
+    for (from, to) in [(disk, &trial_disk), (vars, &trial_vars)] {
+        let _ = fs::remove_file(to);
+        fs::copy(from, to).map_err(|e| fail(format!("copying {}: {e}", from.display())))?;
+    }
+
+    Ok([trial_disk, trial_vars])
+}
+
+fn remove_boot(files: [PathBuf; 2]) -> Result<()> {
+    for file in files {
         fs::remove_file(&file).map_err(|e| fail(format!("removing {}: {e}", file.display())))?;
     }
     Ok(())
@@ -197,38 +257,19 @@ fn history_and_notice(machine: &mut Machine) -> Result<()> {
     Ok(())
 }
 
-fn stage(machine: &mut Machine, reboot: bool) -> Result<[Value; 2]> {
+fn stage_failure(machine: &mut Machine, reboot: bool) -> Result<[Value; 2]> {
     login(machine)?;
     let kernel = if reboot {
         "-e '/^  boot {$/a\\    kernel = linux-next'"
     } else {
         ""
     };
-    let applied = shell(
+    stage_trial(
         machine,
         &format!(
-            r#"sed -i {kernel} -e 's/"laft.debug"/"laft.debug", "panic=-1"/' /etc/laft/system.stav && laft apply --boot --yes; echo "apply-status=$?""#
+            r#"sed -i {kernel} -e 's/"laft.debug"/"laft.debug", "panic=-1"/' /etc/laft/system.stav"#
         ),
     )?;
-    check(
-        "the next boot default is staged",
-        &applied,
-        "apply-status=0",
-    )?;
-    let history = shell(machine, "cat /laft/state/boot.json")?;
-    let history = BootState::parse(history.trim().as_bytes())
-        .map_err(|e| fail(format!("reading boot history after apply: {e}")))?;
-    if history.last_good != Some(1)
-        || history.trial
-            != Some(BootTrial {
-                generation: 2,
-                tries_left: 3,
-            })
-    {
-        return Err(fail(format!(
-            "expected generation 2 on trial after generation 1, got {history:?}"
-        )));
-    }
     let good = boot_record(machine, 1)?;
     let trial = boot_record(machine, 2)?;
     for field in ["kernel_id", "kernel_release", "initramfs"] {
@@ -254,6 +295,39 @@ fn stage(machine: &mut Machine, reboot: bool) -> Result<[Value; 2]> {
         "init-status=0",
     )?;
     Ok([good, trial])
+}
+
+fn stage_trial(machine: &mut Machine, edit_config: &str) -> Result<()> {
+    let applied = shell(
+        machine,
+        &format!(r#"{edit_config} && laft apply --boot --yes; echo "apply-status=$?""#),
+    )?;
+    if !applied.lines().any(|line| line == "apply-status=0") {
+        return Err(fail(format!("could not stage a boot trial:\n{applied}")));
+    }
+    let history = boot_state(machine)?;
+    if history.last_good != Some(1)
+        || !history.good.iter().copied().eq([1])
+        || history.trial
+            != Some(BootTrial {
+                generation: 2,
+                tries_left: 3,
+            })
+        || !history.bad.is_empty()
+        || !history.events.is_empty()
+    {
+        return Err(fail(format!(
+            "expected generation 2 on trial after generation 1, got {history:?}"
+        )));
+    }
+    eprintln!("laft-vmtest: ok: generation 2 has a fresh three-try trial");
+    Ok(())
+}
+
+fn boot_state(machine: &mut Machine) -> Result<BootState> {
+    let history = shell(machine, "cat /laft/state/boot.json")?;
+    BootState::parse(history.trim().as_bytes())
+        .map_err(|e| fail(format!("reading boot history: {e}")))
 }
 
 fn expect_kernel(machine: &mut Machine, record: &Value) -> Result<()> {

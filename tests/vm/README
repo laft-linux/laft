@@ -20,8 +20,9 @@ of the machine, disk.img and vars.fd in ~/.cache/laft-vm/work, after a
 successful run.
 
 Use --scenario to select one of baseline (the default), options,
-overlays, reset, fallback or fallback-reboot. The --options and --overlays flags remain
-aliases. Only baseline supports --self-built and --usable.
+overlays, reset, fallback, fallback-reboot or boot-good. The --options
+and --overlays flags remain aliases. Only baseline supports --self-built
+and --usable.
 
 With --repeat N, the harness runs the selected scenario N times in
 sequence (N must be positive), each time with a fresh disk and UEFI
@@ -129,6 +130,14 @@ attempts, the same QEMU process must load the trial kernel, return to
 Limine, then load the original kernel and log in to generation 1 without
 any menu input. The harness checks that the ESP menu default changed.
 Only this scenario builds and publishes the second kernel fixture.
+
+    tests/vm/run --scenario boot-good
+
+stages a healthy generation on a separate copy of the minimal system.
+It verifies that generation 2 starts with three tries and that a normal
+boot lets the boot-complete service mark it good and clear the trial.
+Both generations must be recorded as good with no bad generations or
+fallback events. Failed runs keep the copied disk and firmware variables.
 
 Self-built system
 
