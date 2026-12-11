@@ -234,3 +234,12 @@ fn fallback_runs_only_on_the_minimal_system() {
     assert!(parse(&["--scenario", "fallback", "--self-built", "packages"]).is_err());
     assert!(parse(&["--scenario", "fallback", "--overlays"]).is_err());
 }
+
+#[test]
+fn rebooting_fallback_is_a_distinct_minimal_scenario() {
+    let rebooting = parse(&["--scenario", "fallback-reboot"]).unwrap();
+    let in_place = parse(&["--scenario", "fallback"]).unwrap();
+    assert_eq!(rebooting.1, System::Minimal);
+    assert_ne!(rebooting.2, in_place.2);
+    assert!(parse(&["--scenario", "fallback-reboot", "--self-built", "packages"]).is_err());
+}

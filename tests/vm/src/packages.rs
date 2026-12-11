@@ -41,31 +41,40 @@ const CROSS_TOOLS: [&str; 12] = [
 ];
 
 /// Builds the packages of `system` and publishes them as a signed
-/// repository in `www`. Returns the public key line of the repository.
+/// repository in `www`. Includes the second fixture kernel when requested.
+/// Returns the public key line of the repository.
 ///
 /// # Errors
 ///
 /// Fails when a build, the packaging or the repository tool fails, or when
 /// a package of the self-built system is missing.
-pub(crate) fn build(paths: &Paths, system: &System) -> Result<String> {
+pub(crate) fn build(paths: &Paths, system: &System, next_kernel: bool) -> Result<String> {
     let bootstrap = bootstrap_root(&paths.cache)?;
     let build_root = paths.cache.join("build-root");
     let recipes: &[&str] = match system {
         System::Minimal => &RECIPES,
         System::SelfBuilt(_) | System::Usable(_) => &["busybox:static"],
     };
-    let mut command = Command::new(paths.bin.join("laft-build"));
-    command
-        .arg("--root")
-        .arg(&build_root)
-        .arg("--recipes")
-        .arg(paths.source.join("recipes"))
-        .arg("bootstrap")
-        .arg("--target")
-        .arg(&bootstrap)
-        .args(["--jobs", "4"])
-        .args(recipes);
-    run(&mut command)?;
+    let build = |root: &Path, recipes: &[&str]| {
+        run(Command::new(paths.bin.join("laft-build"))
+            .arg("--root")
+            .arg(root)
+            .arg("--recipes")
+            .arg(paths.source.join("recipes"))
+            .arg("bootstrap")
+            .arg("--target")
+            .arg(&bootstrap)
+            .args(["--jobs", "4"])
+            .args(recipes))
+    };
+    build(&build_root, recipes)?;
+    let next_out = if next_kernel {
+        let root = paths.cache.join("next-kernel-root");
+        build(&root, &["linux-next"])?;
+        Some(root.join("out"))
+    } else {
+        None
+    };
     // Runs before the dedicated scenario roots existed carried them left
     // old builds of the scenario packages in the shared build root, where
     // they would enter every index through `published`.
@@ -140,6 +149,9 @@ pub(crate) fn build(paths: &Paths, system: &System) -> Result<String> {
             .arg(&recipes)
             .arg(&published)
             .arg(&laft_out);
+        if let Some(out) = &next_out {
+            command.arg(out);
+        }
         command
     };
     match fixture {

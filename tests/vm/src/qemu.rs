@@ -68,6 +68,8 @@ pub(crate) enum Boot {
         /// The variable store, which keeps the firmware's boot entries
         /// between boots.
         vars: PathBuf,
+        /// Whether QEMU should restart the guest instead of exiting on reboot.
+        allow_reboot: bool,
     },
 }
 
@@ -283,7 +285,16 @@ impl Machine {
             Accel::Kvm => command.args(["-accel", "kvm", "-cpu", "host"]),
             Accel::Tcg => command.args(["-accel", "tcg", "-cpu", "max"]),
         };
-        command.args(["-nographic", "-vga", "none", "-no-reboot"]);
+        command.args(["-nographic", "-vga", "none"]);
+        if !matches!(
+            boot,
+            Boot::Uefi {
+                allow_reboot: true,
+                ..
+            }
+        ) {
+            command.arg("-no-reboot");
+        }
         if let Some(monitor) = monitor {
             command.arg("-qmp").arg(monitor.argument()?);
         }
@@ -314,7 +325,7 @@ impl Machine {
                 command.arg("-initrd").arg(initrd);
                 command.arg("-append").arg(cmdline);
             }
-            Boot::Uefi { vars } => {
+            Boot::Uefi { vars, .. } => {
                 command
                     .arg("-drive")
                     .arg(format!(

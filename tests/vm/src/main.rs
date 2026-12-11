@@ -215,6 +215,7 @@ enum Scenario {
     Overlays,
     Reset,
     Fallback,
+    FallbackReboot,
 }
 
 fn options(arguments: Vec<String>) -> Result<(bool, System, Scenario, u32)> {
@@ -234,9 +235,10 @@ fn options(arguments: Vec<String>) -> Result<(bool, System, Scenario, u32)> {
                     Some("overlays") => Scenario::Overlays,
                     Some("reset") => Scenario::Reset,
                     Some("fallback") => Scenario::Fallback,
+                    Some("fallback-reboot") => Scenario::FallbackReboot,
                     _ => {
                         return Err(fail(
-                            "--scenario requires baseline, options, overlays, reset or fallback",
+                            "--scenario requires baseline, options, overlays, reset, fallback or fallback-reboot",
                         ));
                     }
                 });
@@ -274,7 +276,9 @@ fn options(arguments: Vec<String>) -> Result<(bool, System, Scenario, u32)> {
             Scenario::Options => return Err(fail("--options runs alone")),
             Scenario::Overlays => return Err(fail("--overlays runs alone")),
             Scenario::Reset => return Err(fail("the reset scenario runs alone")),
-            Scenario::Fallback => return Err(fail("the fallback scenario runs alone")),
+            Scenario::Fallback | Scenario::FallbackReboot => {
+                return Err(fail("the fallback scenarios run alone"));
+            }
             Scenario::Baseline => {}
         }
     }
@@ -293,7 +297,7 @@ fn test(keep: bool, system: &System, scenario: Scenario) -> Result<()> {
     if accel == Accel::Tcg {
         eprintln!("laft-vmtest: /dev/kvm is not usable, so the machines are emulated");
     }
-    let key = packages::build(&paths, system)?;
+    let key = packages::build(&paths, system, scenario == Scenario::FallbackReboot)?;
     let disk = paths.work.join("disk.img");
     disk::create(&disk)?;
     let fixture = if matches!(system, System::Usable(_)) {
@@ -310,7 +314,7 @@ fn test(keep: bool, system: &System, scenario: Scenario) -> Result<()> {
         fixture.as_ref(),
         matches!(
             scenario,
-            Scenario::Options | Scenario::Overlays | Scenario::Fallback
+            Scenario::Options | Scenario::Overlays | Scenario::Fallback | Scenario::FallbackReboot
         ),
     )?;
     if scenario != Scenario::Reset {
@@ -325,7 +329,13 @@ fn test(keep: bool, system: &System, scenario: Scenario) -> Result<()> {
         Scenario::Baseline => third_boot(&paths, accel, &disk, &vars)?,
         Scenario::Options => options::boots(&paths, accel, &disk, &vars)?,
         Scenario::Overlays => overlays::boots(&paths, accel, &disk, &vars)?,
-        Scenario::Fallback => fallback::boots(&paths, accel, &disk, &vars)?,
+        Scenario::Fallback | Scenario::FallbackReboot => fallback::boots(
+            &paths,
+            accel,
+            &disk,
+            &vars,
+            scenario == Scenario::FallbackReboot,
+        )?,
         Scenario::Reset => {
             reset::boots(&paths, accel, &disk, &vars, &installer)?;
             let _ = fs::remove_file(&installer.initrd);
@@ -401,6 +411,7 @@ pub(crate) fn start(
         accel,
         &Boot::Uefi {
             vars: vars.to_path_buf(),
+            allow_reboot: false,
         },
         disk,
         &paths.work.join(log),

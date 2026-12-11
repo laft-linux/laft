@@ -20,7 +20,7 @@ of the machine, disk.img and vars.fd in ~/.cache/laft-vm/work, after a
 successful run.
 
 Use --scenario to select one of baseline (the default), options,
-overlays, reset or fallback. The --options and --overlays flags remain
+overlays, reset, fallback or fallback-reboot. The --options and --overlays flags remain
 aliases. Only baseline supports --self-built and --usable.
 
 With --repeat N, the harness runs the selected scenario N times in
@@ -122,6 +122,14 @@ to switch to generation 1 and reach a login. The fallback logs record
 the staging boot, the three failed attempts and the recovery boot.
 Failed runs keep the copied disk and firmware variables for diagnosis.
 
+    tests/vm/run --scenario fallback-reboot
+
+uses a second Linux release in the trial generation. After three failed
+attempts, the same QEMU process must load the trial kernel, return to
+Limine, then load the original kernel and log in to generation 1 without
+any menu input. The harness checks that the ESP menu default changed.
+Only this scenario builds and publishes the second kernel fixture.
+
 Self-built system
 
     tests/vm/run --self-built ~/.cache/laft-bootstrap/build/out
@@ -210,9 +218,8 @@ tested here:
   filesystem's own tools report.
 - With the root disk detached, the shell appears after root_wait seconds
   and lists the block devices seen.
-- When the failed generation uses a different kernel, fallback rewrites
-  default_entry and reboots. In both cases default_entry must name the
-  last good generation afterwards, and a subsequent boot must select it.
+- After in-place fallback, a subsequent boot selects the previous good
+  generation from the rewritten menu by default.
 - Cutting the power while laft-boot falls back, before the boot menu is
   rewritten and again before boot.json is saved, still ends in the last
   good generation, with the failed one marked bad and one fallback event.

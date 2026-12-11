@@ -1,0 +1,40 @@
+package linux-next {
+  version  = "7.3.8"
+  summary  = "A second Linux kernel for virtual machine upgrade and fallback tests"
+  homepage = "https://www.kernel.org"
+  license  = [GPL-2.0-only]
+
+  source main {
+    url              = ["https://repo-default.voidlinux.org/current/linux7.3-7.3.8_1.x86_64.xbps"]
+    file             = "linux7.3-7.3.8_1.x86_64.tar.zst"
+    strip_components = 0
+    sha256           = "sha256:52a6b18dded038cc6352e3a557ef233f28b91ce690fc1c12f06737676a3bbcfb"
+  }
+
+  build custom {}
+  strip = false
+  split = []
+
+  # The modules are decompressed, because the depmod that runs the depmod
+  # trigger reads plain modules only. The set covers virtio disks, ext4 and
+  # the FAT filesystem of the EFI system partition, with their dependencies.
+  phases {
+    install = """
+      release=7.3.8_1
+      from="$SRC/usr/lib/modules/$release"
+      to="$DESTDIR/usr/lib/modules/$release"
+      install -Dm644 "$SRC/boot/vmlinuz-$release" "$to/vmlinuz"
+      for module in \
+          drivers/virtio/virtio drivers/virtio/virtio_ring \
+          drivers/virtio/virtio_pci drivers/virtio/virtio_pci_legacy_dev \
+          drivers/virtio/virtio_pci_modern_dev drivers/block/virtio_blk \
+          lib/crc/crc16 fs/mbcache fs/jbd2/jbd2 fs/ext4/ext4 \
+          fs/fat/fat fs/fat/vfat fs/nls/nls_cp437 fs/nls/nls_iso8859-1; do
+        install -d "$(dirname "$to/kernel/$module.ko")"
+        zstd -q -d -c "$from/kernel/$module.ko.zst" > "$to/kernel/$module.ko"
+        echo "kernel/$module.ko" >> "$to/modules.order"
+      done
+      install -m644 "$from/modules.builtin" "$from/modules.builtin.modinfo" "$to/"
+      """
+  }
+}
