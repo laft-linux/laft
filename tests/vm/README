@@ -21,8 +21,9 @@ successful run.
 
 Use --scenario to select one of baseline (the default), options,
 overlays, reset, fallback, fallback-reboot, boot-good, power-cut,
-post-switch-reset, esp-interrupt or kernel-live. The --options and
---overlays flags remain aliases. Only baseline supports --self-built and --usable.
+post-switch-reset, esp-interrupt, kernel-live or kernel-live-reboot.
+The --options and --overlays flags remain aliases. Only baseline supports
+--self-built and --usable.
 
 With --repeat N, the harness runs the selected scenario N times in
 sequence (N must be positive), each time with a fresh disk and UEFI
@@ -129,8 +130,8 @@ uses a second Linux release in the trial generation. After three failed
 attempts, the same QEMU process must load the trial kernel, return to
 Limine, then load the original kernel and log in to generation 1 without
 any menu input. The harness checks that the ESP menu default changed.
-The fallback-reboot, esp-interrupt and kernel-live scenarios build and
-publish a second kernel.
+The fallback-reboot, esp-interrupt, kernel-live and kernel-live-reboot
+scenarios build and publish a second kernel.
 
     tests/vm/run --scenario boot-good
 
@@ -189,6 +190,16 @@ boot ID stay the same. The new generation carries the original kernel
 modules and their dependency index. It must load the previously unloaded
 dummy driver by name from that carried module tree. The scenario ends
 with a clean shutdown, without booting the new kernel.
+
+    tests/vm/run --scenario kernel-live-reboot
+
+runs the same live upgrade check, then shuts down cleanly and boots the
+same disk and UEFI variables. Limine must choose generation 2 without
+input. The running release must match the staged kernel record, and both
+runtime links and the default link must point to generation 2. The dummy
+driver must be unloaded at first and load by name from the new release's
+module tree. The test does not expect the carried old tree to disappear
+on reboot. Failed runs retain their disk copies and logs.
 
 Self-built system
 

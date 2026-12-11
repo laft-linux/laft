@@ -284,3 +284,21 @@ fn live_kernel_upgrade_runs_alone_on_the_minimal_system() {
     assert!(parse(&["--scenario", "kernel-live", "--self-built", "packages"]).is_err());
     assert!(parse(&["--scenario", "kernel-live", "--usable"]).is_err());
 }
+
+#[test]
+fn live_kernel_reboot_runs_alone_on_the_minimal_system() {
+    assert_eq!(
+        parse(&["--scenario", "kernel-live-reboot", "--repeat", "2"]).unwrap(),
+        (false, System::Minimal, Scenario::KernelLiveReboot, 2)
+    );
+    assert!(
+        parse(&[
+            "--scenario",
+            "kernel-live-reboot",
+            "--self-built",
+            "packages"
+        ])
+        .is_err()
+    );
+    assert!(parse(&["--scenario", "kernel-live-reboot", "--usable"]).is_err());
+}

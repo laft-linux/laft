@@ -229,6 +229,7 @@ enum Scenario {
     PostSwitchReset,
     EspInterrupt,
     KernelLive,
+    KernelLiveReboot,
 }
 
 fn options(arguments: Vec<String>) -> Result<(bool, System, Scenario, u32)> {
@@ -254,9 +255,10 @@ fn options(arguments: Vec<String>) -> Result<(bool, System, Scenario, u32)> {
                     Some("post-switch-reset") => Scenario::PostSwitchReset,
                     Some("esp-interrupt") => Scenario::EspInterrupt,
                     Some("kernel-live") => Scenario::KernelLive,
+                    Some("kernel-live-reboot") => Scenario::KernelLiveReboot,
                     _ => {
                         return Err(fail(
-                            "--scenario requires baseline, options, overlays, reset, fallback, fallback-reboot, boot-good, power-cut, post-switch-reset, esp-interrupt or kernel-live",
+                            "--scenario requires baseline, options, overlays, reset, fallback, fallback-reboot, boot-good, power-cut, post-switch-reset, esp-interrupt, kernel-live or kernel-live-reboot",
                         ));
                     }
                 });
@@ -304,6 +306,9 @@ fn options(arguments: Vec<String>) -> Result<(bool, System, Scenario, u32)> {
             }
             Scenario::EspInterrupt => return Err(fail("the esp-interrupt scenario runs alone")),
             Scenario::KernelLive => return Err(fail("the kernel-live scenario runs alone")),
+            Scenario::KernelLiveReboot => {
+                return Err(fail("the kernel-live-reboot scenario runs alone"));
+            }
             Scenario::Baseline => {}
         }
     }
@@ -329,7 +334,10 @@ fn test(keep: bool, system: &System, scenario: Scenario, power_cuts: u32) -> Res
     }
     let next_kernel = matches!(
         scenario,
-        Scenario::FallbackReboot | Scenario::EspInterrupt | Scenario::KernelLive
+        Scenario::FallbackReboot
+            | Scenario::EspInterrupt
+            | Scenario::KernelLive
+            | Scenario::KernelLiveReboot
     );
     let key = packages::build(&paths, system, next_kernel)?;
     let disk = paths.work.join("disk.img");
@@ -362,7 +370,13 @@ fn test(keep: bool, system: &System, scenario: Scenario, power_cuts: u32) -> Res
         Scenario::Overlays => overlays::boots(&paths, accel, &disk, &vars)?,
         Scenario::BootGood => fallback::boot_good(&paths, accel, &disk, &vars)?,
         Scenario::PowerCut => power_cut::boots(&paths, accel, &disk, &vars, power_cuts)?,
-        Scenario::KernelLive => kernel_live::boots(&paths, accel, &disk, &vars)?,
+        Scenario::KernelLive | Scenario::KernelLiveReboot => kernel_live::boots(
+            &paths,
+            accel,
+            &disk,
+            &vars,
+            scenario == Scenario::KernelLiveReboot,
+        )?,
         Scenario::PostSwitchReset => power_cut::post_switch(&paths, accel, &disk, &vars)?,
         Scenario::Fallback | Scenario::FallbackReboot => fallback::boots(
             &paths,
@@ -408,6 +422,7 @@ fn install(
             | Scenario::PowerCut
             | Scenario::PostSwitchReset
             | Scenario::KernelLive
+            | Scenario::KernelLiveReboot
     );
     let installer = installer::prepare(
         paths,

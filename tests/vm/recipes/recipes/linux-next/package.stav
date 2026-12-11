@@ -18,6 +18,7 @@ package linux-next {
   # The modules are decompressed, because the depmod that runs the depmod
   # trigger reads plain modules only. The set covers virtio disks, ext4 and
   # the FAT filesystem of the EFI system partition, with their dependencies.
+  # The dummy driver is a module load probe after the new kernel boots.
   phases {
     install = """
       release=7.3.8_1
@@ -27,7 +28,7 @@ package linux-next {
       for module in \
           drivers/virtio/virtio drivers/virtio/virtio_ring \
           drivers/virtio/virtio_pci drivers/virtio/virtio_pci_legacy_dev \
-          drivers/virtio/virtio_pci_modern_dev drivers/block/virtio_blk \
+          drivers/virtio/virtio_pci_modern_dev drivers/block/virtio_blk drivers/net/dummy \
           lib/crc/crc16 fs/mbcache fs/jbd2/jbd2 fs/ext4/ext4 \
           fs/fat/fat fs/fat/vfat fs/nls/nls_cp437 fs/nls/nls_iso8859-1; do
         install -d "$(dirname "$to/kernel/$module.ko")"

@@ -1,4 +1,4 @@
-//! Loading an old-kernel module after a live kernel upgrade.
+//! Loading modules before and after rebooting following a live kernel upgrade.
 
 use std::path::Path;
 
@@ -6,22 +6,35 @@ use serde_json::Value;
 
 use crate::power_cut::{copy, remove};
 use crate::qemu::{Accel, Machine};
-use crate::{Paths, Result, fail, login, power_off, shell, start};
+use crate::{Paths, Result, check_absent, fail, login, power_off, shell, start};
 
 const OLD_RELEASE: &str = "7.2.13_1";
 const NEXT_RELEASE: &str = "7.3.8_1";
 const MODULE: &str = "kernel/drivers/net/dummy.ko";
 
 /// Switches to a generation with a different kernel, then loads an old
-/// kernel module from the active generation without rebooting.
+/// kernel module from the active generation without rebooting. With `reboot`,
+/// also boots the new kernel and loads the module for that release.
 ///
 /// # Errors
 ///
-/// Fails if the real update, generation metadata or module load does not
-/// match, retaining the disposable copies for diagnosis.
-pub(crate) fn boots(paths: &Paths, accel: Accel, disk: &Path, vars: &Path) -> Result<()> {
-    let [disk, vars] = copy(paths, disk, vars, "kernel-live")?;
-    let mut machine = start(paths, accel, &disk, &vars, "kernel-live.log", None)?;
+/// Fails if the real update, the generation or boot records, a module
+/// load or the boot into the new kernel does not match, retaining the
+/// disposable copies for diagnosis.
+pub(crate) fn boots(
+    paths: &Paths,
+    accel: Accel,
+    disk: &Path,
+    vars: &Path,
+    reboot: bool,
+) -> Result<()> {
+    let name = if reboot {
+        "kernel-live-reboot"
+    } else {
+        "kernel-live"
+    };
+    let [disk, vars] = copy(paths, disk, vars, name)?;
+    let mut machine = start(paths, accel, &disk, &vars, &format!("{name}.log"), None)?;
     login(&mut machine)?;
     check_links(&mut machine, 1, 1)?;
     let boot_id = shell(&mut machine, "cat /proc/sys/kernel/random/boot_id")?;
@@ -80,17 +93,55 @@ pub(crate) fn boots(paths: &Paths, accel: Accel, disk: &Path, vars: &Path) -> Re
     if module_inode(&mut machine)? != before {
         return Err(fail("the active dummy module is not the carried module"));
     }
-    success(
-        &mut machine,
-        &format!("grep -Fq '{MODULE}:' /usr/lib/modules/{OLD_RELEASE}/modules.dep"),
-    )?;
-    check_loaded(&mut machine, false)?;
-    success(&mut machine, "modprobe dummy")?;
-    check_loaded(&mut machine, true)?;
+    load_dummy(&mut machine, OLD_RELEASE)?;
     eprintln!("laft-vmtest: ok: loaded dummy through the carried module tree on {OLD_RELEASE}");
     power_off(&mut machine)?;
     drop(machine);
+    if reboot {
+        let mut machine = start(paths, accel, &disk, &vars, "kernel-next-boot.log", None)?;
+        machine.expect("Limine chooses the saved default", "Booting automatically")?;
+        machine.expect("Limine loads the kernel", "linux: Loading kernel")?;
+        machine.expect(
+            "generation 2 boots",
+            "laft-boot: switching to generation 2 on ",
+        )?;
+        login(&mut machine)?;
+        check_absent(
+            "every early service succeeded on the new kernel",
+            &machine.transcript(),
+            "laft: early service",
+        )?;
+        check_links(&mut machine, 2, 2)?;
+        let cmdline = shell(&mut machine, "cat /proc/cmdline")?;
+        if !cmdline.split_whitespace().any(|word| word == "laft.gen=2") {
+            return Err(fail(format!("unexpected boot command line {cmdline:?}")));
+        }
+        let reboot_id = shell(&mut machine, "cat /proc/sys/kernel/random/boot_id")?;
+        if reboot_id.trim().is_empty() || reboot_id.trim() == boot_id.trim() {
+            return Err(fail("expected a new boot ID after reboot"));
+        }
+        let booted = record(&mut machine, "/laft/gens/2/boot/boot.json")?;
+        let release = shell(&mut machine, "uname -r")?;
+        if booted != next || release.trim() != NEXT_RELEASE {
+            return Err(fail(format!(
+                "expected the staged {NEXT_RELEASE} kernel after reboot, got {release:?} and {booted}"
+            )));
+        }
+        load_dummy(&mut machine, NEXT_RELEASE)?;
+        eprintln!("laft-vmtest: ok: loaded dummy on the new kernel {NEXT_RELEASE}");
+        power_off(&mut machine)?;
+    }
     remove([disk, vars])
+}
+
+fn load_dummy(machine: &mut Machine, release: &str) -> Result<()> {
+    success(
+        machine,
+        &format!("grep -Fq '{MODULE}:' /usr/lib/modules/{release}/modules.dep"),
+    )?;
+    check_loaded(machine, false)?;
+    success(machine, "modprobe dummy")?;
+    check_loaded(machine, true)
 }
 
 fn check_links(machine: &mut Machine, booted: u64, active: u64) -> Result<()> {
