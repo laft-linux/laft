@@ -82,6 +82,7 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() -> ExitCode {
     let mut cli = Cli::parse();
+    let delegated = matches!(&cli.command, Command::Internal(_));
     if let Command::Internal(cli::InternalCommand::Worker { args }) = cli.command {
         match worker::enter(args) {
             Ok(args) => cli = Cli::parse_from(args),
@@ -92,6 +93,9 @@ fn main() -> ExitCode {
         }
     }
     let env = Env::new(&cli.global);
+    if !delegated {
+        boot::notify_fallback(&env, &cli.command);
+    }
     let result = if worker::needed(&env, &cli.command) {
         worker::coordinate(&env)
     } else {

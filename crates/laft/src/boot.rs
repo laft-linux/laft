@@ -2,11 +2,14 @@
 
 use std::fmt::Write as _;
 use std::fs;
+use std::io::{self, IsTerminal as _};
+use std::path::{Path, PathBuf};
 
 use laft_activate::BootRecord;
-use laft_core::BootState;
+use laft_core::{Blake3Hash, BootEvent, BootState, to_canonical_json};
 use serde_json::{Value, json};
 
+use crate::cli::{BootCommand, Command, MessageFormat, SvcCommand};
 use crate::env::Env;
 use crate::failure::Failure;
 use crate::gens;
@@ -20,6 +23,74 @@ fn state(env: &Env) -> Result<BootState, Failure> {
             .map_err(|e| Failure::general(format!("{}: {e}", path.display()))),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BootState::default()),
         Err(e) => Err(Failure::general(format!("{}: {e}", path.display()))),
+    }
+}
+
+/// Reports a pending fallback on a human command for the running system.
+/// Acknowledgment is local to the invoking user's state directory.
+pub(crate) fn notify_fallback(env: &Env, command: &Command) {
+    if env.offline_root
+        || env.ui.quiet
+        || env.ui.json
+        || env.ui.message_format == MessageFormat::Json
+        || !io::stderr().is_terminal()
+        || matches!(
+            command,
+            Command::Activate { .. }
+                | Command::Boot(BootCommand::MarkGood)
+                | Command::Chroot { .. }
+                | Command::Completions { .. }
+                | Command::Eval { .. }
+                | Command::Fmt { stdin: true, .. }
+                | Command::Svc(
+                    SvcCommand::Exec { .. }
+                        | SvcCommand::Up { .. }
+                        | SvcCommand::Down { .. }
+                        | SvcCommand::Builtin { .. }
+                        | SvcCommand::Finish { .. }
+                        | SvcCommand::Logger { .. }
+                        | SvcCommand::StopEarly { .. }
+                        | SvcCommand::Ready { .. }
+                )
+        )
+    {
+        return;
+    }
+    let Ok(history) = state(env) else { return };
+    let Some(event) = history.events.last() else {
+        return;
+    };
+    if notice_dir().is_some_and(|dir| !claim_notice(&dir, event)) {
+        return;
+    }
+    env.ui.warn(format!(
+        "generation {} failed to boot. The machine fell back to generation {}.\nInspect with: laft gens show {}",
+        event.from, event.to, event.from,
+    ));
+}
+
+fn notice_dir() -> Option<PathBuf> {
+    let absolute = |name| {
+        std::env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+    };
+    absolute("XDG_STATE_HOME")
+        .or_else(|| absolute("HOME").map(|path| path.join(".local/state")))
+        .map(|path| path.join("laft/fallback-notices"))
+}
+
+fn claim_notice(dir: &Path, event: &BootEvent) -> bool {
+    let Ok(bytes) = to_canonical_json(event) else {
+        return true;
+    };
+    if fs::create_dir_all(dir).is_err() {
+        return true;
+    }
+    let marker = dir.join(Blake3Hash::of(&bytes).to_string());
+    match fs::File::create_new(marker) {
+        Ok(_) => true,
+        Err(e) => e.kind() != io::ErrorKind::AlreadyExists,
     }
 }
 

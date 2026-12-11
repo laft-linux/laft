@@ -146,6 +146,14 @@ Reconcile `/etc` and the accounts with the booted generation. The `laft-activate
 | `laft boot mark-good` | Record the booted generation as good. The `boot-complete` service runs it. |
 | `laft boot install` | Render the EFI system partition again from the generations. |
 
+After fallback, the next human command on the running system warns on
+standard error when it is a terminal. Quiet and JSON output, commands on
+an offline root, and boot and service plumbing do not acknowledge the
+notice. A receipt in `$XDG_STATE_HOME/laft/fallback-notices` (by default
+under `$HOME/.local/state`) keeps it from repeating for the same user.
+If a receipt cannot be saved, the warning can repeat. `laft boot log`
+keeps showing the event after the notice has been acknowledged.
+
 ### `laft gc`
 
 Delete generations, views and store entries nothing needs.

@@ -4,7 +4,7 @@ use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
-use laft_core::{BootState, BootTrial};
+use laft_core::{BootEventKind, BootState, BootTrial};
 use serde_json::Value;
 
 use crate::qemu::{Accel, Boot, Machine};
@@ -124,6 +124,7 @@ pub(crate) fn boots(
             "expected to boot generation 1, got {booted:?}"
         )));
     }
+    history_and_notice(&mut machine)?;
     power_off(&mut machine)?;
     check_absent(
         "the fourth boot never switches to the failed generation",
@@ -135,8 +136,63 @@ pub(crate) fn boots(
         &machine.transcript(),
         "Attempted to kill init!",
     )?;
+    drop(machine);
+    let mut machine = start(
+        paths,
+        accel,
+        &trial_disk,
+        &trial_vars,
+        "fallback-next-boot.log",
+        None,
+    )?;
+    expect_kernel(&mut machine, &good)?;
+    machine.expect(
+        "the saved default boots generation 1",
+        "laft-boot: switching to generation 1 on ",
+    )?;
+    login(&mut machine)?;
+    let repeat = shell(
+        &mut machine,
+        "laft --no-pager gens list; echo gens-status=$?",
+    )?;
+    check("the query still succeeds", &repeat, "gens-status=0")?;
+    check_absent(
+        "the acknowledged notice does not repeat after reboot",
+        &repeat,
+        "The machine fell back",
+    )?;
+    power_off(&mut machine)?;
     for file in [trial_disk, trial_vars] {
         fs::remove_file(&file).map_err(|e| fail(format!("removing {}: {e}", file.display())))?;
+    }
+    Ok(())
+}
+
+fn history_and_notice(machine: &mut Machine) -> Result<()> {
+    let before = shell(machine, "cat /laft/state/boot.json")?;
+    let history = BootState::parse(before.trim().as_bytes())
+        .map_err(|e| fail(format!("reading fallback history: {e}")))?;
+    if !history.bad.iter().copied().eq([2])
+        || !history.good.iter().copied().eq([1])
+        || history.last_good != Some(1)
+        || history.trial.is_some()
+        || !matches!(history.events.as_slice(), [event] if event.kind == BootEventKind::Fallback && event.from == 2 && event.to == 1)
+    {
+        return Err(fail(format!("unexpected fallback history: {history:?}")));
+    }
+    let json = shell(machine, "laft --json gens list")?;
+    let _: Value =
+        serde_json::from_str(&json).map_err(|e| fail(format!("reading generations JSON: {e}")))?;
+    let notice = shell(machine, "laft --no-pager gens list; echo gens-status=$?")?;
+    check("the query succeeds", &notice, "gens-status=0")?;
+    check(
+        "the first human command reports fallback",
+        &notice,
+        "warning: generation 2 failed to boot. The machine fell back to generation 1.",
+    )?;
+    let after = shell(machine, "cat /laft/state/boot.json")?;
+    if before.trim() != after.trim() {
+        return Err(fail("reporting fallback changed boot history"));
     }
     Ok(())
 }
