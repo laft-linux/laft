@@ -716,30 +716,20 @@ fn root_stage(dir: &Path, steps: &str) -> Stage {
     stage
 }
 
-/// Pins that the guard skips the nested free-space refusal the inner
-/// binary produces.
 #[test]
-fn the_guard_skips_a_nested_free_space_refusal() {
+fn diagnostic_text_in_a_failed_step_does_not_skip_the_test() {
     let error = BuildError::problem(
         "B040",
-        "greet failed with exit status: 3 inside the root, see /tmp/log\
-         \n  | laft-build: error[B031]: /run/laft-build-root has 6050 MiB free, but builds need 10 GiB",
+        "phase install failed with exit status: 1\
+         \n  | retrying after laft-build: error[B031]",
     );
-    assert!(refused(&Err::<(), _>(error)));
+    assert!(!refused(&Err::<(), _>(error)));
 }
 
-/// Whether `result` failed because the machine cannot run the step: the
-/// sandbox cannot run here, or the inner binary refused for lack of
-/// build-root space and reached this run as a failed step.
+/// Whether the kernel or a policy refused the namespaces for this step.
 fn refused<T>(result: &Result<T, BuildError>) -> bool {
     match result {
         Err(error) if error.refuses_namespaces() => {
-            println!("skipping: {error}");
-            true
-        }
-        // The inner binary's own prefix marks the refusal as its
-        // diagnostic, not text a step's output happens to echo.
-        Err(error) if error.to_string().contains("laft-build: error[B031]") => {
             println!("skipping: {error}");
             true
         }
@@ -756,6 +746,13 @@ fn a_root_step_builds_inside_the_root_with_laft_build() {
         return;
     };
     let dir = laft_test::tempdir();
+    // The inner CLI requires 10 GiB on the filesystem bound as its build root.
+    let space =
+        rustix::fs::statvfs(dir.path()).expect("the build filesystem has space information");
+    if space.f_bavail.saturating_mul(space.f_frsize) < 10 << 30 {
+        println!("skipping: the inner builder needs 10 GiB free");
+        return;
+    }
     let steps = r#"    { name = "build", place = root, packages = [greet] },
     { name = "check", place = root, script = """
         test -f /greeting
@@ -1692,9 +1689,11 @@ fn a_slow_previous_build_keeps_the_serial_order_at_one_worker() {
     );
 }
 
+type StepResults = (Vec<String>, Vec<String>, String);
+
 /// The build keys and store ids a run of a store step leaves behind, with
-/// the key of its step.
-fn results(dir: &Path, workers: usize) -> (Vec<String>, Vec<String>, String) {
+/// the key of its step, or `None` if the namespaces were refused.
+fn results(dir: &Path, workers: usize) -> Option<StepResults> {
     let stage = linked_stage(
         dir,
         r#"    { name = "build", packages = [base, greet, top] },"#,
@@ -1723,7 +1722,7 @@ fn results(dir: &Path, workers: usize) -> (Vec<String>, Vec<String>, String) {
     };
     let result = run_with(dir, &stage, &options);
     if refused(&result) {
-        return (vec![], vec![], String::new());
+        return None;
     }
     result.expect("the step builds");
     let build = BuildRoot::new(dir.join("build"));
@@ -1752,7 +1751,7 @@ fn results(dir: &Path, workers: usize) -> (Vec<String>, Vec<String>, String) {
     )
     .unwrap()
     .expect("the step records its key");
-    (ids, records, key.to_string())
+    Some((ids, records, key.to_string()))
 }
 
 #[test]
@@ -1762,8 +1761,12 @@ fn a_store_step_gives_the_same_results_with_one_and_four_workers() {
     }
     let one = laft_test::tempdir();
     let four = laft_test::tempdir();
-    let one = results(one.path(), 1);
-    let four = results(four.path(), 4);
+    let Some(one) = results(one.path(), 1) else {
+        return;
+    };
+    let Some(four) = results(four.path(), 4) else {
+        return;
+    };
     assert_eq!(one.0, four.0, "the same store ids");
     assert_eq!(one.1, four.1, "the same build records");
     assert_eq!(one.2, four.2, "the same step key");
@@ -1890,13 +1893,17 @@ fn a_store_step_takes_the_keys_of_its_packages_before_it_starts() {
     let serial_dir = laft_test::tempdir();
     let parallel_dir = laft_test::tempdir();
     let serial = keyed_alpha(serial_dir.path(), 1);
+    if refused(&serial) {
+        return;
+    }
+    let serial = serial.expect("the serial run builds");
     let parallel = keyed_alpha(parallel_dir.path(), 2);
-    if refused(&serial) || refused(&parallel) {
+    if refused(&parallel) {
         return;
     }
     assert_eq!(
         parallel.expect("the parallel run builds"),
-        serial.expect("the serial run builds"),
+        serial,
         "the key of alpha does not depend on the scheduling"
     );
 }
@@ -2054,10 +2061,7 @@ fn keyed_alpha(dir: &Path, workers: usize) -> Result<String, BuildError> {
             ..store_options(dir)
         },
     );
-    if refused(&result) {
-        return Ok(String::new());
-    }
-    let states = result.expect("the run builds");
+    let states = result?;
     assert!(
         states.iter().all(|(_, s)| *s == StageState::Done),
         "{states:?}"
