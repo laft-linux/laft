@@ -274,3 +274,13 @@ fn esp_interruption_runs_alone_on_the_minimal_system() {
     assert!(parse(&["--scenario", "esp-interrupt", "--self-built", "packages"]).is_err());
     assert!(parse(&["--scenario", "esp-interrupt", "--usable"]).is_err());
 }
+
+#[test]
+fn live_kernel_upgrade_runs_alone_on_the_minimal_system() {
+    assert_eq!(
+        parse(&["--scenario", "kernel-live", "--repeat", "2"]).unwrap(),
+        (false, System::Minimal, Scenario::KernelLive, 2)
+    );
+    assert!(parse(&["--scenario", "kernel-live", "--self-built", "packages"]).is_err());
+    assert!(parse(&["--scenario", "kernel-live", "--usable"]).is_err());
+}

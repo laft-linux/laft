@@ -45,6 +45,7 @@ mod disk;
 mod esp_interrupt;
 mod fallback;
 mod installer;
+mod kernel_live;
 mod offline;
 mod options;
 mod overlays;
@@ -227,6 +228,7 @@ enum Scenario {
     PowerCut,
     PostSwitchReset,
     EspInterrupt,
+    KernelLive,
 }
 
 fn options(arguments: Vec<String>) -> Result<(bool, System, Scenario, u32)> {
@@ -251,9 +253,10 @@ fn options(arguments: Vec<String>) -> Result<(bool, System, Scenario, u32)> {
                     Some("power-cut") => Scenario::PowerCut,
                     Some("post-switch-reset") => Scenario::PostSwitchReset,
                     Some("esp-interrupt") => Scenario::EspInterrupt,
+                    Some("kernel-live") => Scenario::KernelLive,
                     _ => {
                         return Err(fail(
-                            "--scenario requires baseline, options, overlays, reset, fallback, fallback-reboot, boot-good, power-cut, post-switch-reset or esp-interrupt",
+                            "--scenario requires baseline, options, overlays, reset, fallback, fallback-reboot, boot-good, power-cut, post-switch-reset, esp-interrupt or kernel-live",
                         ));
                     }
                 });
@@ -300,6 +303,7 @@ fn options(arguments: Vec<String>) -> Result<(bool, System, Scenario, u32)> {
                 return Err(fail("the post-switch-reset scenario runs alone"));
             }
             Scenario::EspInterrupt => return Err(fail("the esp-interrupt scenario runs alone")),
+            Scenario::KernelLive => return Err(fail("the kernel-live scenario runs alone")),
             Scenario::Baseline => {}
         }
     }
@@ -323,7 +327,10 @@ fn test(keep: bool, system: &System, scenario: Scenario, power_cuts: u32) -> Res
     if accel == Accel::Tcg {
         eprintln!("laft-vmtest: /dev/kvm is not usable, so the machines are emulated");
     }
-    let next_kernel = matches!(scenario, Scenario::FallbackReboot | Scenario::EspInterrupt);
+    let next_kernel = matches!(
+        scenario,
+        Scenario::FallbackReboot | Scenario::EspInterrupt | Scenario::KernelLive
+    );
     let key = packages::build(&paths, system, next_kernel)?;
     let disk = paths.work.join("disk.img");
     disk::create(&disk)?;
@@ -355,6 +362,7 @@ fn test(keep: bool, system: &System, scenario: Scenario, power_cuts: u32) -> Res
         Scenario::Overlays => overlays::boots(&paths, accel, &disk, &vars)?,
         Scenario::BootGood => fallback::boot_good(&paths, accel, &disk, &vars)?,
         Scenario::PowerCut => power_cut::boots(&paths, accel, &disk, &vars, power_cuts)?,
+        Scenario::KernelLive => kernel_live::boots(&paths, accel, &disk, &vars)?,
         Scenario::PostSwitchReset => power_cut::post_switch(&paths, accel, &disk, &vars)?,
         Scenario::Fallback | Scenario::FallbackReboot => fallback::boots(
             &paths,
@@ -399,6 +407,7 @@ fn install(
             | Scenario::BootGood
             | Scenario::PowerCut
             | Scenario::PostSwitchReset
+            | Scenario::KernelLive
     );
     let installer = installer::prepare(
         paths,
