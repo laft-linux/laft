@@ -20,6 +20,8 @@
 
 <span class="works">works</span> **Package options and profiles.** Recipes declare build-time options, and a configuration fixes their values per package. A repository can publish profiles, prebuilt sets of option values that a machine follows with the `profile` of its `repo` block. A package that no repository publishes with the chosen values is built on the machine, with `laft apply --build-missing` or `build { missing = build }`, into a private local repository with a key of its own, and `laft repo serve` shares that repository with other machines. The option scenario of the [virtual machine test](./try-it), `tests/vm/run --options`, fixes options, builds the packages, serves them to a second machine that follows a profile, and rolls back and forward through the optioned generations.
 
+<span class="works">works</span> **System overlays.** `laft apply` builds and installs packages from path overlays and signed URL recipe snapshots. The [overlay scenario](./overlays) builds a changed recipe, checks that the next apply builds nothing, and restores the signed base after removing the overlay. It also checks permission refusal, a standalone package, and a whole-recipe replacement on a booted system.
+
 <span class="works">works</span> **Parallel builds.** `laft-build build` and `laft-build stage` run independent builds side by side, share one job budget between them through a jobserver, and admit each build by the memory its last build needed. Their results do not depend on the number of workers. In the latest run on the development machine, a stage 3 run with three workers produced all 254 packages byte for byte identical to those of the serial run, and built GCC in less than half the time. [Building packages](./building#parallel-builds) explains how.
 
 <span class="works">works</span> **The bootstrap.** The 89 recipes of the base system bootstrap from a cross toolchain through all four stages, with their test suites in stage 3. The self-built system installs and boots in the virtual machine test. In the latest run on the development machine, `check-repro` found every package of stage 3 reproducible byte for byte.
@@ -38,8 +40,6 @@ These exist and have unit or namespace tests, but have not yet been tested on a 
 <span class="planned">planned</span> **Static musl variants.** The `static` variant exists in the package format, the resolver and the builder, and the test system already runs static busybox and runit built against musl. The recipes of the base system build only the dynamic variant against glibc so far.
 
 <span class="planned">planned</span> **Git sources.** The recipe schema has `git`, `commit` and `submodules` for sources fetched from a git repository at one commit, but `laft-build` refuses such a source until it can make a reproducible tarball of the checkout. Recipes use release tarballs meanwhile.
-
-<span class="planned">planned</span> **System overlays.** The configuration accepts `overlay` blocks that name a recipe overlay. `laft check`, `laft plan` and `laft apply` merge each path overlay, and the verified recipe snapshot of each URL overlay, into the recipe snapshots of the repositories it extends and report what does not merge, but `laft apply` does not build packages from them yet, and options that only an overlay declares keep their defaults.
 
 <span class="planned">planned</span> **User views.** Views that users declare and manage for themselves.
 

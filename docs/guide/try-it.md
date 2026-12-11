@@ -9,6 +9,7 @@
 - `qemu-system-x86_64` with its UEFI firmware at `/usr/share/qemu/edk2-x86_64-code.fd` and `/usr/share/qemu/edk2-i386-vars.fd`. The test looks for the firmware at exactly those paths.
 - The musl cross compiler `x86_64-linux-musl-gcc` and its tools, which the static Laft binaries and the static packages are built with.
 - `gcc`, `make` and `zstd`, which the package builds use from the host, and `sfdisk`, `mkfs.vfat` and `mkfs.ext4`, which make the disk image.
+- `/usr/bin/patch` and `/usr/bin/chmod` for the minimal system's build fixtures.
 - 1.5 GiB of available memory for each machine, and 10 GiB of free disk space in `~/.cache`, which `laft-build` checks before it builds.
 - `/dev/kvm`, ideally. Without it the machines are emulated, and everything takes about ten times longer.
 - A network connection for the first run, which downloads the pinned sources.
@@ -60,6 +61,14 @@ Everything lives in `~/.cache/laft-vm`. The disk image, the firmware variables a
 | `vars.fd` | The UEFI variables of the machine, kept by `--keep` |
 | `install.log` | The console of the installer, with the output of `laft install` |
 | `boot-1.log`, `boot-2.log`, `boot-3.log` | The consoles of the three boots |
+
+## Try the overlay scenario
+
+```sh
+tests/vm/run --overlays
+```
+
+This runs the [system overlay walkthrough](./overlays) on a copy of the installed disk. The overlay boot uses the signed repository copied into the guest and writes its console to `~/.cache/laft-vm/work/overlays-1.log`.
 
 ## Boot it yourself
 

@@ -60,6 +60,7 @@ export default defineConfig({
             { text: 'Writing recipes', link: '/guide/recipes' },
             { text: 'Building packages', link: '/guide/building' },
             { text: 'Package options and profiles', link: '/guide/options' },
+            { text: 'System overlays', link: '/guide/overlays' },
             { text: 'Status and roadmap', link: '/guide/status' },
           ],
         },
