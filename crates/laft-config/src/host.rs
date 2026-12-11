@@ -55,6 +55,9 @@ fn finish(mut host: Host) -> Host {
         strings: false,
         constructor: "pkg".to_owned(),
         parse: parse_pkg,
+        values: Vec::new(),
+        complete: false,
+        values_from: None,
     }];
     host.implicit_refs.push(ImplicitRefs {
         target: "Group".to_owned(),

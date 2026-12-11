@@ -72,6 +72,9 @@ pub(crate) fn with_loader(loader: impl Loader + 'static) -> Host {
             strings: true,
             constructor: "pkg".to_owned(),
             parse: parse_pkg,
+            values: Vec::new(),
+            complete: false,
+            values_from: None,
         },
         SymbolType {
             name: "Spdx".to_owned(),
@@ -79,6 +82,9 @@ pub(crate) fn with_loader(loader: impl Loader + 'static) -> Host {
             strings: false,
             constructor: "spdx".to_owned(),
             parse: parse_spdx,
+            values: Vec::new(),
+            complete: false,
+            values_from: None,
         },
     ];
     host.host_modules.push(HostModule {
