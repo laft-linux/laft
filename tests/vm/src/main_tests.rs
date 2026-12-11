@@ -1,6 +1,6 @@
 use super::*;
 
-fn parse(args: &[&str]) -> Result<(bool, System, Scenario)> {
+fn parse(args: &[&str]) -> Result<(bool, System, Scenario, u32)> {
     options(args.iter().map(|a| (*a).to_owned()).collect())
 }
 
@@ -8,14 +8,15 @@ fn parse(args: &[&str]) -> Result<(bool, System, Scenario)> {
 fn default_and_base_modes_do_not_require_usable_packages() {
     assert_eq!(
         parse(&[]).unwrap(),
-        (false, System::Minimal, Scenario::Baseline)
+        (false, System::Minimal, Scenario::Baseline, 1)
     );
     assert_eq!(
         parse(&["--keep", "--self-built", "packages"]).unwrap(),
         (
             true,
             System::SelfBuilt("packages".into()),
-            Scenario::Baseline
+            Scenario::Baseline,
+            1
         )
     );
 }
@@ -24,7 +25,7 @@ fn default_and_base_modes_do_not_require_usable_packages() {
 fn the_options_mode_runs_alone() {
     assert_eq!(
         parse(&["--options"]).unwrap(),
-        (false, System::Minimal, Scenario::Options)
+        (false, System::Minimal, Scenario::Options, 1)
     );
     assert!(parse(&["--options", "--usable"]).is_err());
     assert!(parse(&["--options", "--self-built", "packages"]).is_err());
@@ -34,7 +35,7 @@ fn the_options_mode_runs_alone() {
 fn the_overlays_mode_runs_on_the_minimal_system() {
     assert_eq!(
         parse(&["--keep", "--overlays"]).unwrap(),
-        (true, System::Minimal, Scenario::Overlays)
+        (true, System::Minimal, Scenario::Overlays, 1)
     );
     assert!(parse(&["--options", "--overlays"]).is_err());
     assert!(parse(&["--overlays", "--usable"]).is_err());
@@ -48,7 +49,12 @@ fn usable_requires_an_explicit_package_directory_in_either_order() {
     ] {
         assert_eq!(
             parse(&args).unwrap(),
-            (false, System::Usable("packages".into()), Scenario::Baseline)
+            (
+                false,
+                System::Usable("packages".into()),
+                Scenario::Baseline,
+                1
+            )
         );
     }
     for args in [
@@ -161,7 +167,7 @@ fn the_stubs_pass_the_repository_checks() -> Result<()> {
 fn the_reset_scenario_runs_alone_on_the_minimal_system() {
     assert_eq!(
         parse(&["--keep", "--scenario", "reset"]).unwrap(),
-        (true, System::Minimal, Scenario::Reset)
+        (true, System::Minimal, Scenario::Reset, 1)
     );
     for args in [
         &["--scenario"][..],
@@ -170,6 +176,52 @@ fn the_reset_scenario_runs_alone_on_the_minimal_system() {
         &["--scenario", "reset", "--options"],
         &["--overlays", "--scenario", "reset"],
         &["--self-built", "packages", "--scenario", "reset"],
+    ] {
+        assert!(parse(args).is_err(), "{args:?}");
+    }
+}
+
+#[test]
+fn named_scenarios_select_the_existing_modes() {
+    for (name, scenario) in [
+        ("baseline", Scenario::Baseline),
+        ("options", Scenario::Options),
+        ("overlays", Scenario::Overlays),
+        ("reset", Scenario::Reset),
+    ] {
+        let parsed = parse(&["--scenario", name]).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(parsed.2, scenario);
+    }
+    assert!(parse(&["--scenario", "baseline", "--options"]).is_err());
+    assert!(parse(&["--overlays", "--scenario", "overlays"]).is_err());
+    assert!(parse(&["--scenario", "options", "--self-built", "packages"]).is_err());
+    assert!(
+        parse(&[
+            "--scenario",
+            "baseline",
+            "--self-built",
+            "packages",
+            "--usable"
+        ])
+        .is_ok()
+    );
+}
+
+#[test]
+fn repeat_accepts_one_positive_decimal_count() {
+    assert_eq!(
+        parse(&["--repeat", "2", "--scenario", "reset"]).unwrap(),
+        (false, System::Minimal, Scenario::Reset, 2)
+    );
+    assert_eq!(parse(&["--repeat", "100"]).unwrap().3, 100);
+    for args in [
+        &["--repeat"][..],
+        &["--repeat", "0"],
+        &["--repeat", "-1"],
+        &["--repeat", "+1"],
+        &["--repeat", "1.5"],
+        &["--repeat", "4294967296"],
+        &["--repeat", "1", "--repeat", "2"],
     ] {
         assert!(parse(args).is_err(), "{args:?}");
     }

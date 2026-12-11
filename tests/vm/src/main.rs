@@ -184,26 +184,27 @@ fn main() -> ExitCode {
             }
         };
     }
-    let (keep, system, scenario) = match options(arguments) {
+    let (keep, system, scenario, repeat) = match options(arguments) {
         Ok(options) => options,
         Err(message) => {
             eprintln!(
                 "laft-vmtest: {message}\nusage: laft-vmtest [--keep] [--self-built DIR [--usable]] \
-                 [--options | --overlays | --scenario reset]"
+                 [--scenario baseline|options|overlays|reset | --options | --overlays] [--repeat N]"
             );
             return ExitCode::FAILURE;
         }
     };
-    match test(keep, &system, scenario) {
-        Ok(()) => {
-            eprintln!("laft-vmtest: passed");
-            ExitCode::SUCCESS
+    for run in 1..=repeat {
+        if repeat > 1 {
+            eprintln!("laft-vmtest: run {run}/{repeat}");
         }
-        Err(message) => {
+        if let Err(message) = test(keep && run == repeat, &system, scenario) {
             eprintln!("laft-vmtest: FAILED: {message}");
-            ExitCode::FAILURE
+            return ExitCode::FAILURE;
         }
     }
+    eprintln!("laft-vmtest: passed");
+    ExitCode::SUCCESS
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -214,26 +215,46 @@ enum Scenario {
     Reset,
 }
 
-fn options(arguments: Vec<String>) -> Result<(bool, System, Scenario)> {
+fn options(arguments: Vec<String>) -> Result<(bool, System, Scenario, u32)> {
     let mut keep = false;
     let mut usable = false;
-    let mut scenario = Scenario::Baseline;
+    let mut scenario = None;
     let mut directory = None;
-    let mut reset = false;
+    let mut repeat = None;
     let mut args = arguments.into_iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--keep" => keep = true,
-            "--scenario" if !reset => {
-                if args.next().as_deref() != Some("reset") {
-                    return Err(fail("--scenario requires the name reset"));
-                }
-                reset = true;
+            "--scenario" if scenario.is_none() => {
+                scenario = Some(match args.next().as_deref() {
+                    Some("baseline") => Scenario::Baseline,
+                    Some("options") => Scenario::Options,
+                    Some("overlays") => Scenario::Overlays,
+                    Some("reset") => Scenario::Reset,
+                    _ => {
+                        return Err(fail(
+                            "--scenario requires baseline, options, overlays or reset",
+                        ));
+                    }
+                });
+            }
+            "--repeat" if repeat.is_none() => {
+                repeat = Some(
+                    args.next()
+                        .filter(|n| n.bytes().all(|b| b.is_ascii_digit()))
+                        .and_then(|n| n.parse::<u32>().ok())
+                        .filter(|&n| n > 0)
+                        .ok_or_else(|| fail("--repeat requires a positive decimal count"))?,
+                );
             }
             "--usable" => usable = true,
-            "--options" if scenario != Scenario::Overlays => scenario = Scenario::Options,
-            "--overlays" if scenario == Scenario::Baseline => scenario = Scenario::Overlays,
-            "--options" | "--overlays" => return Err(fail("--overlays runs alone")),
+            "--options" if scenario.is_none() => scenario = Some(Scenario::Options),
+            "--overlays" if scenario.is_none() => scenario = Some(Scenario::Overlays),
+            "--overlays" => return Err(fail("--overlays runs alone")),
+            "--scenario" | "--options" if scenario == Some(Scenario::Overlays) => {
+                return Err(fail("--overlays runs alone"));
+            }
+            "--scenario" | "--options" => return Err(fail("select only one scenario")),
             "--self-built" if directory.is_none() => {
                 let dir = args
                     .next()
@@ -244,17 +265,13 @@ fn options(arguments: Vec<String>) -> Result<(bool, System, Scenario)> {
             _ => return Err(fail("unknown or repeated argument")),
         }
     }
-    if reset {
-        if scenario != Scenario::Baseline || directory.is_some() || usable {
-            return Err(fail("the reset scenario runs alone"));
-        }
-        scenario = Scenario::Reset;
-    }
+    let scenario = scenario.unwrap_or(Scenario::Baseline);
     if directory.is_some() || usable {
         match scenario {
             Scenario::Options => return Err(fail("--options runs alone")),
             Scenario::Overlays => return Err(fail("--overlays runs alone")),
-            Scenario::Baseline | Scenario::Reset => {}
+            Scenario::Reset => return Err(fail("the reset scenario runs alone")),
+            Scenario::Baseline => {}
         }
     }
     let system = match (directory, usable) {
@@ -263,7 +280,7 @@ fn options(arguments: Vec<String>) -> Result<(bool, System, Scenario)> {
         (None, false) => System::Minimal,
         (None, true) => return Err(fail("--usable requires --self-built DIR")),
     };
-    Ok((keep, system, scenario))
+    Ok((keep, system, scenario, repeat.unwrap_or(1)))
 }
 
 fn test(keep: bool, system: &System, scenario: Scenario) -> Result<()> {
