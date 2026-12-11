@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
-use std::io::{self, BufReader, Read};
+use std::io::{self, BufReader, Read, Write};
 use std::os::fd::OwnedFd;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -534,7 +534,7 @@ impl Extractor {
         )
         .map_err(self.io(rel))?;
         let mut file = File::from(fd);
-        io::copy(content, &mut file).map_err(io_error(&self.archive))?;
+        self.copy_contents(rel, content, &mut file)?;
         rustix::fs::fchmod(&file, Mode::from_raw_mode(0o644 | (mode & EXEC_BITS)))
             .map_err(self.io(rel))?;
         if let Some(seconds) = mtime.and_then(|s| i64::try_from(s).ok()) {
@@ -550,6 +550,25 @@ impl Extractor {
         }
         self.files.insert(rel.to_path_buf());
         Ok(())
+    }
+
+    fn copy_contents(
+        &self,
+        rel: &Path,
+        content: &mut dyn Read,
+        file: &mut dyn Write,
+    ) -> Result<(), SourceError> {
+        let mut buffer = [0; 8192];
+        loop {
+            let count = match content.read(&mut buffer) {
+                Ok(0) => return Ok(()),
+                Ok(count) => count,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(self.unreadable(error)),
+            };
+            file.write_all(&buffer[..count])
+                .map_err(|error| io_error(&self.root_path.join(rel))(error))?;
+        }
     }
 
     /// Creates a symbolic link. Where it leads is checked once the whole

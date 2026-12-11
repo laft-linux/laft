@@ -360,6 +360,71 @@ fn every_archive_format_extracts_the_same_tree() {
 }
 
 #[test]
+fn an_archive_content_read_failure_names_the_archive() {
+    struct Truncated;
+
+    impl Read for Truncated {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "truncated content",
+            ))
+        }
+    }
+
+    let tree = Tree::new();
+    let archive = tree.dir.path().join("files/source.tar");
+    let root_path = tree.dir.path().join("src");
+    let mut extractor = Extractor {
+        archive: archive.clone(),
+        root: File::open(&root_path).unwrap().into(),
+        root_path,
+        strip: 0,
+        files: BTreeSet::new(),
+        warnings: Vec::new(),
+    };
+    let error = extractor
+        .file("entry", Path::new("entry"), 0o644, None, &mut Truncated)
+        .unwrap_err();
+    assert_eq!(error.code(), "B024", "{error}");
+    assert!(matches!(error, SourceError::Unsupported { what, reason }
+        if what == archive.display().to_string() && reason.contains("truncated content")));
+}
+
+#[test]
+fn an_archive_content_write_failure_names_the_destination() {
+    struct Full;
+
+    impl Write for Full {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(Errno::NOSPC.into())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let tree = Tree::new();
+    let root_path = tree.dir.path().join("src");
+    let destination = root_path.join("entry");
+    let extractor = Extractor {
+        archive: tree.dir.path().join("files/source.tar"),
+        root: File::open(&root_path).unwrap().into(),
+        root_path,
+        strip: 0,
+        files: BTreeSet::new(),
+        warnings: Vec::new(),
+    };
+    let error = extractor
+        .copy_contents(Path::new("entry"), &mut b"content".as_slice(), &mut Full)
+        .unwrap_err();
+    assert_eq!(error.code(), "B023", "{error}");
+    assert!(matches!(error, SourceError::Io { path, error }
+        if path == destination && Errno::from_io_error(&error) == Some(Errno::NOSPC)));
+}
+
+#[test]
 fn garbage_zstd_is_refused_as_unsupported() {
     let tree = Tree::new();
     let error = tree
