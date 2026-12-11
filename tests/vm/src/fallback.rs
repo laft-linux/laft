@@ -70,6 +70,7 @@ pub(crate) fn boots(
         &Boot::Uefi {
             vars: trial_vars.clone(),
             allow_reboot: reboot,
+            direct_disk: false,
         },
         &trial_disk,
         &paths.work.join("fallback-recovered.log"),

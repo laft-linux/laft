@@ -37,6 +37,7 @@ pub(crate) fn boots(
             &Boot::Uefi {
                 vars: copied_vars.clone(),
                 allow_reboot: false,
+                direct_disk: false,
             },
             &copied_disk,
             &paths.work.join("reset-stop.log"),

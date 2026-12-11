@@ -13,9 +13,21 @@ permissions:
 
 jobs:
   gates:
-    name: Validation gates
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: ${{ matrix.minutes }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Validation gates
+            runner: ubuntu-latest
+            minutes: 30
+            vm: false
+          - name: VM power cuts
+            runner: ubuntu-22.04
+            minutes: 120
+            vm: true
     defaults:
       run:
         working-directory: laft
@@ -59,21 +71,29 @@ jobs:
       - name: Check that the Stav patch is used
         run: cargo tree -i stav --depth 0 | grep -q '(.*/stav/crates/stav)'
       - name: Check formatting
+        if: ${{ !matrix.vm }}
         run: cargo fmt --all -- --check
       - name: Lint
+        if: ${{ !matrix.vm }}
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - name: Test
+        if: ${{ !matrix.vm }}
         run: cargo test --workspace --all-features
       - name: Document
+        if: ${{ !matrix.vm }}
         run: RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features
       - name: Check for git dependencies
+        if: ${{ !matrix.vm }}
         run: |
           ! grep -q 'source = "git+' Cargo.lock
       - name: Install the musl C compiler
+        if: ${{ !matrix.vm }}
         run: sudo apt-get update && sudo apt-get install -y musl-tools
       - name: Build static binaries
+        if: ${{ !matrix.vm }}
         run: cargo build --workspace --release --target x86_64-unknown-linux-musl
       - name: Check that every binary is static
+        if: ${{ !matrix.vm }}
         run: |
           count=0
           for bin in $(find target/x86_64-unknown-linux-musl/release -maxdepth 1 -type f -perm -u+x); do
@@ -84,6 +104,36 @@ jobs:
             fi
           done
           test "$count" -gt 0
+
+      - name: Install VM prerequisites
+        if: ${{ matrix.vm }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 ovmf fdisk dosfstools e2fsprogs zstd patch uidmap
+          sudo ln -sf /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/qemu/edk2-x86_64-code.fd
+          sudo ln -sf /usr/share/OVMF/OVMF_VARS_4M.fd /usr/share/qemu/edk2-i386-vars.fd
+          unshare --user --map-root-user --mount true
+      - name: Install the VM fixture toolchain
+        if: ${{ matrix.vm }}
+        working-directory: ${{ runner.temp }}
+        run: |
+          sdk=x86-64--musl--stable-2025.08-1
+          archive=$sdk.tar.xz
+          curl --fail --silent --show-error --location --retry 2 --max-time 240 \
+            "https://toolchains.bootlin.com/downloads/releases/toolchains/x86-64/tarballs/$archive" -o "$archive"
+          echo "09fca3aa89540f1b01b5f4210d488cbeb00f522044c53e9989b1dd8a38076912  $archive" | sha256sum -c -
+          tar -xJf "$archive"
+          for tool in gcc g++ cpp ar as ld nm objcopy objdump ranlib readelf strip; do
+            prefix="$RUNNER_TEMP/$sdk/bin/x86_64-buildroot-linux-musl"
+            test -x "$prefix-$tool"
+            printf '#!/bin/sh\nexec "%s-%s" "$@"\n' "$prefix" "$tool" > "x86_64-linux-musl-$tool"
+            sudo install -m 755 "x86_64-linux-musl-$tool" "/usr/bin/x86_64-linux-musl-$tool"
+          done
+      - name: Cut power during ten live updates
+        if: ${{ matrix.vm }}
+        run: |
+          test "$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)" -ge 4194304
+          tests/vm/run --scenario power-cut --repeat 10
 
   docs:
     name: Documentation

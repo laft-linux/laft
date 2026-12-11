@@ -48,6 +48,7 @@ mod offline;
 mod options;
 mod overlays;
 mod packages;
+mod power_cut;
 mod qemu;
 mod reset;
 mod system;
@@ -195,11 +196,16 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    for run in 1..=repeat {
-        if repeat > 1 {
-            eprintln!("laft-vmtest: run {run}/{repeat}");
+    let (runs, power_cuts) = if scenario == Scenario::PowerCut {
+        (1, repeat)
+    } else {
+        (repeat, 0)
+    };
+    for run in 1..=runs {
+        if runs > 1 {
+            eprintln!("laft-vmtest: run {run}/{runs}");
         }
-        if let Err(message) = test(keep && run == repeat, &system, scenario) {
+        if let Err(message) = test(keep && run == runs, &system, scenario, power_cuts) {
             eprintln!("laft-vmtest: FAILED: {message}");
             return ExitCode::FAILURE;
         }
@@ -217,6 +223,7 @@ enum Scenario {
     Fallback,
     FallbackReboot,
     BootGood,
+    PowerCut,
 }
 
 fn options(arguments: Vec<String>) -> Result<(bool, System, Scenario, u32)> {
@@ -238,9 +245,10 @@ fn options(arguments: Vec<String>) -> Result<(bool, System, Scenario, u32)> {
                     Some("fallback") => Scenario::Fallback,
                     Some("fallback-reboot") => Scenario::FallbackReboot,
                     Some("boot-good") => Scenario::BootGood,
+                    Some("power-cut") => Scenario::PowerCut,
                     _ => {
                         return Err(fail(
-                            "--scenario requires baseline, options, overlays, reset, fallback, fallback-reboot or boot-good",
+                            "--scenario requires baseline, options, overlays, reset, fallback, fallback-reboot, boot-good or power-cut",
                         ));
                     }
                 });
@@ -282,6 +290,7 @@ fn options(arguments: Vec<String>) -> Result<(bool, System, Scenario, u32)> {
                 return Err(fail("the fallback scenarios run alone"));
             }
             Scenario::BootGood => return Err(fail("the boot-good scenario runs alone")),
+            Scenario::PowerCut => return Err(fail("the power-cut scenario runs alone")),
             Scenario::Baseline => {}
         }
     }
@@ -291,10 +300,15 @@ fn options(arguments: Vec<String>) -> Result<(bool, System, Scenario, u32)> {
         (None, false) => System::Minimal,
         (None, true) => return Err(fail("--usable requires --self-built DIR")),
     };
-    Ok((keep, system, scenario, repeat.unwrap_or(1)))
+    let repeat = repeat.unwrap_or(if scenario == Scenario::PowerCut {
+        10
+    } else {
+        1
+    });
+    Ok((keep, system, scenario, repeat))
 }
 
-fn test(keep: bool, system: &System, scenario: Scenario) -> Result<()> {
+fn test(keep: bool, system: &System, scenario: Scenario, power_cuts: u32) -> Result<()> {
     let paths = Paths::new()?;
     let accel = Accel::detect();
     if accel == Accel::Tcg {
@@ -322,6 +336,7 @@ fn test(keep: bool, system: &System, scenario: Scenario) -> Result<()> {
                 | Scenario::Fallback
                 | Scenario::FallbackReboot
                 | Scenario::BootGood
+                | Scenario::PowerCut
         ),
     )?;
     if scenario != Scenario::Reset {
@@ -337,6 +352,7 @@ fn test(keep: bool, system: &System, scenario: Scenario) -> Result<()> {
         Scenario::Options => options::boots(&paths, accel, &disk, &vars)?,
         Scenario::Overlays => overlays::boots(&paths, accel, &disk, &vars)?,
         Scenario::BootGood => fallback::boot_good(&paths, accel, &disk, &vars)?,
+        Scenario::PowerCut => power_cut::boots(&paths, accel, &disk, &vars, power_cuts)?,
         Scenario::Fallback | Scenario::FallbackReboot => fallback::boots(
             &paths,
             accel,
@@ -420,6 +436,7 @@ pub(crate) fn start(
         &Boot::Uefi {
             vars: vars.to_path_buf(),
             allow_reboot: false,
+            direct_disk: false,
         },
         disk,
         &paths.work.join(log),

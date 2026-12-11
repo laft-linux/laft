@@ -253,3 +253,14 @@ fn healthy_boot_trial_runs_only_on_the_minimal_system() {
     assert!(parse(&["--scenario", "boot-good", "--self-built", "packages"]).is_err());
     assert!(parse(&["--scenario", "boot-good", "--usable"]).is_err());
 }
+
+#[test]
+fn power_cut_suite_defaults_to_ten_fresh_runs_and_accepts_one_hundred() {
+    let default = parse(&["--scenario", "power-cut"]).unwrap();
+    let long = parse(&["--scenario", "power-cut", "--repeat", "100"]).unwrap();
+    assert_eq!(default.1, System::Minimal);
+    assert_eq!(default.3, 10);
+    assert_eq!(long.2, default.2);
+    assert_eq!(long.3, 100);
+    assert!(parse(&["--scenario", "power-cut", "--self-built", "packages"]).is_err());
+}

@@ -5,6 +5,7 @@ use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::net::UnixStream;
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Condvar, Mutex};
@@ -70,6 +71,8 @@ pub(crate) enum Boot {
         vars: PathBuf,
         /// Whether QEMU should restart the guest instead of exiting on reboot.
         allow_reboot: bool,
+        /// Bypass the host page cache and honor guest flushes for this disk.
+        direct_disk: bool,
     },
 }
 
@@ -311,8 +314,19 @@ impl Machine {
         } else {
             command.args(["-nic", "none"]);
         }
+        let cache = if matches!(
+            boot,
+            Boot::Uefi {
+                direct_disk: true,
+                ..
+            }
+        ) {
+            "none"
+        } else {
+            "unsafe"
+        };
         command.arg("-drive").arg(format!(
-            "file={},format=raw,if=virtio,cache=unsafe",
+            "file={},format=raw,if=virtio,cache={cache}",
             disk.display()
         ));
         match boot {
@@ -421,6 +435,22 @@ impl Machine {
         let status = self.wait()?;
         if !status.success() {
             return Err(fail(format!("QEMU monitor quit ended with {status}")));
+        }
+        Ok(())
+    }
+
+    /// Cuts power to this guest by killing QEMU without running its cleanup.
+    ///
+    /// # Errors
+    ///
+    /// Fails if QEMU cannot be killed or was not reaped with SIGKILL status.
+    pub(crate) fn cut_power(&mut self) -> Result<()> {
+        self.child
+            .kill()
+            .map_err(|e| fail(format!("killing QEMU: {e}")))?;
+        let status = self.wait()?;
+        if status.signal() != Some(9) {
+            return Err(fail(format!("expected QEMU SIGKILL, got {status}")));
         }
         Ok(())
     }
