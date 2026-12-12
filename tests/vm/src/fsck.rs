@@ -7,7 +7,7 @@ use std::time::Duration;
 use crate::power_cut::{copy, remove};
 use crate::qemu::{Accel, Boot, Machine};
 use crate::{
-    Paths, Result, check, check_absent, emergency_shell, fail, login, power_off, shell, start,
+    Paths, Result, check, check_absent, emergency_shell, login, power_off, replace, shell, start,
 };
 
 /// The file on the EFI partition that holds the exit status of the next
@@ -110,19 +110,6 @@ pub(crate) fn check_root(config: &mut String) -> Result<()> {
         "# The root filesystem is not checked, so the initramfs needs no e2fsck.\n  fs \"/\" { fsck = false }",
         "# The initramfs checks the root filesystem with the stand-in for e2fsck.\n  fs \"/\" { fsck = true }",
     )
-}
-
-/// Replaces the first `before` in `config` with `after`.
-///
-/// # Errors
-///
-/// Fails when `config` lacks `before`.
-fn replace(config: &mut String, before: &str, after: &str) -> Result<()> {
-    if !config.contains(before) {
-        return Err(fail(format!("the configuration lacks {before}")));
-    }
-    *config = config.replacen(before, after, 1);
-    Ok(())
 }
 
 /// Writes `status` into the marker on the EFI partition of the machine,

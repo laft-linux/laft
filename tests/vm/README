@@ -22,7 +22,7 @@ successful run.
 Use --scenario to select one of baseline (the default), options,
 overlays, reset, fallback, fallback-reboot, boot-good, power-cut,
 post-switch-reset, esp-interrupt, kernel-live, kernel-live-reboot, root-wait,
-break-points, fsck or panic.
+break-points, fsck, panic or privileges.
 The --options and --overlays flags remain aliases. Only baseline supports
 --self-built and --usable.
 
@@ -34,7 +34,9 @@ base disk and variables are kept.
 
 laft-build builds busybox, runit, the kernel and Limine in bootstrap mode
 from the recipes in recipes/, which pin every source by URL and SHA-256.
-The same recipes give e2fsprogs, a stand-in for e2fsck that has no source.
+The same recipes give e2fsprogs, a stand-in for e2fsck that has no source,
+and opendoas, shadow and libcap, stand-ins for doas, newuidmap and getcap
+that are compiled from one C file each.
 The Laft binaries become the laft package, and laft-repo publishes all of
 them as a signed file:// repository. An installer machine boots the kernel
 directly, mounts the empty ext4 root and FAT32 EFI system partition of a
@@ -263,6 +265,31 @@ shell, where a command must run. Leaving the shell must make laft-boot
 reboot the machine. The menu entry keeps the parameter, so the next boot
 must report the panic and start the shell again, and the test stops the
 machine there. Failed runs retain the copies and logs.
+
+Privileges on a booted machine
+
+    tests/vm/run --scenario privileges [--keep]
+
+installs the minimal system with stand-ins for doas, newuidmap and
+getcap, each compiled from one C file in recipes/, and with the user
+vmtest. Their paths are those of the privileged files the configuration
+enables by default, so the system needs no entry of its own: doas is
+setuid root and newuidmap holds cap_setuid=ep. The machine boots once
+and logs in. As root, a write into the entry of opendoas in the store
+fails with a read-only filesystem and leaves no file behind.
+find /laft/store -perm /6000 and getcap -r /laft/store print nothing,
+while find /laft/gens/1 -perm -4000 names doas and laft-enter, and
+getcap -r /laft/gens/1 names newuidmap. The metadata of opendoas and
+shadow records the requested setuid bit and capability, and the store
+holds doas with neither the bit nor write bits, as mode 555. In the
+mounted generation, /usr/bin/doas is 4755 root:root with one link, and
+/usr/bin/newuidmap has cap_setuid=ep, one link and the content of the
+store file. As vmtest, /usr/bin/doas runs a command as root and
+/usr/bin/newuidmap holds the capability, while both reached through
+/laft/gens/1 leave the user without any privilege, because /laft is
+mounted nosuid. Two applies that change only the host name then make
+generations 1 and 2 old, and the same must hold for both afterwards.
+The console log is privileges.log.
 
 Self-built system
 

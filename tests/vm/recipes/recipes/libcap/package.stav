@@ -1,0 +1,23 @@
+package libcap {
+  version  = "1.0"
+  summary  = "A stand-in for getcap that lists the capabilities of files"
+  license  = [MIT-0]
+  variants = [static]
+
+  empty        = true
+  build custom {}
+  recipe_files = [./getcap.c]
+  strip        = false
+  split        = []
+
+  # The debug info would keep the path of the recipe source, which
+  # the build then reports as a leaked build path.
+  cflags       = ["-g0"]
+
+  phases {
+    install = """
+      mkdir -p "$DESTDIR/usr/bin"
+      $CC $CFLAGS $LDFLAGS -o "$DESTDIR/usr/bin/getcap" "$RECIPE/getcap.c"
+      """
+  }
+}

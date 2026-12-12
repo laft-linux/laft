@@ -15,7 +15,7 @@ use laft_pkg::Reader;
 use crate::cpio::{Archive, Kind};
 use crate::packages::package_file;
 use crate::system::System;
-use crate::{Paths, Result, fail};
+use crate::{Paths, Result, Scenario, fail};
 
 /// The line the installer prints when it is done, followed by the status
 /// of package installation and any disposable fixture provisioning.
@@ -81,11 +81,13 @@ pub(crate) struct Image {
 /// configuration of `system` with `key` as the repository key. The kernel
 /// is the one the installed system boots. The quoted values `"@REPO_KEY@"`
 /// and, with a usable fixture, `"@SSH_KEY@"` are replaced, which leaves
-/// every comment in place. With `copy_repo`, the installer copies the
-/// repository onto the installed root, which the option scenario's
-/// second machine reads. With `check_root`, the installed system checks its
-/// root filesystem with the stand-in for e2fsck, and the comment on that
-/// check changes with it.
+/// every comment in place. `scenario` decides what else the image carries.
+/// Some scenarios keep a copy of the repository on the installed root,
+/// which the option scenario's second machine reads. The post-switch-reset
+/// scenario adds the probe of the recovery to the configuration. The fsck
+/// scenario makes the installed system check its root filesystem with the
+/// stand-in for e2fsck. The privileges scenario adds the stand-ins for
+/// `doas`, `newuidmap` and `getcap` to the packages and the user `vmtest`.
 ///
 /// # Errors
 ///
@@ -96,10 +98,20 @@ pub(crate) fn prepare(
     key: &str,
     system: &System,
     fixture: Option<&crate::usable::Fixture>,
-    copy_repo: bool,
-    probe_recovery: bool,
-    check_root: bool,
+    scenario: Scenario,
 ) -> Result<Image> {
+    let copy_repo = matches!(
+        scenario,
+        Scenario::Options
+            | Scenario::Overlays
+            | Scenario::Fallback
+            | Scenario::FallbackReboot
+            | Scenario::BootGood
+            | Scenario::PowerCut
+            | Scenario::PostSwitchReset
+            | Scenario::KernelLive
+            | Scenario::KernelLiveReboot
+    );
     let unpacked = paths.work.join("unpacked");
     let _ = fs::remove_dir_all(&unpacked);
     let busybox = unpack(&paths.build_out(), "busybox", &unpacked.join("busybox"))?;
@@ -178,11 +190,14 @@ pub(crate) fn prepare(
     if let Some(fixture) = fixture {
         config = config.replace("\"@SSH_KEY@\"", &format!("\"{}\"", fixture.public_key()?));
     }
-    if probe_recovery {
+    if scenario == Scenario::PostSwitchReset {
         crate::power_cut::add_early_probe(&mut config)?;
     }
-    if check_root {
+    if scenario == Scenario::Fsck {
         crate::fsck::check_root(&mut config)?;
+    }
+    if scenario == Scenario::Privileges {
+        crate::privileges::add_packages_and_user(&mut config)?;
     }
     archive.add("system.stav", 0o644, Kind::File(config.into_bytes()));
     add_tree(&mut archive, &paths.www(), "repo")?;

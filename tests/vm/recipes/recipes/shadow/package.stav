@@ -1,0 +1,24 @@
+package shadow {
+  version  = "1.0"
+  summary  = "A stand-in for newuidmap that reports its capabilities"
+  license  = [MIT-0]
+  variants = [static]
+
+  empty        = true
+  build custom {}
+  recipe_files = [./newuidmap.c]
+  strip        = false
+  split        = []
+
+  # The debug info would keep the path of the recipe source, which
+  # the build then reports as a leaked build path.
+  cflags       = ["-g0"]
+  caps         = { "usr/bin/newuidmap" = "cap_setuid=ep" }
+
+  phases {
+    install = """
+      mkdir -p "$DESTDIR/usr/bin"
+      $CC $CFLAGS $LDFLAGS -o "$DESTDIR/usr/bin/newuidmap" "$RECIPE/newuidmap.c"
+      """
+  }
+}

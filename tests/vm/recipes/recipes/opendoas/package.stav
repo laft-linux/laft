@@ -1,0 +1,25 @@
+package opendoas {
+  version  = "1.0"
+  summary  = "A stand-in for doas that runs a command as root"
+  license  = [MIT-0]
+  variants = [static]
+
+  empty        = true
+  build custom {}
+  recipe_files = [./doas.c]
+  strip        = false
+  split        = []
+
+  # The debug info would keep the path of the recipe source, which
+  # the build then reports as a leaked build path.
+  cflags       = ["-g0"]
+  setuid       = ["usr/bin/doas"]
+
+  phases {
+    install = """
+      mkdir -p "$DESTDIR/usr/bin"
+      $CC $CFLAGS $LDFLAGS -o "$DESTDIR/usr/bin/doas" "$RECIPE/doas.c"
+      chmod 4755 "$DESTDIR/usr/bin/doas"
+      """
+  }
+}

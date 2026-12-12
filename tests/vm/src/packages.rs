@@ -6,9 +6,11 @@
 //! tools. Their sources are pinned there by URL and SHA-256, and
 //! `laft-build` verifies every download before it uses it. The same recipes
 //! give `e2fsprogs`, a stand-in for e2fsck whose exit status a machine test
-//! chooses. The self-built system needs only busybox from there, for the
-//! installer, and publishes [`SELF_BUILT_PACKAGES`] from the packages the
-//! bootstrap made instead.
+//! chooses, and `opendoas`, `shadow` and `libcap`, stand-ins for `doas`,
+//! `newuidmap` and `getcap` whose privileges a machine test checks. The
+//! self-built system needs only busybox from there, for the installer, and
+//! publishes [`SELF_BUILT_PACKAGES`] from the packages the bootstrap made
+//! instead.
 //! Usable mode adds [`USABLE_PACKAGES`]. The Laft binaries are packaged from
 //! the static release build of this workspace.
 
@@ -26,12 +28,15 @@ use crate::system::{SELF_BUILT_PACKAGES, System, USABLE_PACKAGES};
 use crate::{Paths, Result, fail, run};
 
 /// The packages `laft-build` makes, in build order.
-const RECIPES: [&str; 5] = [
+const RECIPES: [&str; 8] = [
     "limine",
     "runit:static",
     "busybox:static",
     "linux",
     "e2fsprogs:static",
+    "opendoas:static",
+    "shadow:static",
+    "libcap:static",
 ];
 
 /// The Laft programs and where the `laft` package puts them.

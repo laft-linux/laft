@@ -329,6 +329,7 @@ fn an_unknown_scenario_is_refused_with_every_name() {
             "break-points",
             "fsck",
             "panic",
+            "privileges",
         ]
     );
 }
@@ -371,4 +372,14 @@ fn panic_run_alone_on_the_minimal_system() {
     );
     assert!(parse(&["--scenario", "panic", "--self-built", "packages"]).is_err());
     assert!(parse(&["--scenario", "panic", "--usable"]).is_err());
+}
+
+#[test]
+fn privileges_run_alone_on_the_minimal_system() {
+    assert_eq!(
+        parse(&["--scenario", "privileges", "--repeat", "2"]).unwrap(),
+        (false, System::Minimal, Scenario::Privileges, 2)
+    );
+    assert!(parse(&["--scenario", "privileges", "--self-built", "packages"]).is_err());
+    assert!(parse(&["--scenario", "privileges", "--usable"]).is_err());
 }
