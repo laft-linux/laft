@@ -21,7 +21,7 @@ successful run.
 
 Use --scenario to select one of baseline (the default), options,
 overlays, reset, fallback, fallback-reboot, boot-good, power-cut,
-post-switch-reset, esp-interrupt, kernel-live or kernel-live-reboot.
+post-switch-reset, esp-interrupt, kernel-live, kernel-live-reboot or root-wait.
 The --options and --overlays flags remain aliases. Only baseline supports
 --self-built and --usable.
 
@@ -201,6 +201,19 @@ driver must be unloaded at first and load by name from the new release's
 module tree. The test does not expect the carried old tree to disappear
 on reboot. Failed runs retain their disk copies and logs.
 
+Emergency shell without the root device
+
+    tests/vm/run --scenario root-wait
+
+installs the minimal system, then boots a copy of its disk and firmware
+variables with the root partition deleted from the partition table.
+laft-boot must give up on the root device after its default wait of 30
+seconds, list the devices it saw, with the EFI partition among them and no
+root partition, and start the emergency shell. No root filesystem is
+mounted there. Leaving the shell with exit repeats the wait and returns to
+the shell, and reboot -f ends the machine. Failed runs retain both copies
+and logs.
+
 Self-built system
 
     tests/vm/run --self-built ~/.cache/laft-bootstrap/build/out
@@ -287,8 +300,6 @@ tested here:
   drop to the emergency shell.
 - For images made by each mkfs tool, UUID probing finds the UUID that the
   filesystem's own tools report.
-- With the root disk detached, the shell appears after root_wait seconds
-  and lists the block devices seen.
 - After in-place fallback, a subsequent boot selects the previous good
   generation from the rewritten menu by default.
 - Cutting the power while laft-boot falls back, before the boot menu is

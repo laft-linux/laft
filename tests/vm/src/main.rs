@@ -53,6 +53,7 @@ mod packages;
 mod power_cut;
 mod qemu;
 mod reset;
+mod root_wait;
 mod system;
 mod usable;
 
@@ -230,6 +231,7 @@ enum Scenario {
     EspInterrupt,
     KernelLive,
     KernelLiveReboot,
+    RootWait,
 }
 
 fn options(arguments: Vec<String>) -> Result<(bool, System, Scenario, u32)> {
@@ -256,9 +258,10 @@ fn options(arguments: Vec<String>) -> Result<(bool, System, Scenario, u32)> {
                     Some("esp-interrupt") => Scenario::EspInterrupt,
                     Some("kernel-live") => Scenario::KernelLive,
                     Some("kernel-live-reboot") => Scenario::KernelLiveReboot,
+                    Some("root-wait") => Scenario::RootWait,
                     _ => {
                         return Err(fail(
-                            "--scenario requires baseline, options, overlays, reset, fallback, fallback-reboot, boot-good, power-cut, post-switch-reset, esp-interrupt, kernel-live or kernel-live-reboot",
+                            "--scenario requires baseline, options, overlays, reset, fallback, fallback-reboot, boot-good, power-cut, post-switch-reset, esp-interrupt, kernel-live, kernel-live-reboot or root-wait",
                         ));
                     }
                 });
@@ -309,6 +312,7 @@ fn options(arguments: Vec<String>) -> Result<(bool, System, Scenario, u32)> {
             Scenario::KernelLiveReboot => {
                 return Err(fail("the kernel-live-reboot scenario runs alone"));
             }
+            Scenario::RootWait => return Err(fail("the root-wait scenario runs alone")),
             Scenario::Baseline => {}
         }
     }
@@ -385,6 +389,7 @@ fn test(keep: bool, system: &System, scenario: Scenario, power_cuts: u32) -> Res
             &vars,
             scenario == Scenario::FallbackReboot,
         )?,
+        Scenario::RootWait => root_wait::boots(&paths, accel, &disk, &vars)?,
         Scenario::EspInterrupt => {
             esp_interrupt::boots(&paths, accel, &disk, &vars, &installer)?;
             let _ = fs::remove_file(&installer.initrd);

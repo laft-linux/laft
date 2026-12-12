@@ -302,3 +302,40 @@ fn live_kernel_reboot_runs_alone_on_the_minimal_system() {
     );
     assert!(parse(&["--scenario", "kernel-live-reboot", "--usable"]).is_err());
 }
+
+#[test]
+fn an_unknown_scenario_is_refused_with_every_name() {
+    let error = parse(&["--scenario", "no-such-scenario"]).unwrap_err();
+    let names = error
+        .strip_prefix("--scenario requires ")
+        .unwrap_or_default()
+        .replace(" or ", ", ");
+    assert_eq!(
+        names.split(", ").collect::<Vec<_>>(),
+        [
+            "baseline",
+            "options",
+            "overlays",
+            "reset",
+            "fallback",
+            "fallback-reboot",
+            "boot-good",
+            "power-cut",
+            "post-switch-reset",
+            "esp-interrupt",
+            "kernel-live",
+            "kernel-live-reboot",
+            "root-wait",
+        ]
+    );
+}
+
+#[test]
+fn root_wait_runs_alone_on_the_minimal_system() {
+    assert_eq!(
+        parse(&["--scenario", "root-wait", "--repeat", "2"]).unwrap(),
+        (false, System::Minimal, Scenario::RootWait, 2)
+    );
+    assert!(parse(&["--scenario", "root-wait", "--self-built", "packages"]).is_err());
+    assert!(parse(&["--scenario", "root-wait", "--usable"]).is_err());
+}
