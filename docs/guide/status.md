@@ -10,6 +10,8 @@
 
 <span class="works">works</span> **Boot counting and fallback.** New boot defaults are on trial, failed attempts are counted, and `laft-boot` falls back to the last good generation. The decisions are unit tested, including a power loss after every step of the fallback.
 
+<span class="works">works</span> **The emergency shell.** When `laft-boot` cannot find the root device, when the check of the root filesystem leaves errors for a person to repair, and at a break point, the machine stops at a shell on the console. Leaving the shell of a failed step retries it, and leaving it at a break point continues the boot. When the check reports that the machine must reboot, `laft-boot` reboots the machine instead. A panic of `laft-boot` opens the shell once and then reboots. The [virtual machine test](./try-it) checks each of these paths on a booted machine.
+
 <span class="works">works</span> **Crash safety.** Every transaction is journaled, and the tests interrupt transactions and live switches after every recorded step and check that recovery leaves a consistent system.
 
 <span class="works">works</span> **The configuration.** The whole schema described in the [reference](../reference/system) is checked, validated and turned into a generation: packages, alternatives, users and groups, files in `/etc`, kernel modules and sysctl settings, filesystems, swap, LUKS volumes, the boot loader and initramfs, services and gettys.
@@ -32,7 +34,7 @@ These exist and have unit or namespace tests, but have not yet been tested on a 
 
 - **Declared views and `laft-enter`.** Additional `/usr` trees and the setuid helper that enters them.
 - **Rescue.** `laft rescue` and `laft chroot` from a rescue system.
-- **LUKS, xfs, btrfs and f2fs roots** in `laft-boot`, and the emergency shell paths.
+- **LUKS, xfs, btrfs and f2fs roots** in `laft-boot`.
 - **The service catalog.** `std/services` declares `sshd`, `dbus`, `seatd`, `elogind`, `dhcpcd`, `iwd`, `chronyd` and `nftables`, but most of the packages behind them have no recipes yet.
 
 ## Planned
