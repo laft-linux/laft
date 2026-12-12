@@ -6,10 +6,10 @@
 //! first. Everything it downloads, builds and boots lives in
 //! `~/.cache/laft-vm`, and nothing needs root:
 //!
-//! 1. `laft-build` builds busybox, runit, the kernel and Limine from the
-//!    recipes in `tests/vm/recipes` in bootstrap mode, and the Laft
-//!    binaries are packaged as `laft`. `laft-repo` publishes them all as a
-//!    signed `file://` repository.
+//! 1. `laft-build` builds busybox, runit, the kernel, Limine and a
+//!    stand-in for e2fsck from the recipes in `tests/vm/recipes` in
+//!    bootstrap mode, and the Laft binaries are packaged as `laft`.
+//!    `laft-repo` publishes them all as a signed `file://` repository.
 //! 2. A GPT disk image gets an empty FAT32 EFI system partition and an
 //!    empty ext4 root, made with `sfdisk`, `mkfs.vfat`, `mkfs.ext4` and
 //!    `dd`.
@@ -45,6 +45,7 @@ mod cpio;
 mod disk;
 mod esp_interrupt;
 mod fallback;
+mod fsck;
 mod installer;
 mod kernel_live;
 mod offline;
@@ -234,6 +235,7 @@ enum Scenario {
     KernelLiveReboot,
     RootWait,
     BreakPoints,
+    Fsck,
 }
 
 fn options(arguments: Vec<String>) -> Result<(bool, System, Scenario, u32)> {
@@ -262,9 +264,10 @@ fn options(arguments: Vec<String>) -> Result<(bool, System, Scenario, u32)> {
                     Some("kernel-live-reboot") => Scenario::KernelLiveReboot,
                     Some("root-wait") => Scenario::RootWait,
                     Some("break-points") => Scenario::BreakPoints,
+                    Some("fsck") => Scenario::Fsck,
                     _ => {
                         return Err(fail(
-                            "--scenario requires baseline, options, overlays, reset, fallback, fallback-reboot, boot-good, power-cut, post-switch-reset, esp-interrupt, kernel-live, kernel-live-reboot, root-wait or break-points",
+                            "--scenario requires baseline, options, overlays, reset, fallback, fallback-reboot, boot-good, power-cut, post-switch-reset, esp-interrupt, kernel-live, kernel-live-reboot, root-wait, break-points or fsck",
                         ));
                     }
                 });
@@ -319,6 +322,7 @@ fn options(arguments: Vec<String>) -> Result<(bool, System, Scenario, u32)> {
             Scenario::BreakPoints => {
                 return Err(fail("the break-points scenario runs alone"));
             }
+            Scenario::Fsck => return Err(fail("the fsck scenario runs alone")),
             Scenario::Baseline => {}
         }
     }
@@ -399,6 +403,7 @@ fn test(keep: bool, system: &System, scenario: Scenario, power_cuts: u32) -> Res
             scenario == Scenario::FallbackReboot,
         )?,
         Scenario::RootWait => root_wait::boots(&paths, accel, &disk, &vars)?,
+        Scenario::Fsck => fsck::boots(&paths, accel, &disk, &vars)?,
         Scenario::EspInterrupt => {
             esp_interrupt::boots(&paths, accel, &disk, &vars, &installer)?;
             let _ = fs::remove_file(&installer.initrd);
@@ -449,6 +454,7 @@ fn install(
         fixture,
         copy_repo,
         scenario == Scenario::PostSwitchReset,
+        scenario == Scenario::Fsck,
     )?;
     let boot = Boot::Kernel {
         kernel: installer.kernel.clone(),

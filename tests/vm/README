@@ -21,8 +21,8 @@ successful run.
 
 Use --scenario to select one of baseline (the default), options,
 overlays, reset, fallback, fallback-reboot, boot-good, power-cut,
-post-switch-reset, esp-interrupt, kernel-live, kernel-live-reboot, root-wait
-or break-points.
+post-switch-reset, esp-interrupt, kernel-live, kernel-live-reboot, root-wait,
+break-points or fsck.
 The --options and --overlays flags remain aliases. Only baseline supports
 --self-built and --usable.
 
@@ -34,6 +34,7 @@ base disk and variables are kept.
 
 laft-build builds busybox, runit, the kernel and Limine in bootstrap mode
 from the recipes in recipes/, which pin every source by URL and SHA-256.
+The same recipes give e2fsprogs, a stand-in for e2fsck that has no source.
 The Laft binaries become the laft package, and laft-repo publishes all of
 them as a signed file:// repository. An installer machine boots the kernel
 directly, mounts the empty ext4 root and FAT32 EFI system partition of a
@@ -228,6 +229,25 @@ mounted on /newroot and the initramfs still the root filesystem. After
 exit, the first boot must load its modules, and both must switch to
 generation 1 and reach the login. Failed runs retain the copies and logs.
 
+Exit codes of the filesystem check
+
+    tests/vm/run --scenario fsck
+
+installs the minimal system with the check of the root filesystem turned
+on. A stand-in for e2fsck takes the exit status of each check from the
+file laft-vmtest-fsck on the EFI system partition, which it removes after
+it reads it. It starts three machines on a copy of the disk. The first
+logs in and puts status 2 into the file. The second must run the check,
+reboot on its own and run the check again in the next boot, which reaches
+the login and puts status 4 into the file. The third must report the
+errors with exit status 4, print the hint to run "/usr/bin/e2fsck
+/dev/vda2" to repair the filesystem manually, and start the emergency
+shell. The hinted command must run there, and leaving the shell must run
+the check again and reach the login. The warning of the needed reboot goes
+to the kernel log and does not appear on the console of this system, so
+the reboot itself is what the scenario checks. Failed runs retain the
+copies and logs.
+
 Self-built system
 
     tests/vm/run --self-built ~/.cache/laft-bootstrap/build/out
@@ -319,7 +339,6 @@ tested here:
 - Cutting the power while laft-boot falls back, before the boot menu is
   rewritten and again before boot.json is saved, still ends in the last
   good generation, with the failed one marked bad and one fallback event.
-- fsck exit code 2 reboots, and 4 drops to the shell with the repair hint.
 - A panic in laft-boot reaches the shell and then reboots.
 
 Each test builds a disk image in a temporary directory, writes the ESP and

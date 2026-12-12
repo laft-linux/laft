@@ -1,0 +1,20 @@
+package e2fsprogs {
+  version  = "1.0"
+  summary  = "A stand-in for e2fsck whose exit status the machine test chooses"
+  license  = [MIT-0]
+  variants = [static]
+
+  # The script has no source, and it runs in the initramfs, whose shell
+  # no payload ships.
+  empty        = true
+  build custom {}
+  recipe_files = [./e2fsck]
+  ignore_deps  = ["usr/bin/e2fsck"]
+  split        = []
+
+  phases {
+    install = """
+      install -Dm755 "$RECIPE/e2fsck" "$DESTDIR/usr/bin/e2fsck"
+      """
+  }
+}

@@ -327,6 +327,7 @@ fn an_unknown_scenario_is_refused_with_every_name() {
             "kernel-live-reboot",
             "root-wait",
             "break-points",
+            "fsck",
         ]
     );
 }
@@ -349,4 +350,14 @@ fn break_points_run_alone_on_the_minimal_system() {
     );
     assert!(parse(&["--scenario", "break-points", "--self-built", "packages"]).is_err());
     assert!(parse(&["--scenario", "break-points", "--usable"]).is_err());
+}
+
+#[test]
+fn fsck_run_alone_on_the_minimal_system() {
+    assert_eq!(
+        parse(&["--scenario", "fsck", "--repeat", "2"]).unwrap(),
+        (false, System::Minimal, Scenario::Fsck, 2)
+    );
+    assert!(parse(&["--scenario", "fsck", "--self-built", "packages"]).is_err());
+    assert!(parse(&["--scenario", "fsck", "--usable"]).is_err());
 }

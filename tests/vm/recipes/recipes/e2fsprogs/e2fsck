@@ -1,0 +1,17 @@
+#!/bin/sh
+# A stand-in for e2fsck. It prints its arguments and exits once with the
+# status stored in the marker on the EFI partition, then with 0.
+
+echo "laft-vmtest: e2fsck $*"
+mkdir -p /vmtest-esp
+if ! mount -t vfat /dev/vda1 /vmtest-esp; then
+  echo "laft-vmtest: e2fsck cannot mount the EFI partition"
+  exit 0
+fi
+status=$(cat /vmtest-esp/laft-vmtest-fsck 2>/dev/null)
+rm -f /vmtest-esp/laft-vmtest-fsck
+umount /vmtest-esp
+case "$status" in
+'' | *[!0-9]*) exit 0 ;;
+esac
+exit "$status"

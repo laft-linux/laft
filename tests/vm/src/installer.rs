@@ -80,14 +80,17 @@ pub(crate) struct Image {
 /// the packages, `laft`, the published repository at `/repo` and the
 /// configuration of `system` with `key` as the repository key. The kernel
 /// is the one the installed system boots. The quoted values `"@REPO_KEY@"`
-/// and, with a usable fixture, `"@SSH_KEY@"` are replaced. Comments in the
-/// configuration stay as they are. With `copy_repo`, the installer copies
-/// the repository onto the installed root, which the option scenario's
-/// second machine reads.
+/// and, with a usable fixture, `"@SSH_KEY@"` are replaced, which leaves
+/// every comment in place. With `copy_repo`, the installer copies the
+/// repository onto the installed root, which the option scenario's
+/// second machine reads. With `check_root`, the installed system checks its
+/// root filesystem with the stand-in for e2fsck, and the comment on that
+/// check changes with it.
 ///
 /// # Errors
 ///
-/// Fails when a package cannot be read or a file cannot be written.
+/// Fails when a package cannot be read, a file cannot be written, or the
+/// configuration lacks a line an edit replaces.
 pub(crate) fn prepare(
     paths: &Paths,
     key: &str,
@@ -95,6 +98,7 @@ pub(crate) fn prepare(
     fixture: Option<&crate::usable::Fixture>,
     copy_repo: bool,
     probe_recovery: bool,
+    check_root: bool,
 ) -> Result<Image> {
     let unpacked = paths.work.join("unpacked");
     let _ = fs::remove_dir_all(&unpacked);
@@ -176,6 +180,9 @@ pub(crate) fn prepare(
     }
     if probe_recovery {
         crate::power_cut::add_early_probe(&mut config)?;
+    }
+    if check_root {
+        crate::fsck::check_root(&mut config)?;
     }
     archive.add("system.stav", 0o644, Kind::File(config.into_bytes()));
     add_tree(&mut archive, &paths.www(), "repo")?;
