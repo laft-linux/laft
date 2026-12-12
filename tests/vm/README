@@ -243,10 +243,14 @@ the login and puts status 4 into the file. The third must report the
 errors with exit status 4, print the hint to run "/usr/bin/e2fsck
 /dev/vda2" to repair the filesystem manually, and start the emergency
 shell. The hinted command must run there, and leaving the shell must run
-the check again and reach the login. The warning of the needed reboot goes
-to the kernel log and does not appear on the console of this system, so
-the reboot itself is what the scenario checks. Failed runs retain the
-copies and logs.
+the check again and reach the login. The warning of the needed reboot
+neither appears on the console of this system nor reaches the kernel
+log. `quiet` hides warnings, and the kernel keeps ten records in quick
+succession from one open file of `/dev/kmsg` and drops the rest without
+an error to the writer, a budget that the records of the loaded modules
+have used up. Only the boot log at `/run/laft/boot.log` holds the
+warning, and the reboot discards it. The reboot itself is what the
+scenario checks. Failed runs retain the copies and logs.
 
 A panic of laft-boot
 
