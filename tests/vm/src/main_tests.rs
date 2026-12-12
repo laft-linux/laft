@@ -326,6 +326,7 @@ fn an_unknown_scenario_is_refused_with_every_name() {
             "kernel-live",
             "kernel-live-reboot",
             "root-wait",
+            "break-points",
         ]
     );
 }
@@ -338,4 +339,14 @@ fn root_wait_runs_alone_on_the_minimal_system() {
     );
     assert!(parse(&["--scenario", "root-wait", "--self-built", "packages"]).is_err());
     assert!(parse(&["--scenario", "root-wait", "--usable"]).is_err());
+}
+
+#[test]
+fn break_points_run_alone_on_the_minimal_system() {
+    assert_eq!(
+        parse(&["--scenario", "break-points", "--repeat", "2"]).unwrap(),
+        (false, System::Minimal, Scenario::BreakPoints, 2)
+    );
+    assert!(parse(&["--scenario", "break-points", "--self-built", "packages"]).is_err());
+    assert!(parse(&["--scenario", "break-points", "--usable"]).is_err());
 }

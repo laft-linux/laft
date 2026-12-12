@@ -21,7 +21,8 @@ successful run.
 
 Use --scenario to select one of baseline (the default), options,
 overlays, reset, fallback, fallback-reboot, boot-good, power-cut,
-post-switch-reset, esp-interrupt, kernel-live, kernel-live-reboot or root-wait.
+post-switch-reset, esp-interrupt, kernel-live, kernel-live-reboot, root-wait
+or break-points.
 The --options and --overlays flags remain aliases. Only baseline supports
 --self-built and --usable.
 
@@ -214,6 +215,19 @@ mounted there. Leaving the shell with exit repeats the wait and returns to
 the shell, and reboot -f ends the machine. Failed runs retain both copies
 and logs.
 
+Break points of laft-boot
+
+    tests/vm/run --scenario break-points
+
+installs the minimal system, then boots a copy of its disk twice. Before
+each boot, the installer kernel adds one break point to the kernel
+command line of the menu entry. With laft.break=premount, laft-boot must
+start the emergency shell before it loads any module and mounts the
+root. With laft.break=preswitch, the shell must start with the root
+mounted on /newroot and the initramfs still the root filesystem. After
+exit, the first boot must load its modules, and both must switch to
+generation 1 and reach the login. Failed runs retain the copies and logs.
+
 Self-built system
 
     tests/vm/run --self-built ~/.cache/laft-bootstrap/build/out
@@ -305,8 +319,6 @@ tested here:
 - Cutting the power while laft-boot falls back, before the boot menu is
   rewritten and again before boot.json is saved, still ends in the last
   good generation, with the failed one marked bad and one fallback event.
-- laft.break=premount and laft.break=preswitch reach the shell, and
-  leaving it continues the boot.
 - fsck exit code 2 reboots, and 4 drops to the shell with the repair hint.
 - A panic in laft-boot reaches the shell and then reboots.
 

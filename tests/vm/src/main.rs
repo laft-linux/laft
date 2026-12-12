@@ -40,6 +40,7 @@
 
 #![forbid(unsafe_code)]
 
+mod break_points;
 mod cpio;
 mod disk;
 mod esp_interrupt;
@@ -232,6 +233,7 @@ enum Scenario {
     KernelLive,
     KernelLiveReboot,
     RootWait,
+    BreakPoints,
 }
 
 fn options(arguments: Vec<String>) -> Result<(bool, System, Scenario, u32)> {
@@ -259,9 +261,10 @@ fn options(arguments: Vec<String>) -> Result<(bool, System, Scenario, u32)> {
                     Some("kernel-live") => Scenario::KernelLive,
                     Some("kernel-live-reboot") => Scenario::KernelLiveReboot,
                     Some("root-wait") => Scenario::RootWait,
+                    Some("break-points") => Scenario::BreakPoints,
                     _ => {
                         return Err(fail(
-                            "--scenario requires baseline, options, overlays, reset, fallback, fallback-reboot, boot-good, power-cut, post-switch-reset, esp-interrupt, kernel-live, kernel-live-reboot or root-wait",
+                            "--scenario requires baseline, options, overlays, reset, fallback, fallback-reboot, boot-good, power-cut, post-switch-reset, esp-interrupt, kernel-live, kernel-live-reboot, root-wait or break-points",
                         ));
                     }
                 });
@@ -313,6 +316,9 @@ fn options(arguments: Vec<String>) -> Result<(bool, System, Scenario, u32)> {
                 return Err(fail("the kernel-live-reboot scenario runs alone"));
             }
             Scenario::RootWait => return Err(fail("the root-wait scenario runs alone")),
+            Scenario::BreakPoints => {
+                return Err(fail("the break-points scenario runs alone"));
+            }
             Scenario::Baseline => {}
         }
     }
@@ -360,7 +366,10 @@ fn test(keep: bool, system: &System, scenario: Scenario, power_cuts: u32) -> Res
         fixture.as_ref(),
         scenario,
     )?;
-    if !matches!(scenario, Scenario::Reset | Scenario::EspInterrupt) {
+    if !matches!(
+        scenario,
+        Scenario::Reset | Scenario::EspInterrupt | Scenario::BreakPoints
+    ) {
         let _ = fs::remove_file(&installer.initrd);
     }
     let vars = paths.work.join("vars.fd");
@@ -392,6 +401,10 @@ fn test(keep: bool, system: &System, scenario: Scenario, power_cuts: u32) -> Res
         Scenario::RootWait => root_wait::boots(&paths, accel, &disk, &vars)?,
         Scenario::EspInterrupt => {
             esp_interrupt::boots(&paths, accel, &disk, &vars, &installer)?;
+            let _ = fs::remove_file(&installer.initrd);
+        }
+        Scenario::BreakPoints => {
+            break_points::boots(&paths, accel, &disk, &vars, &installer)?;
             let _ = fs::remove_file(&installer.initrd);
         }
         Scenario::Reset => {
@@ -511,6 +524,19 @@ pub(crate) fn login(machine: &mut Machine) -> Result<()> {
     // command waits for the prompt.
     machine.expect("the shell prompt", "# ")?;
     shell(machine, "true").map(|_| ())
+}
+
+/// Waits until the emergency shell of `laft-boot` prints its prompt.
+pub(crate) fn emergency_shell(machine: &mut Machine) -> Result<()> {
+    machine.expect(
+        "the emergency shell is announced",
+        "laft-boot: emergency shell.",
+    )?;
+    machine.expect(
+        "the retry and reboot hint",
+        "laft-boot: type \"exit\" to retry the failed step, or \"reboot -f\" to reboot.",
+    )?;
+    machine.expect("the emergency shell prompt", "(laft-boot) # ")
 }
 
 /// Runs `command` in the root shell and returns what it printed.

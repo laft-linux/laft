@@ -6,10 +6,7 @@ use std::time::{Duration, Instant};
 
 use crate::power_cut::{copy, remove};
 use crate::qemu::Accel;
-use crate::{Paths, Result, check, check_absent, fail, run, shell, start};
-
-/// The prompt of the emergency shell.
-const PROMPT: &str = "(laft-boot) # ";
+use crate::{Paths, Result, check, check_absent, emergency_shell, fail, run, shell, start};
 
 /// The default wait of `laft-boot` for the root device, used when neither
 /// the system configuration nor the kernel command line sets it.
@@ -48,11 +45,8 @@ pub(crate) fn boots(paths: &Paths, accel: Accel, disk: &Path, vars: &Path) -> Re
         ROOT_WAIT.as_secs()
     );
     machine.expect("the wait for the root device times out", &timed_out)?;
-    let listing_from = machine.position();
-    machine.expect(
-        "the emergency shell is announced",
-        "laft-boot: emergency shell.",
-    )?;
+    let listed = machine.position();
+    emergency_shell(&mut machine)?;
     let waited = started.elapsed();
     let latest = ROOT_WAIT + LATE * accel.slowdown();
     if !(ROOT_WAIT - EARLY..=latest).contains(&waited) {
@@ -63,25 +57,21 @@ pub(crate) fn boots(paths: &Paths, accel: Accel, disk: &Path, vars: &Path) -> Re
     }
     eprintln!("laft-vmtest: ok: the shell came {waited:?} after Limine loaded the kernel");
 
-    let listing = machine.printed(listing_from, machine.position());
-    let devices = listing
-        .split_once("block devices seen:")
-        .ok_or_else(|| fail(format!("the devices seen are not listed in:\n{listing}")))?
-        .1;
-    let lines = devices.split_whitespace().collect::<Vec<_>>().join(" ");
+    let printed = machine.printed(listed, machine.position());
+    let words = printed.split_whitespace().collect::<Vec<_>>().join(" ");
+    check(
+        "the devices seen are listed",
+        &printed,
+        "block devices seen:",
+    )?;
     check(
         "the disk is listed without a filesystem",
-        &lines,
+        &words,
         "vda (no filesystem)",
     )?;
-    check("the EFI partition is listed as vfat", &lines, "vda1 vfat")?;
-    check_absent("the deleted root partition is not listed", devices, "vda2")?;
+    check("the EFI partition is listed as vfat", &words, "vda1 vfat")?;
+    check_absent("the deleted root partition is not listed", &printed, "vda2")?;
 
-    machine.expect(
-        "the retry and reboot hint",
-        "laft-boot: type \"exit\" to retry the failed step, or \"reboot -f\" to reboot.",
-    )?;
-    machine.expect("the shell prompt", PROMPT)?;
     let mounts = shell(&mut machine, "cat /proc/mounts")?;
     check(
         "the mount table is readable in the shell",
@@ -94,10 +84,9 @@ pub(crate) fn boots(paths: &Paths, accel: Accel, disk: &Path, vars: &Path) -> Re
         " /newroot ",
     )?;
 
-    machine.expect("the shell prompt returns", PROMPT)?;
     machine.send("exit\r")?;
     machine.expect("leaving the shell retries the wait", &timed_out)?;
-    machine.expect("the shell returns after the retried wait", PROMPT)?;
+    emergency_shell(&mut machine)?;
 
     machine.send("reboot -f\r")?;
     let status = machine.wait()?;
