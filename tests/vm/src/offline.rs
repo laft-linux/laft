@@ -142,7 +142,7 @@ impl<'a> Disk<'a> {
         )?;
         let status = machine.wait()?;
         let output = machine.transcript();
-        let result = output.lines().find_map(|line| line.strip_prefix(DONE));
+        let result = reported(&output);
         if !status.success() || result != Some("0") {
             return Err(fail(format!(
                 "{name}: guest status {result:?}, QEMU {status}, see {}",
@@ -152,6 +152,15 @@ impl<'a> Disk<'a> {
         fs::remove_file(&initrd).map_err(|e| fail(format!("{}: {e}", initrd.display())))?;
         Ok(output)
     }
+}
+
+/// The status the offline init reported, or `None` when it did not. The
+/// status can share its line with the last message of the firmware, which
+/// can end without a newline.
+fn reported(output: &str) -> Option<&str> {
+    output
+        .lines()
+        .find_map(|line| line.split_once(DONE).map(|(_, status)| status))
 }
 
 fn decode(output: &str, name: &str) -> Result<Vec<u8>> {
@@ -165,3 +174,7 @@ fn decode(output: &str, name: &str) -> Result<Vec<u8>> {
         .map(|byte| u8::from_str_radix(byte, 16).map_err(|e| fail(format!("offline {name}: {e}"))))
         .collect()
 }
+
+#[cfg(test)]
+#[path = "offline_tests.rs"]
+mod tests;
