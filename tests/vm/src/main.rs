@@ -52,6 +52,7 @@ mod offline;
 mod options;
 mod overlays;
 mod packages;
+mod panic;
 mod power_cut;
 mod qemu;
 mod reset;
@@ -236,6 +237,7 @@ enum Scenario {
     RootWait,
     BreakPoints,
     Fsck,
+    Panic,
 }
 
 fn options(arguments: Vec<String>) -> Result<(bool, System, Scenario, u32)> {
@@ -265,9 +267,10 @@ fn options(arguments: Vec<String>) -> Result<(bool, System, Scenario, u32)> {
                     Some("root-wait") => Scenario::RootWait,
                     Some("break-points") => Scenario::BreakPoints,
                     Some("fsck") => Scenario::Fsck,
+                    Some("panic") => Scenario::Panic,
                     _ => {
                         return Err(fail(
-                            "--scenario requires baseline, options, overlays, reset, fallback, fallback-reboot, boot-good, power-cut, post-switch-reset, esp-interrupt, kernel-live, kernel-live-reboot, root-wait, break-points or fsck",
+                            "--scenario requires baseline, options, overlays, reset, fallback, fallback-reboot, boot-good, power-cut, post-switch-reset, esp-interrupt, kernel-live, kernel-live-reboot, root-wait, break-points, fsck or panic",
                         ));
                     }
                 });
@@ -323,6 +326,7 @@ fn options(arguments: Vec<String>) -> Result<(bool, System, Scenario, u32)> {
                 return Err(fail("the break-points scenario runs alone"));
             }
             Scenario::Fsck => return Err(fail("the fsck scenario runs alone")),
+            Scenario::Panic => return Err(fail("the panic scenario runs alone")),
             Scenario::Baseline => {}
         }
     }
@@ -372,7 +376,7 @@ fn test(keep: bool, system: &System, scenario: Scenario, power_cuts: u32) -> Res
     )?;
     if !matches!(
         scenario,
-        Scenario::Reset | Scenario::EspInterrupt | Scenario::BreakPoints
+        Scenario::Reset | Scenario::EspInterrupt | Scenario::BreakPoints | Scenario::Panic
     ) {
         let _ = fs::remove_file(&installer.initrd);
     }
@@ -410,6 +414,10 @@ fn test(keep: bool, system: &System, scenario: Scenario, power_cuts: u32) -> Res
         }
         Scenario::BreakPoints => {
             break_points::boots(&paths, accel, &disk, &vars, &installer)?;
+            let _ = fs::remove_file(&installer.initrd);
+        }
+        Scenario::Panic => {
+            panic::boots(&paths, accel, &disk, &vars, &installer)?;
             let _ = fs::remove_file(&installer.initrd);
         }
         Scenario::Reset => {

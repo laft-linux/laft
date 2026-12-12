@@ -22,7 +22,7 @@ successful run.
 Use --scenario to select one of baseline (the default), options,
 overlays, reset, fallback, fallback-reboot, boot-good, power-cut,
 post-switch-reset, esp-interrupt, kernel-live, kernel-live-reboot, root-wait,
-break-points or fsck.
+break-points, fsck or panic.
 The --options and --overlays flags remain aliases. Only baseline supports
 --self-built and --usable.
 
@@ -248,6 +248,18 @@ to the kernel log and does not appear on the console of this system, so
 the reboot itself is what the scenario checks. Failed runs retain the
 copies and logs.
 
+A panic of laft-boot
+
+    tests/vm/run --scenario panic
+
+installs the minimal system, then boots a copy of its disk with
+laft.test.panic on the kernel command line of the menu entry. laft-boot must
+report the panic with its message on the console and start the emergency
+shell, where a command must run. Leaving the shell must make laft-boot
+reboot the machine. The menu entry keeps the parameter, so the next boot
+must report the panic and start the shell again, and the test stops the
+machine there. Failed runs retain the copies and logs.
+
 Self-built system
 
     tests/vm/run --self-built ~/.cache/laft-bootstrap/build/out
@@ -339,7 +351,6 @@ tested here:
 - Cutting the power while laft-boot falls back, before the boot menu is
   rewritten and again before boot.json is saved, still ends in the last
   good generation, with the failed one marked bad and one fallback event.
-- A panic in laft-boot reaches the shell and then reboots.
 
 Each test builds a disk image in a temporary directory, writes the ESP and
 the root from a Laft generation, boots it with QEMU and OVMF, and drives

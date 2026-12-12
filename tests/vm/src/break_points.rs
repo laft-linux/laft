@@ -6,9 +6,7 @@ use crate::installer::Image;
 use crate::offline::Disk;
 use crate::power_cut::{copy, remove};
 use crate::qemu::{Accel, Machine};
-use crate::{
-    Paths, Result, check, check_absent, emergency_shell, fail, login, power_off, shell, start,
-};
+use crate::{Paths, Result, check, check_absent, emergency_shell, login, power_off, shell, start};
 
 /// Boots a copy of the installed disk twice, with one break point on the
 /// kernel command line of its menu entry each time. Every break point
@@ -82,15 +80,7 @@ fn shell_at(
     menu: &str,
     point: &str,
 ) -> Result<Machine> {
-    let edited = menu.replacen(
-        "\n    cmdline: ",
-        &format!("\n    cmdline: laft.break={point} "),
-        1,
-    );
-    if edited == menu {
-        return Err(fail("offline limine.conf lacks the kernel command line"));
-    }
-    offline.write_menu(&edited)?;
+    offline.write_menu_with_parameter(menu, &format!("laft.break={point}"))?;
     let mut machine = start(
         paths,
         accel,

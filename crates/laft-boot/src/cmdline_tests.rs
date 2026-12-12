@@ -4,7 +4,8 @@ use super::Cmdline;
 fn laft_parameters_are_collected_and_others_skipped() {
     let cmdline = Cmdline::parse(
         "BOOT_IMAGE=/vmlinuz laft.gen=42 quiet loglevel=3 laft.break=premount \
-         laft.break=preswitch laft.init=/usr/bin/sh laft.notries laft.rootwait=90 laft.debug\n",
+         laft.break=preswitch laft.init=/usr/bin/sh laft.notries laft.rootwait=90 laft.debug \
+         laft.test.panic\n",
     );
     assert_eq!(
         cmdline,
@@ -16,6 +17,7 @@ fn laft_parameters_are_collected_and_others_skipped() {
             notries: true,
             rootwait: Some(90),
             debug: true,
+            test_panic: true,
             warnings: vec![],
         }
     );

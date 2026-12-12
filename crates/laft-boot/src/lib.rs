@@ -38,6 +38,12 @@ pub use log::console;
 /// Runs the whole boot as PID 1 and executes the chosen generation's init.
 /// It never returns, because PID 1 must not exit. A panic drops to the
 /// emergency shell and then reboots the machine.
+///
+/// # Panics
+///
+/// With `laft.test.panic` on the kernel command line, right after the
+/// command line is read. The hook turns this panic into the emergency shell
+/// and a reboot like any other.
 pub fn run() -> ! {
     std::panic::set_hook(Box::new(shell::on_panic));
     boot::run()

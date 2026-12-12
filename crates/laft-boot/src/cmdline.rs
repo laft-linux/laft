@@ -21,6 +21,10 @@ pub(crate) struct Cmdline {
     pub(crate) rootwait: Option<u64>,
     /// Whether `laft.debug` sends progress messages to the console.
     pub(crate) debug: bool,
+    /// Whether `laft.test.panic` makes the boot panic right after the
+    /// command line is read, which the machine test uses to reach the panic
+    /// hook.
+    pub(crate) test_panic: bool,
     /// Problems with `laft.*` parameters that were ignored.
     pub(crate) warnings: Vec<String>,
 }
@@ -65,6 +69,7 @@ impl Cmdline {
                 None => self.ignore(param, "the wait is not a number of seconds"),
             },
             ("laft.debug", None) => self.debug = true,
+            ("laft.test.panic", None) => self.test_panic = true,
             _ => self.ignore(param, "unknown parameter"),
         }
     }

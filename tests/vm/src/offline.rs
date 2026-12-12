@@ -102,6 +102,26 @@ impl<'a> Disk<'a> {
         self.run("offline-write", Some(menu)).map(|_| ())
     }
 
+    /// Puts `parameter` in front of the kernel command line of the first
+    /// menu entry in `menu`, and replaces the menu on the ESP with the
+    /// result.
+    ///
+    /// # Errors
+    ///
+    /// Fails if `menu` has no kernel command line to edit, or if the ESP
+    /// cannot be written or unmounted.
+    pub(crate) fn write_menu_with_parameter(&self, menu: &str, parameter: &str) -> Result<()> {
+        let edited = menu.replacen(
+            "\n    cmdline: ",
+            &format!("\n    cmdline: {parameter} "),
+            1,
+        );
+        if edited == menu {
+            return Err(fail("offline limine.conf lacks the kernel command line"));
+        }
+        self.write_menu(&edited)
+    }
+
     fn run(&self, name: &str, menu: Option<&str>) -> Result<String> {
         // A second newc archive supplies rdinit and its input without letting
         // menu text become shell input or running the installer's usual init.

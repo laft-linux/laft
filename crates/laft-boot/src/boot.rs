@@ -62,6 +62,9 @@ pub(crate) fn run() -> ! {
     };
     boot.mount_kernel_filesystems();
     boot.read_cmdline();
+    if boot.cmdline.test_panic {
+        panic!("laft.test.panic is on the kernel command line");
+    }
     let config = boot.retry(Boot::read_config);
     boot.shell = config.shell;
     if boot.cmdline.break_premount {

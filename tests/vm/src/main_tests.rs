@@ -328,6 +328,7 @@ fn an_unknown_scenario_is_refused_with_every_name() {
             "root-wait",
             "break-points",
             "fsck",
+            "panic",
         ]
     );
 }
@@ -360,4 +361,14 @@ fn fsck_run_alone_on_the_minimal_system() {
     );
     assert!(parse(&["--scenario", "fsck", "--self-built", "packages"]).is_err());
     assert!(parse(&["--scenario", "fsck", "--usable"]).is_err());
+}
+
+#[test]
+fn panic_run_alone_on_the_minimal_system() {
+    assert_eq!(
+        parse(&["--scenario", "panic", "--repeat", "2"]).unwrap(),
+        (false, System::Minimal, Scenario::Panic, 2)
+    );
+    assert!(parse(&["--scenario", "panic", "--self-built", "packages"]).is_err());
+    assert!(parse(&["--scenario", "panic", "--usable"]).is_err());
 }
