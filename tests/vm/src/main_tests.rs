@@ -332,6 +332,7 @@ fn an_unknown_scenario_is_refused_with_every_name() {
             "privileges",
             "views",
             "records",
+            "keeps",
         ]
     );
 }
@@ -404,4 +405,14 @@ fn records_run_alone_on_the_minimal_system() {
     );
     assert!(parse(&["--scenario", "records", "--self-built", "packages"]).is_err());
     assert!(parse(&["--scenario", "records", "--usable"]).is_err());
+}
+
+#[test]
+fn keeps_run_alone_on_the_minimal_system() {
+    assert_eq!(
+        parse(&["--scenario", "keeps", "--repeat", "2"]).unwrap(),
+        (false, System::Minimal, Scenario::Keeps, 2)
+    );
+    assert!(parse(&["--scenario", "keeps", "--self-built", "packages"]).is_err());
+    assert!(parse(&["--scenario", "keeps", "--usable"]).is_err());
 }

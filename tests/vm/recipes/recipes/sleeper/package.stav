@@ -1,0 +1,29 @@
+package sleeper {
+  version  = "1.0"
+  summary  = "A stand-in for a program that maps a library and runs for long"
+  license  = [MIT-0]
+  variants = [static]
+
+  empty        = true
+  build custom {}
+  recipe_files = [./sleeper.c]
+  strip        = false
+  split        = []
+
+  # The debug info would keep the path of the recipe source, which
+  # the build then reports as a leaked build path.
+  cflags       = ["-g0"]
+
+  phases {
+    # A static build installs into the musl sysroot, from which only
+    # usr/bin and a few directories of usr/share move into their places
+    # in the package, so the file the program maps goes into the output
+    # directory. It is text, because the payload of a static build holds
+    # no shared object.
+    install = """
+      mkdir -p "$DESTDIR/usr/bin" "$OUT/usr/lib"
+      $CC $CFLAGS $LDFLAGS -o "$DESTDIR/usr/bin/sleeper" "$RECIPE/sleeper.c"
+      printf '%s\n' "laft-vmtest: sleeper library" > "$OUT/usr/lib/sleeper.txt"
+      """
+  }
+}

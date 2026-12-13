@@ -10,7 +10,8 @@
 //! for `doas`, `newuidmap`, `getcap` and `linux-pam` whose privileges and
 //! versions machine tests check. `evil-so` holds a shared library that
 //! marks the process loading it, as text, because a static build ships no
-//! shared object. The overlay `tests/vm/overlays/pam-next` holds a second
+//! shared object. `sleeper` maps a file of its package and runs for long.
+//! The overlay `tests/vm/overlays/pam-next` holds a second
 //! version of the stand-in for `linux-pam`. The self-built
 //! system needs only busybox from there, for the installer, and
 //! publishes [`SELF_BUILT_PACKAGES`] from the packages the bootstrap made
@@ -32,7 +33,7 @@ use crate::system::{SELF_BUILT_PACKAGES, System, USABLE_PACKAGES};
 use crate::{Paths, Result, fail, run};
 
 /// The packages `laft-build` makes, in build order.
-const RECIPES: [&str; 10] = [
+const RECIPES: [&str; 11] = [
     "limine",
     "runit:static",
     "busybox:static",
@@ -43,6 +44,7 @@ const RECIPES: [&str; 10] = [
     "libcap:static",
     "linux-pam:static",
     "evil-so:static",
+    "sleeper:static",
 ];
 
 /// The Laft programs and where the `laft` package puts them.

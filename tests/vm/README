@@ -22,7 +22,7 @@ successful run.
 Use --scenario to select one of baseline (the default), options,
 overlays, reset, fallback, fallback-reboot, boot-good, power-cut,
 post-switch-reset, esp-interrupt, kernel-live, kernel-live-reboot, root-wait,
-break-points, fsck, panic, privileges, views or records.
+break-points, fsck, panic, privileges, views, records or keeps.
 The --options and --overlays flags remain aliases. Only baseline supports
 --self-built and --usable.
 
@@ -37,8 +37,9 @@ from the recipes in recipes/, which pin every source by URL and SHA-256.
 The same recipes give e2fsprogs, a stand-in for e2fsck that has no source,
 opendoas, shadow and libcap, stand-ins for doas, newuidmap and getcap that
 are compiled from one C file each, linux-pam, a stand-in for linux-pam
-that is one shell script, and evil-so, a shared library that marks the
-process loading it. The overlay pam-next under overlays/ holds a
+that is one shell script, evil-so, a shared library that marks the
+process loading it, and sleeper, a stand-in for a program that maps a
+library and runs for long. The overlay pam-next under overlays/ holds a
 second version of the stand-in for linux-pam.
 The Laft binaries become the laft package, and laft-repo publishes all of
 them as a signed file:// repository. An installer machine boots the kernel
@@ -351,6 +352,34 @@ keeps version 1 while the session runs and while a background process
 that inherited the session's descriptor of view.json outlives it, and
 removes it once that process ended. The console log is records.log.
 
+Keeps on a booted machine
+
+    tests/vm/run --scenario keeps [--keep]
+
+installs the minimal system with a copy of the repository, which serves
+sleeper, a stand-in for a program of a dynamic system. The program maps
+a file of its package the way such a program maps its libraries, then
+runs for long. The file is text in usr/lib, where the libraries of a
+dynamic system lie, because a static build ships no shared object and no
+program of the system could load one. The machine boots once and logs
+in. The test reads the 22 kernel settings of the base part from
+/proc/sys, and each shows the value the base part lists. Root writes
+nameserver 192.0.2.1 into /etc/resolv.conf, which the system does not
+manage. An apply whose generation manages the file stops with status 6,
+names the file and names --adopt, and leaves the active and the booted
+generation, the generation the boot menu boots by default and the file
+as they were. The same apply with --adopt /etc/resolv.conf succeeds:
+/etc/resolv.conf is then a link to /etc/static/resolv.conf with the text
+of the configuration, and /etc/resolv.conf.laft-orig holds what root
+wrote. An apply adds sleeper, and the package is in the store. The test
+starts the program from the active generation and records that
+generation. An apply removes the package. laft gc with a policy that
+keeps only the active generation beside the booted one deletes the
+recorded generation and the package, and the directories of both are
+gone. The program still runs, the kernel names its program and the file
+it mapped as deleted, and the file still reads its text through
+/proc/<pid>/map_files. The console log is keeps.log.
+
 Self-built system
 
     tests/vm/run --self-built ~/.cache/laft-bootstrap/build/out
@@ -503,9 +532,6 @@ here:
 - laft rollback restores the previous generation's packages, /etc and
   services, and the next boot uses it. laft switch <N> --boot only
   changes the default.
-- An unmanaged /etc/resolv.conf that the new generation manages stops
-  laft apply with status 6 before anything changes, and --adopt moves it
-  aside.
 - laft boot mark-good, run by the boot-complete service, and laft
   activate --boot, run by the laft-activate early service, write
   /laft/state through the worker while /laft is read-only.

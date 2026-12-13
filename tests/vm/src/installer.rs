@@ -91,7 +91,9 @@ pub(crate) struct Image {
 /// The views scenario adds the stand-ins for `doas` and `linux-pam`, three
 /// users and the views `dev` and `pam-next`. The records scenario adds
 /// the stand-ins for `doas` and `linux-pam`, the package with the shared
-/// library, and the user `dev`, and keeps a copy of the repository.
+/// library, and the user `dev`, and keeps a copy of the repository. The
+/// keeps scenario changes nothing else and keeps a copy of the repository,
+/// for the apply that adds a package.
 ///
 /// # Errors
 ///
@@ -116,6 +118,7 @@ pub(crate) fn prepare(
             | Scenario::KernelLive
             | Scenario::KernelLiveReboot
             | Scenario::Records
+            | Scenario::Keeps
     );
     let unpacked = paths.work.join("unpacked");
     let _ = fs::remove_dir_all(&unpacked);

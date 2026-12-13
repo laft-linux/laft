@@ -7,8 +7,9 @@
 //! `~/.cache/laft-vm`, and nothing needs root:
 //!
 //! 1. `laft-build` builds busybox, runit, the kernel, Limine, stand-ins
-//!    for e2fsck, doas, newuidmap, getcap and linux-pam, and a shared
-//!    library that marks the process loading it, from the recipes in
+//!    for e2fsck, doas, newuidmap, getcap and linux-pam, a shared library
+//!    that marks the process loading it and a program that maps a file of
+//!    its package and runs for long, from the recipes in
 //!    `tests/vm/recipes` in bootstrap mode, and the Laft binaries are
 //!    packaged as `laft`.
 //!    `laft-repo` publishes them all as a signed `file://` repository.
@@ -49,6 +50,7 @@ mod esp_interrupt;
 mod fallback;
 mod fsck;
 mod installer;
+mod keeps;
 mod kernel_live;
 mod offline;
 mod options;
@@ -260,6 +262,7 @@ pub(crate) enum Scenario {
     Privileges,
     Views,
     Records,
+    Keeps,
 }
 
 fn options(arguments: Vec<String>) -> Result<(bool, System, Scenario, u32)> {
@@ -293,9 +296,10 @@ fn options(arguments: Vec<String>) -> Result<(bool, System, Scenario, u32)> {
                     Some("privileges") => Scenario::Privileges,
                     Some("views") => Scenario::Views,
                     Some("records") => Scenario::Records,
+                    Some("keeps") => Scenario::Keeps,
                     _ => {
                         return Err(fail(
-                            "--scenario requires baseline, options, overlays, reset, fallback, fallback-reboot, boot-good, power-cut, post-switch-reset, esp-interrupt, kernel-live, kernel-live-reboot, root-wait, break-points, fsck, panic, privileges, views or records",
+                            "--scenario requires baseline, options, overlays, reset, fallback, fallback-reboot, boot-good, power-cut, post-switch-reset, esp-interrupt, kernel-live, kernel-live-reboot, root-wait, break-points, fsck, panic, privileges, views, records or keeps",
                         ));
                     }
                 });
@@ -357,6 +361,7 @@ fn options(arguments: Vec<String>) -> Result<(bool, System, Scenario, u32)> {
             }
             Scenario::Views => return Err(fail("the views scenario runs alone")),
             Scenario::Records => return Err(fail("the records scenario runs alone")),
+            Scenario::Keeps => return Err(fail("the keeps scenario runs alone")),
             Scenario::Baseline => {}
         }
     }
@@ -441,6 +446,7 @@ fn test(keep: bool, system: &System, scenario: Scenario, power_cuts: u32) -> Res
         Scenario::Privileges => privileges::boots(&paths, accel, &disk, &vars)?,
         Scenario::Views => views::boots(&paths, accel, &disk, &vars)?,
         Scenario::Records => records::boots(&paths, accel, &disk, &vars)?,
+        Scenario::Keeps => keeps::boots(&paths, accel, &disk, &vars)?,
         Scenario::EspInterrupt => {
             esp_interrupt::boots(&paths, accel, &disk, &vars, &installer)?;
             let _ = fs::remove_file(&installer.initrd);
