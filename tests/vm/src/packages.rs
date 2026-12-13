@@ -6,9 +6,11 @@
 //! tools. Their sources are pinned there by URL and SHA-256, and
 //! `laft-build` verifies every download before it uses it. The same recipes
 //! give `e2fsprogs`, a stand-in for e2fsck whose exit status a machine test
-//! chooses, and `opendoas`, `shadow` and `libcap`, stand-ins for `doas`,
-//! `newuidmap` and `getcap` whose privileges a machine test checks. The
-//! self-built system needs only busybox from there, for the installer, and
+//! chooses, and `opendoas`, `shadow`, `libcap` and `linux-pam`, stand-ins
+//! for `doas`, `newuidmap`, `getcap` and `linux-pam` whose privileges and
+//! versions machine tests check. The overlay `tests/vm/overlays/pam-next`
+//! holds a second version of the stand-in for `linux-pam`. The self-built
+//! system needs only busybox from there, for the installer, and
 //! publishes [`SELF_BUILT_PACKAGES`] from the packages the bootstrap made
 //! instead.
 //! Usable mode adds [`USABLE_PACKAGES`]. The Laft binaries are packaged from
@@ -28,7 +30,7 @@ use crate::system::{SELF_BUILT_PACKAGES, System, USABLE_PACKAGES};
 use crate::{Paths, Result, fail, run};
 
 /// The packages `laft-build` makes, in build order.
-const RECIPES: [&str; 8] = [
+const RECIPES: [&str; 9] = [
     "limine",
     "runit:static",
     "busybox:static",
@@ -37,6 +39,7 @@ const RECIPES: [&str; 8] = [
     "opendoas:static",
     "shadow:static",
     "libcap:static",
+    "linux-pam:static",
 ];
 
 /// The Laft programs and where the `laft` package puts them.
@@ -54,8 +57,10 @@ const CROSS_TOOLS: [&str; 12] = [
 ];
 
 /// Builds the packages of `system` and publishes them as a signed
-/// repository in `www`. Includes the second fixture kernel when requested.
-/// Returns the public key line of the repository.
+/// repository in `www`. The minimal system also gets the version of the
+/// stand-in for `linux-pam` that the overlay `pam-next` holds, and the
+/// second fixture kernel when `next_kernel` is set. Returns the public key
+/// line of the repository.
 ///
 /// # Errors
 ///
@@ -84,6 +89,24 @@ pub(crate) fn build(paths: &Paths, system: &System, next_kernel: bool) -> Result
     let next_out = if next_kernel {
         let root = paths.cache.join("next-kernel-root");
         build(&root, &["linux-next"])?;
+        Some(root.join("out"))
+    } else {
+        None
+    };
+    let pam_out = if system.self_built().is_none() {
+        let root = paths.cache.join("pam-next-root");
+        run(Command::new(paths.bin.join("laft-build"))
+            .arg("--root")
+            .arg(&root)
+            .arg("--recipes")
+            .arg(paths.source.join("recipes"))
+            .arg("--recipes")
+            .arg(paths.source.join("overlays/pam-next"))
+            .arg("bootstrap")
+            .arg("--target")
+            .arg(&bootstrap)
+            .args(["--jobs", "4"])
+            .args(["linux-pam:static"]))?;
         Some(root.join("out"))
     } else {
         None
@@ -163,6 +186,9 @@ pub(crate) fn build(paths: &Paths, system: &System, next_kernel: bool) -> Result
             .arg(&published)
             .arg(&laft_out);
         if let Some(out) = &next_out {
+            command.arg(out);
+        }
+        if let Some(out) = &pam_out {
             command.arg(out);
         }
         command

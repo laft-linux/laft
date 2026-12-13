@@ -1,0 +1,4 @@
+recipe_repo pam-next {
+  extends = ["vmtest"]
+  replace = ["linux-pam"]
+}

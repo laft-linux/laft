@@ -330,6 +330,7 @@ fn an_unknown_scenario_is_refused_with_every_name() {
             "fsck",
             "panic",
             "privileges",
+            "views",
         ]
     );
 }
@@ -382,4 +383,14 @@ fn privileges_run_alone_on_the_minimal_system() {
     );
     assert!(parse(&["--scenario", "privileges", "--self-built", "packages"]).is_err());
     assert!(parse(&["--scenario", "privileges", "--usable"]).is_err());
+}
+
+#[test]
+fn views_run_alone_on_the_minimal_system() {
+    assert_eq!(
+        parse(&["--scenario", "views", "--repeat", "2"]).unwrap(),
+        (false, System::Minimal, Scenario::Views, 2)
+    );
+    assert!(parse(&["--scenario", "views", "--self-built", "packages"]).is_err());
+    assert!(parse(&["--scenario", "views", "--usable"]).is_err());
 }

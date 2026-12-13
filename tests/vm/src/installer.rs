@@ -88,6 +88,8 @@ pub(crate) struct Image {
 /// scenario makes the installed system check its root filesystem with the
 /// stand-in for e2fsck. The privileges scenario adds the stand-ins for
 /// `doas`, `newuidmap` and `getcap` to the packages and the user `vmtest`.
+/// The views scenario adds the stand-ins for `doas` and `linux-pam`, three
+/// users and the views `dev` and `pam-next`.
 ///
 /// # Errors
 ///
@@ -198,6 +200,9 @@ pub(crate) fn prepare(
     }
     if scenario == Scenario::Privileges {
         crate::privileges::add_packages_and_user(&mut config)?;
+    }
+    if scenario == Scenario::Views {
+        crate::views::add_views_and_users(&mut config)?;
     }
     archive.add("system.stav", 0o644, Kind::File(config.into_bytes()));
     add_tree(&mut archive, &paths.www(), "repo")?;

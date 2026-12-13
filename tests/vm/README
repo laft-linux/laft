@@ -22,7 +22,7 @@ successful run.
 Use --scenario to select one of baseline (the default), options,
 overlays, reset, fallback, fallback-reboot, boot-good, power-cut,
 post-switch-reset, esp-interrupt, kernel-live, kernel-live-reboot, root-wait,
-break-points, fsck, panic or privileges.
+break-points, fsck, panic, privileges or views.
 The --options and --overlays flags remain aliases. Only baseline supports
 --self-built and --usable.
 
@@ -35,8 +35,10 @@ base disk and variables are kept.
 laft-build builds busybox, runit, the kernel and Limine in bootstrap mode
 from the recipes in recipes/, which pin every source by URL and SHA-256.
 The same recipes give e2fsprogs, a stand-in for e2fsck that has no source,
-and opendoas, shadow and libcap, stand-ins for doas, newuidmap and getcap
-that are compiled from one C file each.
+opendoas, shadow and libcap, stand-ins for doas, newuidmap and getcap that
+are compiled from one C file each, and linux-pam, a stand-in for linux-pam
+that is one shell script. The overlay pam-next under overlays/ holds a
+second version of the stand-in for linux-pam.
 The Laft binaries become the laft package, and laft-repo publishes all of
 them as a signed file:// repository. An installer machine boots the kernel
 directly, mounts the empty ext4 root and FAT32 EFI system partition of a
@@ -291,6 +293,32 @@ mounted nosuid. Two applies that change only the host name then make
 generations 1 and 2 old, and the same must hold for both afterwards.
 The console log is privileges.log.
 
+Views on a booted machine
+
+    tests/vm/run --scenario views [--keep]
+
+installs the minimal system with stand-ins for doas and linux-pam, with
+the users vmtest, tester and dev, and with two views. The view dev
+allows the user dev and the group testers and inherits the packages of
+the system. The view pam-next inherits them too, pins linux-pam 1.1, the
+version from the overlay pam-next, and allows the user dev. Neither
+laft install nor the activation at boot writes
+/laft/views/<name>/current, and an apply that finds the system up to
+date does not write it, so laft-enter fails until a new generation is
+activated. The machine boots once and logs in. The test changes the host
+name and runs laft apply, after which current of each view must name
+version 1. Root, tester and dev enter dev and keep their uid, vmtest is
+refused with exit status 1, and tester is refused by pam-next. On the
+system and in dev, pam-version prints version 1.0 and in pam-next
+version 1.1, and pam-next shows the host name through /etc/static. The
+mount info of a pam-next session lists the view's /usr mounted at
+/run/laft/mounts/2/usr ro,nosuid,nodev, a write into it fails with a
+read-only filesystem, and the mount table of the host is the same while
+the session runs and after it. In dev, /usr/bin/doas is 4755 root:root
+with one link and doas runs a command as root for dev and for tester.
+In pam-next, /usr/bin/doas is 555 root:root and doas fails without
+raising privileges. The console log is views.log.
+
 Self-built system
 
     tests/vm/run --self-built ~/.cache/laft-bootstrap/build/out
@@ -405,17 +433,7 @@ is tested in crates/laft-sandbox inside a user namespace. What remains
 needs a setuid root binary on a booted generation and will be tested here,
 each as an unprivileged user unless stated otherwise:
 
-- A user listed neither in a view's allowed uids nor through a group in
-  its allowed gids is refused with exit status 1 and the message
-  "laft-enter: uid <uid> may not enter view "<name>"". A user in a listed
-  group is allowed, and so is root, who stays root inside.
-- Inside a view, /usr shows the view, /etc/static shows the system's
-  configuration, /proc/self/mountinfo shows the view ro,nosuid,nodev, and
-  the host's mount table is unchanged afterwards. A USB drive mounted on
-  the host while the session runs appears inside.
-- In a view that inherits the system, doas true works. In a view that pins
-  a different linux-pam, /usr/bin/doas is the view's own unprivileged file
-  and doas fails without raising privileges.
+- A USB drive mounted on the host while the session runs appears inside.
 - With /laft/views/dev/current pointing at a version other than the one
   privileged.json records for dev (arranged as root), entering prints the
   note that privileged programs are unavailable, binds none, and works.

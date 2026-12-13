@@ -7,8 +7,8 @@
 //! `~/.cache/laft-vm`, and nothing needs root:
 //!
 //! 1. `laft-build` builds busybox, runit, the kernel, Limine and stand-ins
-//!    for e2fsck, doas, newuidmap and getcap from the recipes in
-//!    `tests/vm/recipes` in bootstrap mode, and the Laft binaries are
+//!    for e2fsck, doas, newuidmap, getcap and linux-pam from the recipes
+//!    in `tests/vm/recipes` in bootstrap mode, and the Laft binaries are
 //!    packaged as `laft`.
 //!    `laft-repo` publishes them all as a signed `file://` repository.
 //! 2. A GPT disk image gets an empty FAT32 EFI system partition and an
@@ -61,6 +61,7 @@ mod reset;
 mod root_wait;
 mod system;
 mod usable;
+mod views;
 
 use std::fs;
 use std::io::Write;
@@ -255,6 +256,7 @@ pub(crate) enum Scenario {
     Fsck,
     Panic,
     Privileges,
+    Views,
 }
 
 fn options(arguments: Vec<String>) -> Result<(bool, System, Scenario, u32)> {
@@ -286,9 +288,10 @@ fn options(arguments: Vec<String>) -> Result<(bool, System, Scenario, u32)> {
                     Some("fsck") => Scenario::Fsck,
                     Some("panic") => Scenario::Panic,
                     Some("privileges") => Scenario::Privileges,
+                    Some("views") => Scenario::Views,
                     _ => {
                         return Err(fail(
-                            "--scenario requires baseline, options, overlays, reset, fallback, fallback-reboot, boot-good, power-cut, post-switch-reset, esp-interrupt, kernel-live, kernel-live-reboot, root-wait, break-points, fsck, panic or privileges",
+                            "--scenario requires baseline, options, overlays, reset, fallback, fallback-reboot, boot-good, power-cut, post-switch-reset, esp-interrupt, kernel-live, kernel-live-reboot, root-wait, break-points, fsck, panic, privileges or views",
                         ));
                     }
                 });
@@ -348,6 +351,7 @@ fn options(arguments: Vec<String>) -> Result<(bool, System, Scenario, u32)> {
             Scenario::Privileges => {
                 return Err(fail("the privileges scenario runs alone"));
             }
+            Scenario::Views => return Err(fail("the views scenario runs alone")),
             Scenario::Baseline => {}
         }
     }
@@ -430,6 +434,7 @@ fn test(keep: bool, system: &System, scenario: Scenario, power_cuts: u32) -> Res
         Scenario::RootWait => root_wait::boots(&paths, accel, &disk, &vars)?,
         Scenario::Fsck => fsck::boots(&paths, accel, &disk, &vars)?,
         Scenario::Privileges => privileges::boots(&paths, accel, &disk, &vars)?,
+        Scenario::Views => views::boots(&paths, accel, &disk, &vars)?,
         Scenario::EspInterrupt => {
             esp_interrupt::boots(&paths, accel, &disk, &vars, &installer)?;
             let _ = fs::remove_file(&installer.initrd);

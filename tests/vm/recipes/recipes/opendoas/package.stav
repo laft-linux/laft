@@ -10,6 +10,10 @@ package opendoas {
   strip        = false
   split        = []
 
+  # The real doas depends on linux-pam. The dependency is what makes a
+  # view that pins another version of the stand-in leave doas unprivileged.
+  deps         = [linux-pam]
+
   # The debug info would keep the path of the recipe source, which
   # the build then reports as a leaked build path.
   cflags       = ["-g0"]

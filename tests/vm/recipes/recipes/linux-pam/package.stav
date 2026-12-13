@@ -1,0 +1,21 @@
+package linux-pam {
+  version  = "1.0"
+  summary  = "A stand-in for linux-pam that prints its version"
+  license  = [MIT-0]
+  variants = [static]
+
+  # The script has no source, and the shell it needs is busybox, which
+  # the stand-ins of the harness do not declare as a dependency.
+  empty        = true
+  build custom {}
+  ignore_deps  = ["usr/bin/pam-version"]
+  split        = []
+
+  phases {
+    install = """
+      mkdir -p "$DESTDIR/usr/bin"
+      { echo '#!/bin/sh'; echo "echo laft-vmtest: linux-pam $LAFT_VERSION"; } > "$DESTDIR/usr/bin/pam-version"
+      chmod 555 "$DESTDIR/usr/bin/pam-version"
+      """
+  }
+}
