@@ -89,7 +89,9 @@ pub(crate) struct Image {
 /// stand-in for e2fsck. The privileges scenario adds the stand-ins for
 /// `doas`, `newuidmap` and `getcap` to the packages and the user `vmtest`.
 /// The views scenario adds the stand-ins for `doas` and `linux-pam`, three
-/// users and the views `dev` and `pam-next`.
+/// users and the views `dev` and `pam-next`. The records scenario adds
+/// the stand-ins for `doas` and `linux-pam`, the package with the shared
+/// library, and the user `dev`, and keeps a copy of the repository.
 ///
 /// # Errors
 ///
@@ -113,6 +115,7 @@ pub(crate) fn prepare(
             | Scenario::PostSwitchReset
             | Scenario::KernelLive
             | Scenario::KernelLiveReboot
+            | Scenario::Records
     );
     let unpacked = paths.work.join("unpacked");
     let _ = fs::remove_dir_all(&unpacked);
@@ -203,6 +206,9 @@ pub(crate) fn prepare(
     }
     if scenario == Scenario::Views {
         crate::views::add_views_and_users(&mut config)?;
+    }
+    if scenario == Scenario::Records {
+        crate::records::add_packages_and_user(&mut config)?;
     }
     archive.add("system.stav", 0o644, Kind::File(config.into_bytes()));
     add_tree(&mut archive, &paths.www(), "repo")?;

@@ -331,6 +331,7 @@ fn an_unknown_scenario_is_refused_with_every_name() {
             "panic",
             "privileges",
             "views",
+            "records",
         ]
     );
 }
@@ -393,4 +394,14 @@ fn views_run_alone_on_the_minimal_system() {
     );
     assert!(parse(&["--scenario", "views", "--self-built", "packages"]).is_err());
     assert!(parse(&["--scenario", "views", "--usable"]).is_err());
+}
+
+#[test]
+fn records_run_alone_on_the_minimal_system() {
+    assert_eq!(
+        parse(&["--scenario", "records", "--repeat", "2"]).unwrap(),
+        (false, System::Minimal, Scenario::Records, 2)
+    );
+    assert!(parse(&["--scenario", "records", "--self-built", "packages"]).is_err());
+    assert!(parse(&["--scenario", "records", "--usable"]).is_err());
 }

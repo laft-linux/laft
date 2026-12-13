@@ -1,0 +1,24 @@
+package evil-so {
+  version  = "1.0"
+  summary  = "A shared object that marks which process loads it"
+  license  = [MIT-0]
+  variants = [static]
+
+  # The payload of a static build holds no shared object, so the install
+  # phase stores the library as base64 text. The machine test decodes it.
+  empty        = true
+  build custom {}
+  recipe_files = [./evil.c]
+  split        = []
+
+  phases {
+    install = """
+      mkdir -p "$DESTDIR/usr/bin"
+      library="$DESTDIR/usr/bin/evil.so.b64"
+      $CC -shared -fPIC -nostdlib -g0 -o "$library.so" "$RECIPE/evil.c"
+      base64 -w 0 "$library.so" > "$library"
+      rm "$library.so"
+      chmod 444 "$library"
+      """
+  }
+}

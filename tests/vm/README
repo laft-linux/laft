@@ -22,7 +22,7 @@ successful run.
 Use --scenario to select one of baseline (the default), options,
 overlays, reset, fallback, fallback-reboot, boot-good, power-cut,
 post-switch-reset, esp-interrupt, kernel-live, kernel-live-reboot, root-wait,
-break-points, fsck, panic, privileges or views.
+break-points, fsck, panic, privileges, views or records.
 The --options and --overlays flags remain aliases. Only baseline supports
 --self-built and --usable.
 
@@ -36,8 +36,9 @@ laft-build builds busybox, runit, the kernel and Limine in bootstrap mode
 from the recipes in recipes/, which pin every source by URL and SHA-256.
 The same recipes give e2fsprogs, a stand-in for e2fsck that has no source,
 opendoas, shadow and libcap, stand-ins for doas, newuidmap and getcap that
-are compiled from one C file each, and linux-pam, a stand-in for linux-pam
-that is one shell script. The overlay pam-next under overlays/ holds a
+are compiled from one C file each, linux-pam, a stand-in for linux-pam
+that is one shell script, and evil-so, a shared library that marks the
+process loading it. The overlay pam-next under overlays/ holds a
 second version of the stand-in for linux-pam.
 The Laft binaries become the laft package, and laft-repo publishes all of
 them as a signed file:// repository. An installer machine boots the kernel
@@ -319,6 +320,37 @@ with one link and doas runs a command as root for dev and for tester.
 In pam-next, /usr/bin/doas is 555 root:root and doas fails without
 raising privileges. The console log is views.log.
 
+Records on a booted machine
+
+    tests/vm/run --scenario records [--keep]
+
+installs the minimal system with stand-ins for doas and linux-pam, with a
+package that holds a shared library as base64 text because a static build
+ships no shared object, with the user dev, and without a view. The
+library, decoded into /tmp, marks a dynamic program that loads it with
+its euid and uid. The machine boots once and logs in. The test adds the
+view dev, which inherits the packages of the system and allows dev, and
+runs laft apply. Neither laft install nor the activation at boot writes
+/laft/views/<name>/current, so the view can be entered from the first
+apply on. There current names version 1 and /usr/bin/doas in dev is the
+setuid copy with one link. Offered through LD_PRELOAD by root and by dev,
+the library marks nothing, because every program of the system is static
+and none can load it. With MIMALLOC_VERBOSE=1, laft-enter prints the
+diagnostics of the allocator and enters as before. As root in a private
+mount namespace, laft-enter refuses with exit status 1 when current of
+dev leads to a directory outside /laft/views, and when view.json of
+version 1 or privileged.json of the active generation is a symlink, a
+FIFO, a file owned by another user or a file writable by group. Each
+record is put back. A session of version 1 keeps running while a second
+apply gives dev a second version that pins linux-pam 1.1. With current
+pointing back at version 1, laft-enter prints the note that privileged
+programs are unavailable until the next laft apply, shows doas as the
+plain file of the store, does not raise dev, and still enters. laft gc
+with a policy that keeps only the active generation beside the booted one
+keeps version 1 while the session runs and while a background process
+that inherited the session's descriptor of view.json outlives it, and
+removes it once that process ended. The console log is records.log.
+
 Self-built system
 
     tests/vm/run --self-built ~/.cache/laft-bootstrap/build/out
@@ -434,19 +466,6 @@ needs a setuid root binary on a booted generation and will be tested here,
 each as an unprivileged user unless stated otherwise:
 
 - A USB drive mounted on the host while the session runs appears inside.
-- With /laft/views/dev/current pointing at a version other than the one
-  privileged.json records for dev (arranged as root), entering prints the
-  note that privileged programs are unavailable, binds none, and works.
-- LD_PRELOAD=/tmp/evil.so laft-enter dev true never creates the marker
-  file evil.so writes as root. MIMALLOC_ variables change nothing but the
-  allocator's own diagnostics.
-- Replacing /laft/views/dev/current with a symlink to a directory outside
-  /laft/views, or view.json or privileged.json with a symlink, a FIFO, a
-  file owned by another user or a group writable file (each done as root)
-  makes laft-enter refuse with exit status 1.
-- laft gc does not remove a view version while a laft-enter session for
-  it runs, and removes it once the session and every process that
-  inherited the lock have ended.
 - A caller that closes descriptors 0 to 2, passes extra descriptors, sets
   RLIMIT_NOFILE to 3, ignores or blocks every signal, sets umask 0, or
   starts from a directory it cannot access either enters correctly or
