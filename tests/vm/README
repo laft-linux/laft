@@ -22,8 +22,8 @@ successful run.
 Use --scenario to select one of baseline (the default), options,
 overlays, reset, fallback, fallback-reboot, boot-good, power-cut,
 post-switch-reset, esp-interrupt, kernel-live, kernel-live-reboot, root-wait,
-break-points, fsck, panic, privileges, views, records, keeps, reconcile or
-early-failure.
+break-points, fsck, panic, privileges, views, records, keeps, reconcile,
+early-failure or svc.
 The --options and --overlays flags remain aliases. Only baseline supports
 --self-built and --usable.
 
@@ -434,6 +434,33 @@ and nothing refuses a boot with a failed early service. The machine then
 powers off with runit-init 0. The minimal system has no reboot and
 poweroff commands, so the scenario runs runit-init. Failed runs keep the
 copy for diagnosis. The console log is early-failure.log.
+
+Service control on a booted machine
+
+    tests/vm/run --scenario svc [--keep]
+
+installs the minimal system. The machine boots once and logs in. An
+apply adds the service vmtest-app, which names its start in its log and
+prints each line that appears in the file /run/vmtest-say. The directory
+of its log and its file current belong to the account log, and its log
+rotates when a line would make its current file larger than 4096 bytes.
+laft svc status shows the service up, ready and with its process id, in
+the table of the service, in the table of every service and in JSON.
+laft svc stop ends the process of the service and leaves it down. laft
+svc start runs it again under a new process id, and laft svc restart
+under another. Each of these starts leaves a new line in the log of the
+service. laft svc status and laft svc stop refuse an unknown service
+with status 2, laft svc stop refuses an early service and a caller who
+is not root with status 1, and the service keeps its process. laft svc
+log prints the whole log of three lines, and laft svc log refuses a
+service that logs to the console with status 1. laft svc log -f prints
+on across the rotation, the line before it, the end of the line that
+causes it and the line after it, in this order. A line of 5000
+characters rotates the log: the rotated file holds exactly 4096 bytes.
+laft svc log -n 2 prints the last two lines once they differ from the
+first two: the line before the rotation and the start before it. After
+laft svc stop, an apply that changes the service starts it again. The
+machine powers off with runit-init 0. The console log is svc.log.
 
 Self-built system
 

@@ -335,6 +335,7 @@ fn an_unknown_scenario_is_refused_with_every_name() {
             "keeps",
             "reconcile",
             "early-failure",
+            "svc",
         ]
     );
 }
@@ -437,4 +438,14 @@ fn early_failure_runs_alone_on_the_minimal_system() {
     );
     assert!(parse(&["--scenario", "early-failure", "--self-built", "packages"]).is_err());
     assert!(parse(&["--scenario", "early-failure", "--usable"]).is_err());
+}
+
+#[test]
+fn svc_runs_alone_on_the_minimal_system() {
+    assert_eq!(
+        parse(&["--scenario", "svc", "--repeat", "2"]).unwrap(),
+        (false, System::Minimal, Scenario::Svc, 2)
+    );
+    assert!(parse(&["--scenario", "svc", "--self-built", "packages"]).is_err());
+    assert!(parse(&["--scenario", "svc", "--usable"]).is_err());
 }
