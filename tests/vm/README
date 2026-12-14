@@ -22,7 +22,7 @@ successful run.
 Use --scenario to select one of baseline (the default), options,
 overlays, reset, fallback, fallback-reboot, boot-good, power-cut,
 post-switch-reset, esp-interrupt, kernel-live, kernel-live-reboot, root-wait,
-break-points, fsck, panic, privileges, views, records or keeps.
+break-points, fsck, panic, privileges, views, records, keeps or reconcile.
 The --options and --overlays flags remain aliases. Only baseline supports
 --self-built and --usable.
 
@@ -380,6 +380,32 @@ gone. The program still runs, the kernel names its program and the file
 it mapped as deleted, and the file still reads its text through
 /proc/<pid>/map_files. The console log is keeps.log.
 
+Reconciliation on a booted machine
+
+    tests/vm/run --scenario reconcile [--keep]
+
+installs the minimal system. The machine boots once and logs in. The
+test declares the service vmtest-app, which names its start in what it
+prints and runs on, and applies four declarations in turn. Logged, the
+apply adds the service: it runs ready with a logger, the first line of
+/var/log/vmtest-app/current reads vmtest-app started with none, nothing
+appears on the console, and every other service keeps its process id.
+With a variable in its environment, the apply lists the service as
+restarted for its changed configuration: it runs ready under a new
+process id, a second line reads vmtest-app started with one, nothing
+appears on the console, and every other service keeps its process id.
+With log = console instead, the apply lists it as restarted for its
+changed definition: it runs ready under a new process id, its directory
+has no logger, its line appears on the console, its log file does not
+grow, and every other service keeps its process id. With enable = false,
+the apply lists it as removed: its directory is gone and its process has
+ended, and every other service keeps its process id. Its ready marker
+/run/runit/ready/vmtest-app stays behind, because the finish script of a
+service that the active generation no longer has cannot read its spec.
+The baseline changes the host name with a live apply and checks uname -n
+without a reboot, which shows the rerun of the hostname oneshot. The
+console log is reconcile.log.
+
 Self-built system
 
     tests/vm/run --self-built ~/.cache/laft-bootstrap/build/out
@@ -525,9 +551,7 @@ here:
   ro,nosuid,nodev in the initial namespace, and the previous generation
   is unmounted unless it is the booted one. Managed /etc symlinks follow
   and unmanaged files stay untouched.
-- A service whose configuration changed is restarted, a new service is
-  added to /run/runit/service and started, a removed one is stopped and
-  removed. A service whose readiness check never succeeds makes laft
+- A service whose readiness check never succeeds makes laft
   apply exit 3, and the new generation is active and default.
 - laft rollback restores the previous generation's packages, /etc and
   services, and the next boot uses it. laft switch <N> --boot only

@@ -333,6 +333,7 @@ fn an_unknown_scenario_is_refused_with_every_name() {
             "views",
             "records",
             "keeps",
+            "reconcile",
         ]
     );
 }
@@ -415,4 +416,14 @@ fn keeps_run_alone_on_the_minimal_system() {
     );
     assert!(parse(&["--scenario", "keeps", "--self-built", "packages"]).is_err());
     assert!(parse(&["--scenario", "keeps", "--usable"]).is_err());
+}
+
+#[test]
+fn reconcile_runs_alone_on_the_minimal_system() {
+    assert_eq!(
+        parse(&["--scenario", "reconcile", "--repeat", "2"]).unwrap(),
+        (false, System::Minimal, Scenario::Reconcile, 2)
+    );
+    assert!(parse(&["--scenario", "reconcile", "--self-built", "packages"]).is_err());
+    assert!(parse(&["--scenario", "reconcile", "--usable"]).is_err());
 }
