@@ -386,22 +386,26 @@ Reconciliation on a booted machine
 
 installs the minimal system. The machine boots once and logs in. The
 test declares the service vmtest-app, which names its start in what it
-prints and runs on, and applies four declarations in turn. Logged, the
-apply adds the service: it runs ready with a logger, the first line of
-/var/log/vmtest-app/current reads vmtest-app started with none, nothing
-appears on the console, and every other service keeps its process id.
-With a variable in its environment, the apply lists the service as
-restarted for its changed configuration: it runs ready under a new
-process id, a second line reads vmtest-app started with one, nothing
-appears on the console, and every other service keeps its process id.
-With log = console instead, the apply lists it as restarted for its
-changed definition: it runs ready under a new process id, its directory
-has no logger, its line appears on the console, its log file does not
-grow, and every other service keeps its process id. With enable = false,
-the apply lists it as removed: its directory is gone and its process has
-ended, and every other service keeps its process id. Its ready marker
-/run/runit/ready/vmtest-app stays behind, because the finish script of a
-service that the active generation no longer has cannot read its spec.
+prints and runs on, and applies four declarations of it in turn. Logged,
+the apply adds the service: it runs ready with a logger, the first line
+of /var/log/vmtest-app/current reads vmtest-app started with none,
+nothing appears on the console, and every other service keeps its
+process id. With a variable in its environment, the apply lists the
+service as restarted for its changed configuration: it runs ready under
+a new process id, a second line reads vmtest-app started with one,
+nothing appears on the console, and every other service keeps its
+process id. With log = console instead, the apply lists it as restarted
+for its changed definition: it runs ready under a new process id, its
+directory has no logger, its line appears on the console, its log file
+does not grow, and every other service keeps its process id. With
+enable = false, the apply lists it as removed: its directory is gone and
+its process has ended, and every other service keeps its process id. Its
+ready marker /run/runit/ready/vmtest-app stays behind, because the
+finish script of a service that the active generation no longer has
+cannot read its spec. A fifth apply adds the service vmtest-late, whose
+readiness check fails every time: the apply ends with status 3, the new
+generation is active and the default of the boot menu, the service runs
+without a ready marker, and every other service keeps its process id.
 The baseline changes the host name with a live apply and checks uname -n
 without a reboot, which shows the rerun of the hostname oneshot. The
 console log is reconcile.log.
@@ -551,8 +555,6 @@ here:
   ro,nosuid,nodev in the initial namespace, and the previous generation
   is unmounted unless it is the booted one. Managed /etc symlinks follow
   and unmanaged files stay untouched.
-- A service whose readiness check never succeeds makes laft
-  apply exit 3, and the new generation is active and default.
 - laft rollback restores the previous generation's packages, /etc and
   services, and the next boot uses it. laft switch <N> --boot only
   changes the default.
