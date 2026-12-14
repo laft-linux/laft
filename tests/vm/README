@@ -22,7 +22,8 @@ successful run.
 Use --scenario to select one of baseline (the default), options,
 overlays, reset, fallback, fallback-reboot, boot-good, power-cut,
 post-switch-reset, esp-interrupt, kernel-live, kernel-live-reboot, root-wait,
-break-points, fsck, panic, privileges, views, records, keeps or reconcile.
+break-points, fsck, panic, privileges, views, records, keeps, reconcile or
+early-failure.
 The --options and --overlays flags remain aliases. Only baseline supports
 --self-built and --usable.
 
@@ -409,6 +410,30 @@ without a ready marker, and every other service keeps its process id.
 The baseline changes the host name with a live apply and checks uname -n
 without a reboot, which shows the rerun of the hostname oneshot. The
 console log is reconcile.log.
+
+Early failure on a booted machine
+
+    tests/vm/run --scenario early-failure [--keep]
+
+installs the minimal system, then boots a copy of its disk and firmware
+variables on a machine that a guest may reboot. The machine boots
+generation 1 and logs in. An apply adds the service vmtest-switched,
+which names itself on the console. A reboot with runit-init 6 boots
+generation 2: the service runs, the getty answers, /run/laft/system and
+/run/laft/booted point at mounts/2, and /run/laft/boot-failures does not
+exist. A second apply adds the filesystem /mnt/vmtest on the device
+/dev/vmtest-none, which the machine does not have. After the next reboot
+the console holds the line laft: early service mount-fs failed, and
+/run/laft/boot-failures holds the lines mount-fs failed, random-seed
+skipped, swap skipped and sysctl skipped and no other. laft svc status
+shows mount-fs as failed and swap as down. The service of the new
+generation runs and the getty answers again. laft boot mark-good prints
+generation 3 booted completely and exits with status 0, although an
+early service failed: the boot-complete service marks every boot good,
+and nothing refuses a boot with a failed early service. The machine then
+powers off with runit-init 0. The minimal system has no reboot and
+poweroff commands, so the scenario runs runit-init. Failed runs keep the
+copy for diagnosis. The console log is early-failure.log.
 
 Self-built system
 

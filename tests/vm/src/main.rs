@@ -46,6 +46,7 @@
 mod break_points;
 mod cpio;
 mod disk;
+mod early_failure;
 mod esp_interrupt;
 mod fallback;
 mod fsck;
@@ -265,6 +266,7 @@ pub(crate) enum Scenario {
     Records,
     Keeps,
     Reconcile,
+    EarlyFailure,
 }
 
 fn options(arguments: Vec<String>) -> Result<(bool, System, Scenario, u32)> {
@@ -300,9 +302,10 @@ fn options(arguments: Vec<String>) -> Result<(bool, System, Scenario, u32)> {
                     Some("records") => Scenario::Records,
                     Some("keeps") => Scenario::Keeps,
                     Some("reconcile") => Scenario::Reconcile,
+                    Some("early-failure") => Scenario::EarlyFailure,
                     _ => {
                         return Err(fail(
-                            "--scenario requires baseline, options, overlays, reset, fallback, fallback-reboot, boot-good, power-cut, post-switch-reset, esp-interrupt, kernel-live, kernel-live-reboot, root-wait, break-points, fsck, panic, privileges, views, records, keeps or reconcile",
+                            "--scenario requires baseline, options, overlays, reset, fallback, fallback-reboot, boot-good, power-cut, post-switch-reset, esp-interrupt, kernel-live, kernel-live-reboot, root-wait, break-points, fsck, panic, privileges, views, records, keeps, reconcile or early-failure",
                         ));
                     }
                 });
@@ -366,6 +369,7 @@ fn options(arguments: Vec<String>) -> Result<(bool, System, Scenario, u32)> {
             Scenario::Records => return Err(fail("the records scenario runs alone")),
             Scenario::Keeps => return Err(fail("the keeps scenario runs alone")),
             Scenario::Reconcile => return Err(fail("the reconcile scenario runs alone")),
+            Scenario::EarlyFailure => return Err(fail("the early-failure scenario runs alone")),
             Scenario::Baseline => {}
         }
     }
@@ -452,6 +456,7 @@ fn test(keep: bool, system: &System, scenario: Scenario, power_cuts: u32) -> Res
         Scenario::Records => records::boots(&paths, accel, &disk, &vars)?,
         Scenario::Keeps => keeps::boots(&paths, accel, &disk, &vars)?,
         Scenario::Reconcile => reconcile::boots(&paths, accel, &disk, &vars)?,
+        Scenario::EarlyFailure => early_failure::boots(&paths, accel, &disk, &vars)?,
         Scenario::EspInterrupt => {
             esp_interrupt::boots(&paths, accel, &disk, &vars, &installer)?;
             let _ = fs::remove_file(&installer.initrd);

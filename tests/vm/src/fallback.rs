@@ -211,7 +211,18 @@ pub(crate) fn boot_good(paths: &Paths, accel: Accel, disk: &Path, vars: &Path) -
     remove_boot([disk, vars])
 }
 
-fn copy_boot(paths: &Paths, disk: &Path, vars: &Path, name: &str) -> Result<[PathBuf; 2]> {
+/// Copies the installed disk and its firmware variables to `name.img`
+/// and `name-vars.fd` in the work directory.
+///
+/// # Errors
+///
+/// Fails when a copy cannot be made.
+pub(crate) fn copy_boot(
+    paths: &Paths,
+    disk: &Path,
+    vars: &Path,
+    name: &str,
+) -> Result<[PathBuf; 2]> {
     let trial_disk = paths.work.join(format!("{name}.img"));
     let trial_vars = paths.work.join(format!("{name}-vars.fd"));
     for (from, to) in [(disk, &trial_disk), (vars, &trial_vars)] {
@@ -222,7 +233,12 @@ fn copy_boot(paths: &Paths, disk: &Path, vars: &Path, name: &str) -> Result<[Pat
     Ok([trial_disk, trial_vars])
 }
 
-fn remove_boot(files: [PathBuf; 2]) -> Result<()> {
+/// Removes the copies that [`copy_boot`] made.
+///
+/// # Errors
+///
+/// Fails when a copy cannot be removed.
+pub(crate) fn remove_boot(files: [PathBuf; 2]) -> Result<()> {
     for file in files {
         fs::remove_file(&file).map_err(|e| fail(format!("removing {}: {e}", file.display())))?;
     }

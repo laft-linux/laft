@@ -334,6 +334,7 @@ fn an_unknown_scenario_is_refused_with_every_name() {
             "records",
             "keeps",
             "reconcile",
+            "early-failure",
         ]
     );
 }
@@ -426,4 +427,14 @@ fn reconcile_runs_alone_on_the_minimal_system() {
     );
     assert!(parse(&["--scenario", "reconcile", "--self-built", "packages"]).is_err());
     assert!(parse(&["--scenario", "reconcile", "--usable"]).is_err());
+}
+
+#[test]
+fn early_failure_runs_alone_on_the_minimal_system() {
+    assert_eq!(
+        parse(&["--scenario", "early-failure", "--repeat", "2"]).unwrap(),
+        (false, System::Minimal, Scenario::EarlyFailure, 2)
+    );
+    assert!(parse(&["--scenario", "early-failure", "--self-built", "packages"]).is_err());
+    assert!(parse(&["--scenario", "early-failure", "--usable"]).is_err());
 }
